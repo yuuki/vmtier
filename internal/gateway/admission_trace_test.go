@@ -15,7 +15,7 @@ import (
 // may be admitted at once, whatever the interleaving.
 func TestAdmissionTraceConcurrentReservationsStayWithinLimit(t *testing.T) {
 	const work, pool, callers = 100, 200, 32
-	for round := 0; round < 200; round++ {
+	for round := 0; round < 1000; round++ {
 		m := &queryMemory{limit: pool}
 		var admitted atomic.Int64
 		var leases []*queryLease

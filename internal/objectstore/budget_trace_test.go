@@ -51,7 +51,7 @@ func awaitAdmission(t *testing.T, admitted <-chan func(), what string) func() {
 	select {
 	case release := <-admitted:
 		return release
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("%s was never admitted although a permit was free", what)
 		return nil
 	}
@@ -60,13 +60,21 @@ func awaitAdmission(t *testing.T, admitted <-chan func(), what string) func() {
 // The paced head gives up; the next waiter becomes the head with a free
 // permit and must start its own pacing timer.
 func TestBudgetTraceCanceledHeadWakesNextWaiter(t *testing.T) {
-	b := testBudget(t, 5, 2, 2) // 200 ms pacing, two permits
+	b := testBudget(t, 1, 2, 2) // one second of pacing, two permits
 	head, cancelHead := context.WithCancel(context.Background())
 	defer cancelHead()
-	headErr, _, second := pacedQueue(t, b, head)
+	headErr, headOK, second := pacedQueue(t, b, head)
 	cancelHead()
-	if err := <-headErr; err == nil {
-		t.Fatal("canceled head was admitted")
+	select {
+	case err := <-headErr:
+		if err == nil {
+			t.Fatal("canceled head returned no error")
+		}
+	case release := <-headOK:
+		release()
+		t.Fatal("precondition lost: the head was admitted before its cancellation (machine too slow for the pacing interval)")
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled head did not return")
 	}
 	release := awaitAdmission(t, second, "the waiter behind a canceled head")
 	release()
@@ -76,9 +84,9 @@ func TestBudgetTraceCanceledHeadWakesNextWaiter(t *testing.T) {
 }
 
 // The paced head is admitted and keeps its permit; the second permit is free,
-// so the next waiter must be admitted after one more interval.
+// so the next waiter must be admitted one interval later, without a release.
 func TestBudgetTraceQueuedAdmissionWakesNextWaiter(t *testing.T) {
-	b := testBudget(t, 5, 2, 2)
+	b := testBudget(t, 1, 2, 2) // one second of pacing, two permits
 	_, headOK, second := pacedQueue(t, b, context.Background())
 	headRelease := awaitAdmission(t, headOK, "the paced head")
 	defer headRelease()
