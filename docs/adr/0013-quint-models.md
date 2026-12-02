@@ -65,12 +65,34 @@ A change to the budget, shared reads, the cache, admission, iterators or the
 read path needs a matching change to the model and `make test-quint` (Node.js
 20 or later, Java 17 or later).
 
-The checks found no counterexample in the implementation configurations. They
-made one assumption explicit: the argument of ADR 0007 needs the catalog's
-clock not to step ahead of a gateway's by more than `MinRetiredObjectAge` minus
-the request cap between a retirement and the end of a query that selected the
-window before it. When it does, the query fails on a missing object; it never
-returns a shorter result. `docs/operations.md` states this.
+The first version of the models left out steps that matter, and an
+adversarial review found them. It found that the
+query admission model lacked the stock server's answer after a client
+cancellation, that the reader model treated a PostgreSQL retirement as one
+step, that the shared-read model checked the caller's context more often than
+the code, that no property covered pacing, and that some stated results rested
+on bounded runs too short to reach the situation they were about. The models
+now include those steps, and the results in `specs/README.md` say which backend
+reached which situation. The review led to two code changes:
+
+- [ADR 0014](0014-retired-keys-age-from-commit.md): on PostgreSQL a retired
+  key's age starts after its retirement commits. Before, a late commit could let
+  garbage collection delete an object that a query, within its request cap,
+  still needed; the query then failed.
+- `Reader.sharedRead` checks the caller's context on every iteration. Before, a
+  caller whose context ended while it waited for an abandoned read could start
+  a new backend read, holding one of the shared-read slots for nothing.
+
+Neither defect returned wrong or shorter results: in both, a query failed or a
+live caller could be refused. The models make two assumptions explicit. The
+argument of ADR 0007 needs the catalog's clock not to step ahead of a gateway's
+by more than `MinRetiredObjectAge` minus the request cap between a retirement
+and the end of a query that selected the window before it; when it does, the
+query fails on a missing object, never with a shorter result
+(`docs/operations.md`). And the stock vmselect server ends a response with its
+end marker after the client canceled, however many blocks it sent; the
+vmselect client fails such a request by checking its own context. A client
+without that check could take a shorter result as complete.
 
 The models check models, not the code: their link to the code is the mapping in
 `specs/README.md` and the Go tests that replay counterexamples. Liveness, larger

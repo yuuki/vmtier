@@ -98,7 +98,8 @@ Two consequences for the design:
   retirement relies on the minimum age of garbage collection exceeding the
   gateway's request cap, a timing assumption the model does not include.
   The Quint model [`specs/coldread.qnt`](../specs/README.md) checks readers
-  against retirement and garbage collection, with that timing assumption.
+  against retirement and garbage collection, with that timing assumption and
+  with a retired key's age starting after its retirement commits (ADR 0014).
 - Copies of the catalog. The model has one database; a restored or copied
   PostgreSQL catalog is kept from collecting the original's pending keys by
   the database incarnation recorded with each key (ADR 0006), which the model
