@@ -5,7 +5,7 @@ import pathlib
 import re
 import unittest
 
-from quint import Check, outcome_matches, parse_manifest
+from quint import Check, command, made_progress, outcome_matches, parse_manifest
 
 SPECS = pathlib.Path(__file__).resolve().parent.parent / "specs"
 
@@ -19,7 +19,10 @@ APALACHE_PASSED = "The outcome is: NoError\n[ok] No violation found (6904ms).\n"
 APALACHE_VIOLATED = ("State 3: state invariant 0 violated.\nFound 1 error(s)\n"
                      "[violation] Found an issue (4564ms).\nerror: found a counterexample\n")
 APALACHE_DEADLOCK = "[violation] Found an issue (5435ms).\nerror: reached a deadlock\n"
-SIMULATED = "[ok] No violation found (4640ms at 431 traces/second).\n"
+SIMULATED = ("[ok] No violation found (4640ms at 431 traces/second).\n"
+             "Trace length statistics: max=41, min=41, average=41.00\n")
+TLC_INITIAL = ("Error: Invariant q_inv is violated by the initial state:\n"
+               "[violation] Found an issue (599ms).\nerror: found a counterexample\n")
 
 
 def check(**kw):
@@ -58,10 +61,40 @@ class OutcomeTest(unittest.TestCase):
             self.assertFalse(outcome_matches("tlc", expect, 0, TLC_PASSED))
             self.assertFalse(outcome_matches("apalache", expect, 0, APALACHE_PASSED))
 
+    def test_initial_state_violation_is_a_violation(self):
+        self.assertTrue(outcome_matches("tlc", "violation", 1, TLC_INITIAL))
+        self.assertFalse(outcome_matches("tlc", "pass", 1, TLC_INITIAL))
+
     def test_other_failures_are_not_the_expected_violation(self):
         self.assertFalse(outcome_matches("apalache", "violation", 1, APALACHE_DEADLOCK))
         self.assertFalse(outcome_matches("tlc", "violation", 1, TLC_PARSE_ERROR))
         self.assertFalse(outcome_matches("simulate", "violation", 1, TLC_VIOLATED))
+
+
+class ProgressTest(unittest.TestCase):
+    """A pass must come from a model that takes steps."""
+
+    def test_simulation_needs_traces_longer_than_the_initial_state(self):
+        self.assertTrue(made_progress("simulate", SIMULATED))
+        stuck = SIMULATED.replace("max=41, min=41", "max=1, min=1")
+        self.assertFalse(made_progress("simulate", stuck))
+        self.assertFalse(made_progress("simulate", "[ok] No violation found\n"))
+
+    def test_tlc_needs_more_than_one_state(self):
+        self.assertTrue(made_progress("tlc", TLC_PASSED))
+        self.assertFalse(made_progress("tlc", TLC_PASSED.replace("5 distinct states", "1 distinct states")))
+        self.assertFalse(made_progress("tlc", "Model checking completed. No error has been found.\n"))
+
+
+class CommandTest(unittest.TestCase):
+    def test_both_verify_backends_use_a_private_apalache_server(self):
+        c = parse_manifest(check(backends=["apalache", "tlc"]))[0]
+        for backend in ("apalache", "tlc"):
+            cmd = command(pathlib.Path("quint"), backend, c, "0x1", 10, 4242, "0.62.4")
+            with self.subTest(backend=backend):
+                self.assertIn("--server-endpoint", cmd)
+                self.assertEqual(cmd[cmd.index("--server-endpoint") + 1], "127.0.0.1:4242")
+                self.assertEqual(cmd[cmd.index("--apalache-version") + 1], "0.62.4")
 
 
 class ManifestTest(unittest.TestCase):

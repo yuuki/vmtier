@@ -24,7 +24,7 @@ Each check runs on one or more backends, which give different guarantees:
 Quint comes from specs/package-lock.json (npm ci). Apalache, which also
 provides the TLC that Quint runs, is a pinned release whose SHA-256 digest is
 checked before it is unpacked into QUINT_HOME. Only the Python standard
-library, Node.js and a Java runtime (17 or later) are needed.
+library, Node.js (20 or later) and a Java runtime (17 or later) are needed.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -49,6 +50,8 @@ APALACHE_URL = "https://github.com/apalache-mc/apalache/releases/download/v{vers
 BACKENDS = ("simulate", "apalache", "tlc")
 EXPECTATIONS = ("pass", "violation", "reachable")
 STATES_RE = re.compile(r"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found")
+TRACE_RE = re.compile(r"Trace length statistics: max=(\d+), min=(\d+)")
+MIN_NODE_MAJOR = 20
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,13 +117,31 @@ def outcome_matches(backend: str, expect: str, returncode: int, output: str) -> 
     if backend == "tlc":
         if expect == "pass":
             return returncode == 0 and clean and "Model checking completed. No error has been found." in output
-        return (returncode != 0 and re.search(r"Error: Invariant \w+ is violated\.", output) is not None
+        # "... is violated." or "... is violated by the initial state:".
+        return (returncode != 0 and re.search(r"Error: Invariant \w+ is violated", output) is not None
                 and "found a counterexample" in output)
     # Apalache.
     if expect == "pass":
         return returncode == 0 and clean
     return (returncode != 0 and re.search(r"state invariant \d+ violated", output) is not None
             and "found a counterexample" in output and "reached a deadlock" not in output)
+
+
+def made_progress(backend: str, output: str) -> bool:
+    """Report whether a passing run explored more than the initial state.
+
+    Quint runs TLC with deadlock checking off, and its simulator reports
+    success when no step is ever enabled, so a model whose steps are all
+    disabled would otherwise pass. Apalache's bounded runs cannot tell; the
+    same check's other backends do.
+    """
+    if backend == "simulate":
+        trace = TRACE_RE.search(output)
+        return trace is not None and int(trace.group(2)) > 1
+    if backend == "tlc":
+        states = STATES_RE.findall(output)
+        return bool(states) and int(states[-1][1].replace(",", "")) > 1
+    return True
 
 
 def describe(backend: str, expect: str, check: Check, output: str) -> str:
@@ -146,12 +167,19 @@ def sha256_of(path: pathlib.Path) -> str:
 
 
 def ensure_apalache(home: pathlib.Path, version: str, sha256: str) -> None:
-    """Unpack the pinned Apalache release where Quint looks for it."""
+    """Unpack the pinned Apalache release where Quint looks for it.
+
+    The marker records the archive's digest and the digest of the jar it
+    contained; the jar is hashed again on every run, so an unpacked copy that
+    changed since is replaced.
+    """
     dist = home / f"apalache-dist-{version}"
     marker = dist / ".sha256"
-    if (dist / "apalache" / "lib" / "apalache.jar").exists() and marker.exists() \
-            and marker.read_text().strip() == sha256:
-        return
+    jar = dist / "apalache" / "lib" / "apalache.jar"
+    if jar.exists() and marker.exists():
+        recorded = marker.read_text().split()
+        if len(recorded) == 2 and recorded[0] == sha256 and recorded[1] == sha256_of(jar):
+            return
     home.mkdir(parents=True, exist_ok=True)
     url = APALACHE_URL.format(version=version)
     print(f"downloading {url}", flush=True)
@@ -166,9 +194,10 @@ def ensure_apalache(home: pathlib.Path, version: str, sha256: str) -> None:
         staging = pathlib.Path(tmp) / "dist"
         with tarfile.open(archive) as tar:
             tar.extractall(staging, filter="data")
-        if not (staging / "apalache" / "lib" / "apalache.jar").exists():
+        staged_jar = staging / "apalache" / "lib" / "apalache.jar"
+        if not staged_jar.exists():
             raise SystemExit(f"apalache {version}: archive lacks apalache/lib/apalache.jar")
-        (staging / ".sha256").write_text(sha256 + "\n")
+        (staging / ".sha256").write_text(f"{sha256} {sha256_of(staged_jar)}\n")
         shutil.rmtree(dist, ignore_errors=True)
         os.replace(staging, dist)
 
@@ -185,9 +214,37 @@ def ensure_quint(specs: pathlib.Path, npm: str) -> pathlib.Path:
     return quint
 
 
+def check_node() -> str | None:
+    """Return why the Node.js on PATH cannot run Quint, or None."""
+    node = shutil.which("node")
+    if node is None:
+        return "no Node.js on PATH"
+    out = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip()
+    match = re.fullmatch(r"v(\d+)\.\d+\.\d+", out)
+    if match is None or int(match.group(1)) < MIN_NODE_MAJOR:
+        return f"Quint needs Node.js {MIN_NODE_MAJOR} or later, found {out or 'nothing'}"
+    return None
+
+
+def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str], timeout: float) -> tuple[int | None, str]:
+    """Run cmd in its own process group; on timeout kill the whole group (TLC
+    and Apalache run in child JVMs) and return None as the status."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, start_new_session=True)
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, output
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        output, _ = proc.communicate()
+        return None, output
+
+
 def free_port() -> int:
-    """A free local port for this run's Apalache server, so that a server
-    left by another run (another directory, another version) is never reused."""
+    """A free local port for this run's Apalache server. Quint uses that server
+    for Apalache and also to translate a model to TLA+ for TLC; a fresh port
+    keeps it from reusing a server another run left (another directory,
+    another version)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -200,12 +257,13 @@ def command(quint: pathlib.Path, backend: str, check: Check, seed: str, samples:
         cmd = base + ["run", "--backend", "typescript", "--seed", seed, "--max-samples", str(samples),
                       "--max-steps", str(check.simulate_steps)]
     else:
-        # The pinned Apalache, also for TLC, whatever Quint's default is.
-        cmd = base + ["verify", "--apalache-version", apalache_version]
+        # The pinned Apalache and a private server, also for TLC.
+        cmd = base + ["verify", "--apalache-version", apalache_version,
+                      "--server-endpoint", f"127.0.0.1:{port}"]
         if backend == "tlc":
             cmd += ["--backend", "tlc"]
         else:
-            cmd += ["--max-steps", str(check.steps), "--server-endpoint", f"127.0.0.1:{port}"]
+            cmd += ["--max-steps", str(check.steps)]
     cmd += ["--main", check.main, check.spec]
     if len(check.properties) == 1:
         cmd += ["--invariant", check.properties[0]]
@@ -225,8 +283,10 @@ def main(argv: list[str]) -> int:
                         help="Java 17 or later, for Apalache and the TLC that Quint runs")
     parser.add_argument("--backend", action="append", choices=BACKENDS, help="run only these backends")
     parser.add_argument("--only", help="run only checks whose module name contains this text")
+    parser.add_argument("--spec", action="append", help="run only the checks of this .qnt file (repeatable)")
     parser.add_argument("--seed", default="0x5eed", help="simulation seed, for reproducible runs")
     parser.add_argument("--samples", type=int, default=2000, help="simulation samples per check")
+    parser.add_argument("--timeout", type=float, default=1800, help="seconds allowed for one run")
     args = parser.parse_args(argv)
 
     manifest = args.manifest.resolve()
@@ -234,8 +294,13 @@ def main(argv: list[str]) -> int:
     checks = parse_manifest(json.loads(manifest.read_text()))
     if args.only:
         checks = [c for c in checks if args.only in c.main]
+    if args.spec:
+        checks = [c for c in checks if c.spec in args.spec]
     if not checks:
         print("no check matches", file=sys.stderr)
+        return 1
+    if (problem := check_node()) is not None:
+        print(problem, file=sys.stderr)
         return 1
     home = args.quint_home.resolve()
     ensure_apalache(home, args.apalache_version, args.apalache_sha256)
@@ -249,6 +314,7 @@ def main(argv: list[str]) -> int:
     env["PATH"] = os.pathsep.join([str(pathlib.Path(java).resolve().parent), env.get("PATH", "")])
 
     failed = []
+    ran = 0
     for spec in sorted({c.spec for c in checks}):
         proc = subprocess.run([str(quint), "typecheck", spec], cwd=specs, env=env, capture_output=True, text=True)
         print(f"{'ok  ' if proc.returncode == 0 else 'FAIL'} typecheck {spec}", flush=True)
@@ -261,16 +327,25 @@ def main(argv: list[str]) -> int:
                 continue
             cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version)
             start = time.monotonic()
-            proc = subprocess.run(cmd, cwd=specs, env=env, capture_output=True, text=True)
+            status, output = run(cmd, specs, env, args.timeout)
             seconds = time.monotonic() - start
-            output = proc.stdout + proc.stderr
-            ok = outcome_matches(backend, check.expect, proc.returncode, output)
-            result = describe(backend, check.expect, check, output) if ok else f"did not end as expected ({backend})"
+            ran += 1
+            if status is None:
+                ok, result = False, f"timed out after {args.timeout:.0f}s ({backend})"
+            elif not outcome_matches(backend, check.expect, status, output):
+                ok, result = False, f"did not end as expected ({backend})"
+            elif check.expect == "pass" and not made_progress(backend, output):
+                ok, result = False, f"passed without taking a step ({backend})"
+            else:
+                ok, result = True, describe(backend, check.expect, check, output)
             print(f"{'ok  ' if ok else 'FAIL'} {check.label}: expected {check.expect}, {result}, {seconds:.1f}s",
                   flush=True)
             if not ok:
                 failed.append(f"{check.label} [{backend}]")
                 print("\n".join(output.splitlines()[-80:]), file=sys.stderr)
+    if ran == 0:
+        print("no check ran: the filters exclude every backend of the selected checks", file=sys.stderr)
+        return 1
     if failed:
         print(f"unexpected Quint outcome: {', '.join(failed)}", file=sys.stderr)
         return 1

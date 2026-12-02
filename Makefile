@@ -85,10 +85,12 @@ test-tla:
 	$(PYTHON) scripts/tlc.py --java $(JAVA) --jar $(TLA_JAR) --version $(TLA_VERSION) --sha256 $(TLA_SHA256) spec/VmtierPublication.tla
 # Quint models of the read path and shared resources in specs/: type checks,
 # simulation, Apalache (bounded) and TLC (exhaustive), each check ending as
-# specs/checks.json expects. QUINT_ONLY runs the checks of matching modules.
+# specs/checks.json expects. QUINT_SPEC runs the checks of one .qnt file,
+# QUINT_ONLY those of matching modules.
 test-quint:
 	$(PYTHON) scripts/quint.py specs/checks.json --java $(JAVA) --quint-home $(QUINT_HOME) \
-		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
+		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) \
+		$(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
 # Lean proofs of the timing contract in spec/lean. Needs elan on PATH, which
 # installs the toolchain that spec/lean/lean-toolchain pins.
 test-lean:
