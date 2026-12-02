@@ -25,21 +25,22 @@ as they are and `make test-tla` still checks them.
 | Model | Code | Rules it checks |
 |---|---|---|
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
-| [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read |
-| [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`) | "Query work is reserved before backend work and released with the iterator"; a timeout during streaming is an error, never a shorter success |
-| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes" |
+| [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
+| [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
+| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
 ### State, steps and concurrency
 
 **coldread.** State: the catalog (each stream's coverage end and retained
-start, the published windows with their keys, the object ledger), the object
-store, the cache, a collector's claimed key, the gateway clock `now` and the
-catalog clock `now + skew`, and per query its range, begin time, deadline,
-plan and the objects read so far. Steps: publication, retirement, the
-collector's claim, delete, forget and abandon, a query's begin, plan, object
-reads, success and timeout, and the environment's clock ticks, catalog clock
-jumps, catalog outages, storage faults and cache evictions. Every step of every
-actor can interleave with every other.
+start, the published windows with their keys, the object ledger, an open
+retirement transaction), the object store, the cache, a collector's claimed
+key, the gateway clock `now` and the catalog clock `now + skew`, and per query
+its range, begin time, deadline, plan and the objects read so far. Steps:
+publication; a retirement's begin and commit; settling a retired key; the
+collector's claim, delete, forget and abandon; a query's begin, plan (one step,
+or two reads without a snapshot), object reads, success and timeout; the clock
+ticks, catalog clock jumps, catalog outages, storage faults and cache
+evictions. Every step of every actor can interleave with every other.
 
 **sharedread.** State: callers (idle, missed the cache, waiting for an
 abandoned flight to drain, counted on a flight, leaving, returned), each
@@ -49,11 +50,12 @@ read loop, the flight's read, a waiter's select returning, its deferred
 decrement, context cancellation, eviction and the next call.
 
 **admission.** State: the reserved bytes and, per request, its phase, whether
-it holds a reservation, its request and RPC contexts, the iterator's error and
-lease, the blocks delivered and whether the `AfterFunc` is armed. Steps:
-reserve, the backend returning, the `AfterFunc` callback, `NextBlock`, the
-server reading `Error()`, `MustClose`, the deadline, RPC cancellation and the
-next request.
+it holds a reservation, the request context, the server's RPC context (live,
+canceled by the client, or past its deadline), the iterator's error and lease,
+the blocks delivered and whether the `AfterFunc` is armed. Steps: reserve, the
+backend returning, the `AfterFunc` callback, `NextBlock`, the server's answer
+after the last `NextBlock`, a failed write, `MustClose`, the request deadline,
+the end of the RPC context and the next request.
 
 **s3budget.** State: per attempt its program counter (idle, waiting on a
 generation of `b.changed` and possibly a pacing timer, holding a permit, body
@@ -67,99 +69,123 @@ of `acquire`, a wake-up with the next loop iteration, the base round trip,
 | Dependency | How the models treat it |
 |---|---|
 | Object store (S3 or a directory) | A key maps to absent, its verified bytes, or corrupt bytes. A GET either returns the stored bytes or fails, also when it overlaps a deletion. Storage faults outside vmtier lose or corrupt any object at any time. |
-| Catalog (SQLite or PostgreSQL) | One serializable database. Each transaction is one step. It may be unavailable at any time. The publication protocol inside it is the TLA+ model's subject and is taken as given here (see below). |
+| Catalog (SQLite or PostgreSQL) | One serializable database. Each transaction is one step, except a retirement, whose begin and commit are separate steps because PostgreSQL queries keep selecting the window until the commit. The catalog may be unavailable at any time. The publication protocol is the TLA+ model's subject and is taken as given here (see below). |
 | Clocks | The gateway measures deadlines on its monotonic clock; the catalog ages ledger records on its wall clock (`clock_timestamp()` or `time.Now()`). Both advance at the same rate unless a check allows the catalog clock to jump ahead. |
-| AWS SDK | Each HTTP attempt, retries included, goes through `budgetTransport.RoundTrip`; a retry is a new attempt. The SDK and the callers eventually close every response body. |
-| Stock vmselect | Calls `NextBlock` until it returns false, reads `Error()` to choose between a success and an error response, then calls `MustClose`. |
-| Go runtime | Mutex critical sections are atomic; `context` cancellation is monotone; `sync.Once` runs at most once. |
+| AWS SDK | Each HTTP attempt, retries included, goes through `budgetTransport.RoundTrip`; a retry is a new attempt. The SDK closes an attempt's response body before it starts the next attempt (the vendored `service/s3` deserializers close it within each attempt), and callers close every body they get. |
+| Stock vmselect server | `processSearch` calls `NextBlock` until it returns false, then answers: the end marker if its RPC context was canceled, an error if that context passed its deadline, otherwise `Error()`. A failed write ends the RPC with an error. `MustClose` is deferred. |
+| vmselect client | After the end marker it checks its own context and fails a request it canceled (`app/vmselect/netstorage`, VM v1.156.0-cluster). `admission.qnt` states this as `CLIENT_CHECKS_CONTEXT`. |
+| Go runtime | Mutex critical sections are atomic; `context` cancellation is monotone; `sync.Once` runs at most once; a `select` with several ready cases picks any. |
 
 ### Faults, timeouts, retries and races
 
 | Fault | Where it is modeled |
 |---|---|
 | A query's deadline passes during planning, reading or streaming | coldread `expire`; admission `deadline` (also service shutdown) |
-| A caller cancels | sharedread `cancel`, admission `rpcCancel`, s3budget `cancel` |
-| A request or read fails | s3budget `transmit` (error, no body); sharedread `complete` (store error, corrupt bytes); admission `backend` (failure) |
+| A caller or client cancels | sharedread `cancel`, admission `rpcEnd` (canceled or past the RPC deadline), s3budget `cancel` |
+| A request, read or write fails | s3budget `transmit` (error, no body); sharedread `complete` (store error, corrupt bytes); admission `backend` (failure) and `writeFails` |
 | An SDK retry | s3budget `retry` |
 | The catalog is unavailable | coldread `catalogFlip` |
+| A retirement commits late | coldread `retireBegin` and `retireCommit` are separate steps with any steps, ticks included, in between |
+| A process stops after a retirement commits, before it settles the keys | coldread `settle` happens at any later time (in the code, in the next claim) |
 | An object is lost or corrupted outside vmtier | coldread `storageFault` |
 | The collector crashes or a deletion fails | coldread `gcAbandon` (the key stays claimed) |
-| The catalog clock steps ahead of the gateway's | coldread `jump`, only in `coldread_clock_jump` |
+| The catalog clock steps ahead of the gateway's | coldread `jump`, only in the `coldread_clock_jump*` checks |
 | Cache eviction | coldread and sharedread `evict` |
-| Races | every step interleaves; in particular retirement and deletion against plans in use, a new caller joining a flight its last waiter is leaving, an `AfterFunc` against `NextBlock` and `MustClose`, and cancellation against admission and wake-ups |
+| Races | every step interleaves; in particular retirement, settling and deletion against plans in use, a new caller joining a flight its last waiter is leaving, a caller whose context ends while it waits for an abandoned flight, an `AfterFunc` against `NextBlock` and `MustClose`, and cancellation against admission and wake-ups |
 
 ## What is atomic
 
-Each model's header comment lists its steps. In short:
+Each model's header comment lists its steps and the argument for each merged
+step. In short:
 
-- **coldread**: one catalog transaction (publish, retire, claim, forget), one
-  `Repository.Select` (one read snapshot: REPEATABLE READ on PostgreSQL, one
-  read transaction on SQLite), one object read with its checksum check and
-  `cachePut`, one `DeleteObject`. The variant `coldread_windows_before_coverage`
-  splits `Select` into two reads to show why the snapshot matters.
-- **sharedread**: each critical section of `cache.mu`. A waiter's select
-  returning and its deferred decrement are separate steps, because a new caller
-  may join in between. A flight's read, from the cache recheck to `cachePut`, is
-  one step: only the flight's own context decides between its outcomes, and only
-  a departing last waiter cancels it.
+- **coldread**: one catalog transaction (publish, claim, forget, settle); a
+  retirement as two steps, its begin (it reads the clock and records the
+  window) and its commit, with publication waiting in between (the catalog
+  state row lock) but queries not; one `Repository.Select` (one read snapshot:
+  REPEATABLE READ on PostgreSQL, one read transaction on SQLite); one object
+  read with its checksum check and `cachePut`; one `DeleteObject`. A retirement
+  that rolls back is omitted: no property can tell it from one that never
+  began. On SQLite, no query runs between a retirement's begin and commit, so
+  its behaviors are a subset.
+- **sharedread**: each critical section of `cache.mu`, with the caller's
+  context checked at the start of each iteration under the lock (a context that
+  ends right after the check is the cancel step that follows). A waiter's
+  select returning and its deferred decrement are separate steps, because a new
+  caller may join in between. A flight's read, from the cache recheck to
+  `cachePut`, is one step: only the flight's own context decides between its
+  outcomes, and only a departing last waiter cancels it.
 - **admission**: `queryMemory.reserve` (the CompareAndSwap loop) is one step; the
   variant `admission_check_then_add` splits it. Each critical section of
-  `it.mu`, the `AfterFunc` callback and each context cancellation are steps.
+  `it.mu`, the `AfterFunc` callback, the server's answer, a failed write and
+  each context event are steps. An `AfterFunc` callback that already started
+  when `MustClose` stops it still runs, but its close finds no lease and
+  changes nothing, so it is omitted.
 - **s3budget**: each critical section of `b.mu`. A wake-up merges the select
-  returning with the next loop iteration under `b.mu`. This is sound because every
-  condition the select waits for (a closed channel, a done context, a fired
-  timer) stays true once true: an interleaving in which other steps run between
-  the select and the lock is the same as one in which the wake-up happens later.
+  returning with the next loop iteration under `b.mu`. This is sound because the
+  loop does not use which case woke it and every condition the select waits for
+  (a closed channel, a done context, a fired timer) stays true once true: an
+  interleaving in which other steps run between the select and the lock is the
+  same as one in which the wake-up happens later.
 
 ## Properties
 
-Safety invariants (checked in every reachable state):
+Safety invariants (checked in every reachable state). Some hold by the model's
+construction: they restate a fact of the code that the model builds in rather
+than a property it could violate. The table marks them; they guard against a
+future edit of the model, not of the code.
 
 | Model | Property | Meaning |
 |---|---|---|
 | coldread | `SuccessMatchesPlan` | A successful query returned the verified content of every window in its plan and nothing else. |
 | coldread | `PlanComplete` | A plan holds every window of its range between the start and the coverage end it reports. |
 | coldread | `SuccessFresh` | A successful query includes every window of its range that was published when it began and is still published. |
+| coldread | `SuccessPlannedFromCatalog` | A successful query planned from the available catalog during the query, never from an earlier plan. |
 | coldread | `CacheVerified` | The cache holds only verified bytes. |
-| coldread | `GcSparesPublished`, `PublishedObjectsExist` | Garbage collection never claims or deletes a published object. |
-| coldread | `CatalogContiguous` | The catalog shape the model assumes from the TLA+ model holds. |
+| coldread | `CatalogContiguous`, `GcSparesPublished`, `PublishedObjectsExist` | By construction: they restate what the TLA+ model checks about the catalog and garbage collection (only a retirement puts a key in the ledger, and keys are never reused). |
 | sharedread | `LiveWaitersNotCanceled` | A caller counted on a flight never sits on a canceled flight. |
 | sharedread | `NoSpuriousCancellation` | No caller receives the flight's cancellation error. |
+| sharedread | `NoReadForCanceledCaller` | A caller whose context ended never starts a backend read. |
 | sharedread | `WaitersCounted`, `OneFlightPerKey`, `FlightsBounded` | The waiter count is exact; misses of one key share one flight; backend reads, abandoned ones included, stay within `maxSharedReads`. |
 | sharedread | `CacheVerified`, `ReturnedDataVerified` | The cache and every returned byte string are verified. |
-| admission | `UsedMatchesReservations`, `UsedWithinLimit`, `ReleaseOnce` | The pool counts exactly the reservations held and never exceeds its limit. |
-| admission | `BackendReserved`, `FinishedReleased` | Backend work runs only under a reservation; a refused, failed or closed request holds none. |
-| admission | `NoTruncatedSuccess`, `NoBlockAfterRelease` | A success response carries every block; no block is produced after its reservation was released. |
-| s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce`, `PermitsBelongToLiveAttempts` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
-| s3budget | `ConnectionsBounded` | Requests on the wire plus open bodies never exceed `maxInFlight`. |
-| s3budget | `QueueConsistent`, `NoOvertaking` | The queue holds exactly the blocked attempts, within its bound, in FIFO order. |
+| admission | `UsedMatchesReservations`, `UsedWithinLimit` | The pool counts exactly the reservations held and never exceeds its limit. |
+| admission | `FinishedReleased` | A refused, failed or closed request holds no reservation. |
+| admission | `NoTruncatedSuccess` | Every response the client accepts as complete carries every block. |
+| admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
+| s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
+| s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
+| s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
 | s3budget | `NoLostWakeup` | The queue head is never blocked on the current `b.changed` without a timer while a permit is free. |
+| s3budget | `QueueConsistent`, `PermitsBelongToLiveAttempts` | By construction: the queue holds exactly the blocked attempts, and only a running request or an open body holds a permit. That SDK retries share the budget is also built in: a retry can only start a new `acquire`, as every attempt goes through the one `budgetTransport` of the process's HTTP client. |
 
 `Safety` in each model is the conjunction of its invariants.
 
 A timing property, `PlanObjectsReadable` in coldread: while a query may still
 read, every object of its plan that no outside fault touched still exists. It
-holds under two assumptions: the request cap is at most the retired keys'
-minimum age, and the catalog's clock does not jump ahead of the gateway's.
+holds when the request cap is at most the retired keys' minimum age, a retired
+key ages from after its retirement commits, and the catalog's clock does not
+jump ahead of the gateway's by more than the difference.
 
 Reachability witnesses: each model also states, as an invariant, that some
 situation never happens (`Never…`). The checker must refute each with a trace.
-This shows that the situations the safety properties are about (a rejection, a
-canceled queued attempt, a shared flight, an abandoned flight, a refusal, a
-deadline in the middle of a stream, a retired object deleted, a success after
-its window was retired, every kind of query error) are reachable, so the
-properties do not hold only because the model cannot get there.
+This shows that the situations the safety properties are about are reachable,
+so the properties do not hold only because the model cannot get there. They
+include a rejection, a canceled queued attempt, a paced wait, an admitted SDK
+retry, a shared flight, an abandoned flight, a refusal, a client cancellation
+answered with the end marker, a failed write, a deadline in the middle of a
+stream, a plan taken while its window was being retired, a settled key, a
+retired object deleted, a success after its window was retired, and every kind
+of query error.
 
 ## Checks
 
 [`checks.json`](checks.json) lists every check with its expected outcome:
-`pass`, `violation` (a variant that removes one mechanism of the implementation
-must be caught by the property it protects) or `reachable` (a witness). Each
-check runs on one or more backends, and the results mean different things:
+`pass`, `violation` (a variant that removes one mechanism must be caught by the
+property it protects) or `reachable` (a witness). Each check runs on one or
+more backends, and the results mean different things:
 
 | Backend | Command | A pass means |
 |---|---|---|
-| `simulate` | `quint run` | No sampled random execution violated the property. This is **not** a proof. |
+| `simulate` | `quint run` | No sampled random execution violated the property. This is **not** a proof: with 2,000 executions of 40 steps it did not find the known counterexamples of `coldread_clock_jump` or `coldread_cap_exceeds_age`. |
 | `apalache` | `quint verify` | No execution of up to the given number of steps violates the property (bounded model checking). |
 | `tlc` | `quint verify --backend tlc` | No reachable state of the finite instance violates the property (exhaustive model checking of that instance). |
 
@@ -168,104 +194,133 @@ executions of 40 steps each):
 
 | Check | Expected | Simulation | Apalache (bounded) | TLC (exhaustive) |
 |---|---|---|---|---|
-| `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 7,172,535 distinct states, no violation |
-| `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 3,051,972 distinct states, no violation |
-| `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 7,065,856 distinct states, no violation |
-| `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 8,423,542 distinct states, no violation |
-| `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | not run: did not finish within 15 minutes |
-| `coldread_clock_jump` `Safety` | pass | no violation | no violation up to 6 steps | not run |
+| `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 19,944,289 distinct states, no violation |
+| `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
+| `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
+| `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
+| `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
+| `coldread_clock_jump` `Safety` | pass | | | 10,777,645 distinct states, no violation |
 | `coldread_clock_jump` `PlanObjectsReadable` | violation | | | counterexample (see below) |
-| 17 variants | violation | | 3 of them also with Apalache | each property catches its variant |
-| 24 witnesses | reachable | | | each situation is reachable |
+| `coldread_clock_jump_within_margin` `PlanObjectsReadable` | pass | | | 5,262,546 distinct states, no violation |
+| `coldread_no_snapshot_code_order` `PlanComplete` | pass | | | 2,974,582 distinct states, no violation |
+| 20 variants that remove a mechanism (21 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
+| `admission_client_ignores_cancel` `NoTruncatedSuccess` | violation | | | counterexample: the client's own check is needed |
+| 28 witnesses | reachable | | | each situation is reachable |
 
-Apalache's bounded checks are shallow: a deeper bound took more than ten
-minutes per check (5 steps of `s3budget_impl` took about 5 minutes). For the
-finite instances that TLC finishes, its exhaustive result is the stronger one;
-Apalache adds a second, independent translation of the same model (Quint to
-Apalache directly, instead of Quint to TLA+ to TLC). The two bounded-only
-configurations are the weakest checks here.
+Apalache's bounded checks are shallow, and some do not reach the situation
+their property is about: deleting a retired object takes at least 10 steps
+(depth 6 in coldread), abandoning a flight 5 (depth 4 in sharedread), and the
+shortest counterexamples of the budget's notification variants 5 or 6 (depth 4
+in s3budget). A deeper bound took more than ten minutes per check.
+Apalache adds a second, independent translation of the models (Quint to
+Apalache directly, instead of Quint to TLA+ to TLC); the exhaustive TLC runs
+carry the results.
 
 The instances are small: four budget attempts with two permits and a queue of
 two; two callers, two keys and room for one flight; three requests with a pool
-for two; one stream of two windows (or two streams in the bounded check), one
-query that runs twice, a request cap of 2 ticks and a retired minimum age of 3
-ticks. The time units are scaled; only their order matters. Each instance
-contains the counterexamples of all its variants, and the implementation
-configuration uses the same sizes as its variants.
+for two; one stream of two windows (two streams of one window in
+`coldread_impl_streams`), one query that runs twice, a request cap of 2 ticks
+and a retired minimum age of 3 ticks. The time units are scaled; only their
+order matters. Each implementation configuration uses the same sizes as its
+variants, or larger.
 
 ## Counterexamples
 
-**In the implementation configurations: none.** No check of an
-implementation configuration found a violation on any backend.
+**In the implementation configurations: none.** No check of an implementation
+configuration found a violation on any backend.
+
+**Defects found in the code, now fixed.** The first version of these models
+missed two steps of the code; an adversarial review of the models found them,
+and the corrected models show the defects as counterexamples of variants that
+keep the old code's behavior:
+
+- `coldread_record_before_commit`, property `PlanObjectsReadable`, without any
+  clock jump. Trace: a retirement begins and reads the catalog's clock; a query
+  begins and selects a plan that still holds the window, since the retirement
+  has not committed; two ticks pass before the commit; the key, recorded with
+  the time read at the begin, reaches its minimum age one tick after the commit;
+  garbage collection claims it and deletes the object; the query, still before
+  its deadline, finds it gone. In the code, `RetireWindows` on PostgreSQL
+  recorded `clock_timestamp()` at the `INSERT`, while queries kept seeing the
+  window until the commit. The fix ([ADR 0014](../docs/adr/0014-retired-keys-age-from-commit.md))
+  records the keys unsettled and settles them after the commit; the
+  implementation configuration has no such trace.
+- `sharedread_ctx_checked_once`, property `NoReadForCanceledCaller`. Trace: a
+  caller finds an abandoned flight and waits for it to drain; its own context
+  ends; the flight finishes; the caller's select takes the flight's case, and
+  the loop starts a new backend read for a caller that has already given up,
+  holding a shared-read slot. In the code, `sharedRead` checked the context only
+  before its loop. It now checks it on every iteration under the lock.
+
+Neither defect returned wrong data: the first made a query fail on a missing
+object, the second could make a live caller be refused.
 
 **Outside the timing assumption: `coldread_clock_jump`.** With the catalog's
-clock allowed to jump ahead of the gateway's by 2 ticks, TLC finds this trace
-for `PlanObjectsReadable`:
+clock allowed to jump ahead of the gateway's by 2 ticks, TLC finds a trace for
+`PlanObjectsReadable`: a query plans a window; the window is retired and its key
+settled; one gateway tick passes while the catalog's clock jumps 2 ticks; by the
+catalog's clock the key is `MinRetiredObjectAge` old, so the collector claims it
+and deletes the object; the query, still before its deadline, needs it. The age
+is measured by `ClaimUnpublishedObjects` on the catalog's wall clock, while the
+request deadline runs on the gateway's monotonic clock (`context.WithDeadline` in
+`API.search`). A forward step of the catalog host's wall clock, or a gateway
+host suspended while the catalog kept time, shortens the age as the gateway
+sees it. In the same configuration `Safety` holds (exhaustive TLC): the read
+fails with `objectstore.ErrNotFound`, and the query fails. With a jump of at
+most `MinRetiredObjectAge` minus the request cap (`coldread_clock_jump_within_margin`,
+9.5 minutes in the code's units) `PlanObjectsReadable` holds.
+`TestRetirementTraceCatalogClockJump` (`internal/catalog`) replays the catalog
+part of the trace against SQLite and PostgreSQL: select, retire, no claim
+without the jump, the claim after it, the deletion, and the failing read. That
+`Search` turns the failing read into a query error is what
+`TestReaderCorruptionAndAbsentObjectsFailClosed` checks.
 
-1. A window is published under key 1.
-2. A query begins (deadline 2 ticks later) and selects a plan holding key 1.
-3. Cold retention retires the window and records key 1 as retired at catalog
-   time `t`.
-4. One gateway tick passes; the catalog's clock jumps 2 ticks.
-5. By the catalog's clock key 1 is now `MinRetiredObjectAge` old: the
-   collector claims it and deletes its object.
-6. The query, still before its deadline, needs key 1, which is gone.
-
-In the code: ADR 0007 relies on `catalog.MinRetiredObjectAge` (10 minutes)
-exceeding the gateway's fixed 30-second request cap (`gateway.Limits`
-default `MaxRequestDuration`). The age is measured by `ClaimUnpublishedObjects`
-on the catalog's wall clock (`clock_timestamp()` in PostgreSQL,
-`SQLite.now`, which is `time.Now`), while the request deadline runs on the
-gateway's monotonic clock (`context.WithDeadline` in `API.search`). A forward
-step of the catalog host's wall clock, or a gateway host suspended while the
-catalog kept time, shortens the age as the gateway sees it. The consequence is
-an error, not wrong data: `Safety` still holds in the same configuration, the
-read fails with `objectstore.ErrNotFound`, and `Search` returns it as an error.
-`TestRetirementTraceCatalogClockJump` (`internal/catalog`) replays the trace
-against SQLite and PostgreSQL. The model therefore confirms the implementation
-under a stated assumption, which these docs now name: the catalog's clock must
-not step ahead of a gateway's by more than `MinRetiredObjectAge` minus the
-request cap (9.5 minutes) between a retirement and the end of a query that
-selected the window before it.
+**About the client: `admission_client_ignores_cancel`.** The stock server ends a
+response with the end marker after the client canceled, however many blocks it
+sent. A client that took that marker as a complete result would accept a
+shorter one (`NoTruncatedSuccess` fails in 5 steps). The vmselect client checks
+its own context after the marker and fails the request; the implementation
+configuration assumes that client.
 
 **In the variants.** Each variant removes one mechanism; the counterexample
-shows what it protects. The traces map onto the code as follows, and the Go
-tests named in `checks.json` replay them against the implementation.
+shows what it protects. The Go tests named here, and in `checks.json`, fail
+when the mechanism is removed from the code: each was run against the code with
+that change, except the two `coldread_stale_plan` tests, which check the rule's
+observable behavior because the code keeps no earlier plan that a change could
+reuse.
 
-| Variant | Property | Trace in short | Code that prevents it | Test that replays it |
+| Variant | Property | Trace in short | Code that prevents it | Test that fails without it |
 |---|---|---|---|---|
-| `s3budget_no_notify_on_cancel` | `NoLostWakeup` | A paced head waiter is canceled and leaves without waking the waiter behind it, which then sits on the current `b.changed` with a free permit. | `notifyLocked` in the cancellation path of `requestBudget.acquire` | `TestBudgetTraceCanceledHeadWakesNextWaiter` (new) |
-| `s3budget_no_notify_on_admit` | `NoLostWakeup` | A paced head is admitted from the queue; the next waiter becomes the head with a free permit but is never woken. | `notifyLocked` after a queued admission | `TestBudgetTraceQueuedAdmissionWakesNextWaiter` (new) |
+| `s3budget_no_notify_on_cancel` | `NoLostWakeup` | A paced head waiter is canceled and leaves without waking the waiter behind it, which then sits on the current `b.changed` with a free permit. | `notifyLocked` in the cancellation path of `requestBudget.acquire` | `TestBudgetTraceCanceledHeadWakesNextWaiter` |
+| `s3budget_no_notify_on_admit` | `NoLostWakeup` | A paced head is admitted from the queue; the next waiter becomes the head with a free permit but is never woken. | `notifyLocked` after a queued admission | `TestBudgetTraceQueuedAdmissionWakesNextWaiter` |
 | `s3budget_release_on_return` | `ConnectionsBounded` | Permits released when `RoundTrip` returns let three bodies be open with two permits. | `budgetBody` holds the permit until `Close` | `TestBudgetTransportHoldsPermitUntilBodyClose` |
-| `s3budget_fast_path_ignores_queue` | `NoOvertaking` | A release wakes the queued head; before the head takes `b.mu`, a new attempt is admitted. | `len(b.queue) == 0` in the fast path | none: forcing a new attempt into that window needs a scheduling hook |
-| `s3budget_release_every_close` | `InFlightMatchesPermits` | A second `Close` releases again and the counter drops below the permits held. | `sync.Once` in `admitLocked` and `budgetBody.Close` | `TestRequestBudgetCancellationAndQueueOverflow` (`release()` twice) |
-| `sharedread_join_abandoned` | `NoSpuriousCancellation` | The last waiter leaves and cancels the flight; a new caller joins it and receives the cancellation error. | `flight.waiters == 0` sends the caller to wait for the drain | `TestCanceledSharedReadDrainsBeforeNewCallerRetries` |
+| `s3budget_fast_path_ignores_queue` | `NoOvertaking` | One attempt waits for its pacing timer at the head of the queue; the timer fires, and before the head runs, a new attempt is admitted by the fast path. | `len(b.queue) == 0` in the fast path | none: forcing a new attempt into that window needs a scheduling hook |
+| `s3budget_release_every_close` | `InFlightMatchesPermits` | A second `Close` releases again and the counter drops below the permits held. | `sync.Once` in `admitLocked` | `TestRequestBudgetCancellationAndQueueOverflow` (`release()` twice) |
+| `s3budget_no_pacing` | `PacingRespected` | Two attempts are admitted in the same tick. | `admitLocked` sets `b.next` | `TestRequestBudgetFIFOAndPacing` |
+| `sharedread_join_abandoned` | `NoSpuriousCancellation` | The last waiter leaves and cancels the flight; a new caller joins it and receives the cancellation error. | `flight.waiters == 0` sends the caller to wait for the drain | `TestSharedReadTraceAbandonedFlightIsNotJoined` |
 | `sharedread_cancel_on_every_leave` | `LiveWaitersNotCanceled` | A caller joins while the creator is leaving; the creator's departure cancels the read the joiner still waits for. | Only `waiters == 0` cancels | `TestSharedReadCancellationAndFailureDoNotPoisonRetry/leader-cancel` |
 | `sharedread_cache_before_verify` | `CacheVerified` | Corrupt bytes enter the cache before the checksum comparison. | `pack.Sum` before `cachePut` | `TestCacheChecksumIdentityAndCorruption` |
-| `admission_check_then_add` | `UsedWithinLimit` | Two requests read the same `used` and both add. | The CompareAndSwap loop in `queryMemory.reserve` | `TestAdmissionTraceConcurrentReservationsStayWithinLimit` (new; a stress test, so it reaches the race with high probability, not with certainty) |
+| `sharedread_ctx_checked_once` | `NoReadForCanceledCaller` | See above. | The context check on every iteration | `TestSharedReadTraceCanceledWaiterStartsNoRead` |
+| `admission_check_then_add` | `UsedWithinLimit` | Two requests read the same `used` and both add. | The CompareAndSwap loop in `queryMemory.reserve` | `TestAdmissionTraceConcurrentReservationsStayWithinLimit`: a stress test that catches it in every run with the race detector (`make race`, `make check`, CI) and in about 2 of 10 runs without |
 | `admission_leak_on_error` | `FinishedReleased` | A failed backend search keeps its reservation. | The deferred `reserved.close()` in `API.search` | `TestAdmissionErrorAndCancellationRelease` |
 | `admission_close_drops_error` | `NoTruncatedSuccess` | The deadline fires after the backend returned; the `AfterFunc` drops the blocks without an error and the server reports a shorter result as success. | `iterator.close` records `lease.ctx.Err()` | `TestAdmissionIteratorDeadlineReleasesAbandonedResults` |
 | `coldread_no_catalog_floor` | `PlanObjectsReadable` | A collector configured with a short `orphan_gc_min_age` (a replica without `cold_retention`) deletes a retired object while a query still reads it. | `retiredAge` in `ClaimUnpublishedObjects` | `TestRetireWindows` |
-| `coldread_cap_exceeds_age` | `PlanObjectsReadable` | A request cap longer than the retired minimum age. | `MaxRequestDuration` is not configurable (30 s); `MinRetiredObjectAge` is 10 minutes | none (a constant) |
-| `coldread_windows_before_coverage` | `PlanComplete` | `Select` reads the windows, a publication commits, then `Select` reads the coverage: the plan claims a window it lacks. | `Select` runs in one read snapshot | none (database isolation; see below) |
-| `coldread_stale_plan` | `SuccessFresh` | A query reuses the last plan while the catalog is down and misses a window published since. | `CatalogStatus` and `Select` on every query | `TestSQLiteReaderWarmCacheStillRequiresAuthority`, `TestCatalogOutageFailsClosedEvenWithWarmBlobCache` |
+| `coldread_record_before_commit` | `PlanObjectsReadable` | See above. | Unsettled retired keys, settled after the commit (`RetireWindows`, `ClaimUnpublishedObjects`) | `TestPostgresRetirementSettlesKeysAfterItsCommit`, `TestRetiredKeysAgeFromAfterTheCommit` |
+| `coldread_cap_exceeds_age` | `PlanObjectsReadable` | A request cap longer than the retired minimum age. | `MaxRequestDuration` is not configurable (30 s); `MinRetiredObjectAge` is 10 minutes | none (constants) |
+| `coldread_windows_before_coverage` | `PlanComplete` | Without a snapshot, `Select` reads the windows, a publication commits, then `Select` reads the coverage: the plan claims a window it lacks. | `Select` runs in one read snapshot, and reads the coverage first: `coldread_no_snapshot_code_order` shows that this order alone keeps `PlanComplete` | none (database isolation) |
+| `coldread_stale_plan` | `SuccessPlannedFromCatalog` | A query reuses the last plan while the catalog is down. | `CatalogStatus` and `Select` on every query | `TestSQLiteReaderWarmCacheStillRequiresAuthority`, `TestCatalogOutageFailsClosedEvenWithWarmBlobCache` (the observable rule: a warm-cache query fails when the catalog is unavailable) |
 | `coldread_missing_as_empty` | `SuccessMatchesPlan` | A missing object is skipped and the query succeeds without its window. | `ErrNotFound` is returned as an error | `TestReaderCorruptionAndAbsentObjectsFailClosed` |
-| `coldread_no_checksum` | `CacheVerified` | Corrupt bytes are used and cached. | Checksum checks in `cached` and `readRange` | `TestReaderCorruptionAndAbsentObjectsFailClosed` |
-
-The new tests were also run against the code with the mechanism removed: the
-two budget tests fail without the corresponding `notifyLocked`, and the
-reservation test fails when the CompareAndSwap is replaced by a check, a
-`runtime.Gosched()` and an add. So they detect the defect the model describes.
+| `coldread_no_checksum` | `CacheVerified` | Corrupt bytes are used and cached. | Checksum checks in `cached` and `readRange` | `TestCacheChecksumIdentityAndCorruption` |
 
 ## Model versus implementation
 
 A passing check shows that the **model** satisfies its properties. It does not
 show that the **code** behaves like the model. The link between them is:
 
-- the mapping above and in each model's header, reviewed by hand;
-- the Go tests that replay the counterexample traces against the code, which
-  show that the code does not have the defect of each variant and does have the
-  behavior of the clock-jump trace;
+- the mapping above and in each model's header, reviewed by hand and by an
+  adversarial review that compared each step with the code;
+- the Go tests that replay counterexample traces against the code, each shown to
+  fail when the mechanism its variant removes is removed from the code;
 - the switches in each model: the implementation configuration turns on
   exactly the mechanisms the code has.
 
@@ -284,14 +339,17 @@ Assumptions the models rely on:
   and omits failed attempts' pending keys, which no plan references.
 - `Repository.Select` reads one snapshot. PostgreSQL's REPEATABLE READ and an
   SQLite read transaction provide it; no test forces a concurrent publication
-  into the middle of a `Select`.
+  into the middle of a `Select`. Without it, the code's read order still keeps
+  `PlanComplete` (`coldread_no_snapshot_code_order`).
 - The catalog's wall clock and the gateway's monotonic clock advance at the same
   rate, and the catalog's clock does not step ahead by more than
   `MinRetiredObjectAge` minus the request cap.
 - Object reads either return the stored bytes or fail; S3 offers read-after-write
   consistency for new keys.
-- The AWS SDK and every caller close response bodies; each SDK retry is a new
-  `RoundTrip`.
+- The AWS SDK closes an attempt's body before the next attempt, callers close
+  every body, and each SDK retry is a new `RoundTrip`.
+- The vmselect client fails a request it canceled, also when the server ended
+  the response with its end marker.
 - Mutex critical sections are atomic; `sync.Once` and `context` behave as
   documented.
 
@@ -301,10 +359,12 @@ Not verified:
   S3 attempt is eventually admitted, that a query eventually ends, or that
   garbage collection eventually deletes. `NoLostWakeup` is a safety property
   that rules out the lost wakeups that would block the queue.
-- **Larger instances.** TLC covers every state of the small instances above;
-  Apalache covers bounded runs of the two-stream reader. Behaviors that need
-  more actors or longer runs are covered only as far as these instances
-  generalize.
+- **Larger instances.** TLC covers every state of the small instances above.
+  Behaviors that need more actors or longer runs are covered only as far as
+  these instances generalize.
+- **The metadata RPCs** `SearchMetricNames`, `LabelNames` and `LabelValues`, which
+  hold a reservation without an iterator and release it with a deferred close;
+  they were reviewed by reading, not modeled.
 - **Byte-level limits.** Read, decoded, response and plan byte limits, series and
   block limits, and pack and index formats are not modeled; the Go tests and
   fuzz targets cover them.
@@ -324,7 +384,15 @@ python3 scripts/quint.py specs/checks.json --java java --quint-home .cache/quint
 
 The runner installs the Quint version that `package-lock.json` pins (`npm ci`),
 downloads the pinned Apalache release into `.cache/quint`, checks its SHA-256
-digest, and needs Node.js 20 or later and Java 17 or later. Simulation uses
-Quint's TypeScript evaluator and a fixed seed, so a run is reproducible.
-Counterexample traces print with `quint verify --backend tlc --main <module>
-<file> --invariant <property>` from this directory.
+digest (and the jar's on every run), and needs Node.js 20 or later and Java 17
+or later. Each run gets its own Apalache server port and a time limit
+(`--timeout`, 30 minutes by default). Simulation uses Quint's TypeScript
+evaluator and a fixed seed, so a run is reproducible. Counterexample traces
+print with this command, run from this directory after `make test-quint`
+installed the tools (with `QUINT_HOME` set, Quint uses the checked Apalache
+instead of downloading one):
+
+```sh
+QUINT_HOME=../.cache/quint node_modules/.bin/quint verify --backend tlc \
+  --main <module> <file> --invariant <property>
+```

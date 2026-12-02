@@ -18,12 +18,17 @@
  * Atomicity. Each step is one critical section of cache.mu or one event
  * outside it:
  *   lookup   Reader.cached's cacheGet;
- *   enter    sharedRead's ctx check and one loop iteration under the lock:
- *            join, create (and spawn the read), refuse, or find an abandoned
- *            flight;
+ *   enter    one iteration of sharedRead's loop under the lock: the ctx
+ *            check, then join, create (and spawn the read), refuse, or find
+ *            an abandoned flight. A context that ends right after the check is
+ *            the cancel step that follows;
  *   drain    the select on an abandoned flight returning, merged with the
  *            next loop iteration (sound: done channels and contexts stay
- *            done);
+ *            done). When both the context and the flight are done, Go's
+ *            select picks either; the next iteration's ctx check makes both
+ *            choices end the call, so the model ends it directly. The variant
+ *            without that check (the code before it checked ctx on every
+ *            iteration) lets the select pick the flight and continue;
  *   complete the flight's read: cache recheck, GET, checksum check, the
  *            readCtx check and cachePut, then the result under the lock. The
  *            read is one step because only the flight's own context, which
@@ -51,6 +56,9 @@ module sharedread {
   // Switches that are true in the implementation.
   // A caller never joins a flight whose waiters all left.
   const NO_JOIN_ABANDONED: bool
+  // sharedRead checks the caller's context on every loop iteration, also
+  // after waiting for an abandoned flight.
+  const CTX_CHECK_EACH_ITERATION: bool
   // Only the last departing waiter cancels the flight.
   const CANCEL_ONLY_WHEN_LAST: bool
   // cachePut runs only after the checksum matched.
@@ -86,6 +94,7 @@ module sharedread {
     // Ghost history.
     drained: int -> bool,        // the caller waited for an abandoned flight in this call
     drainedThenServed: bool,     // a caller that drained later got data
+    canceledCreated: bool,       // a caller whose context had ended started a read
     cacheHitServed: bool,
   }
 
@@ -108,10 +117,11 @@ module sharedread {
 
   def setFlight(st: State, f: int, v: Flight): State = { ...st, flights: st.flights.set(f, v) }
 
-  // One iteration of sharedRead's loop under cache.mu, for caller c and key k.
-  def enterState(st: State, c: int, k: str): State = {
+  // One iteration of sharedRead's loop under cache.mu, for caller c and key k;
+  // checkCtx is whether this iteration checks the caller's context.
+  def enterState(st: State, c: int, k: str, checkCtx: bool): State = {
     val f = flightOf(st, k)
-    if (st.ctxDone.get(c))
+    if (checkCtx and st.ctxDone.get(c))
       setCaller(st, c, Returned({ key: k, out: Err("context") }))
     else if (f >= 0 and st.flights.get(f).waiters == 0 and NO_JOIN_ABANDONED)
       { ...setCaller(st, c, Draining({ key: k, fid: f })), drained: st.drained.set(c, true) }
@@ -123,12 +133,13 @@ module sharedread {
     else
       { ...setFlight(setCaller(st, c, Attached({ key: k, fid: st.nextFlight })), st.nextFlight,
           { created: true, key: k, waiters: 1, canceled: false, done: false, inMap: true, result: Pending }),
-        nextFlight: st.nextFlight + 1 }
+        nextFlight: st.nextFlight + 1,
+        canceledCreated: st.canceledCreated or st.ctxDone.get(c) }
   }
 
-  def enterLabel(st: State, c: int, k: str): str = {
+  def enterLabel(st: State, c: int, k: str, checkCtx: bool): str = {
     val f = flightOf(st, k)
-    if (st.ctxDone.get(c)) "context-error"
+    if (checkCtx and st.ctxDone.get(c)) "context-error"
     else if (f >= 0 and st.flights.get(f).waiters == 0 and NO_JOIN_ABANDONED) "drain"
     else if (f >= 0) "join"
     else if (inMapCount(st) >= MAX_FLIGHTS) "refuse"
@@ -151,6 +162,7 @@ module sharedread {
       cache: KEYS.mapBy(_ => 0),
       drained: CALLERS.mapBy(_ => false),
       drainedThenServed: false,
+      canceledCreated: false,
       cacheHitServed: false,
     },
     lastStep' = "init",
@@ -175,7 +187,7 @@ module sharedread {
   action enter(c: int): bool = all {
     match s.callers.get(c) { | Missed(k) => enterEnabled(s, c, k) | _ => false },
     match s.callers.get(c) {
-      | Missed(k) => all { s' = enterState(s, c, k), lastStep' = enterLabel(s, c, k) }
+      | Missed(k) => all { s' = enterState(s, c, k, true), lastStep' = enterLabel(s, c, k, true) }
       | _ => all { s' = s, lastStep' = lastStep }
     },
   }
@@ -186,11 +198,22 @@ module sharedread {
       | _ => false
     },
     match s.callers.get(c) {
-      | Draining(d) =>
-          if (s.ctxDone.get(c))
-            all { s' = setCaller(s, c, Returned({ key: d.key, out: Err("context") })), lastStep' = "context-error" }
+      | Draining(d) => {
+          // Which ready case the select takes: the flight's done channel
+          // (true) or the caller's context (false).
+          val choices =
+            if (CTX_CHECK_EACH_ITERATION) Set(not(s.ctxDone.get(c)))
+            else if (s.ctxDone.get(c) and s.flights.get(d.fid).done) Set(true, false)
+            else Set(not(s.ctxDone.get(c)))
+          nondet viaDone = choices.oneOf()
+          if (viaDone)
+            all {
+              s' = enterState(s, c, d.key, CTX_CHECK_EACH_ITERATION),
+              lastStep' = enterLabel(s, c, d.key, CTX_CHECK_EACH_ITERATION),
+            }
           else
-            all { s' = enterState(s, c, d.key), lastStep' = enterLabel(s, c, d.key) }
+            all { s' = setCaller(s, c, Returned({ key: d.key, out: Err("context") })), lastStep' = "context-error" }
+        }
       | _ => all { s' = s, lastStep' = lastStep }
     },
   }
@@ -330,6 +353,10 @@ module sharedread {
   val OneFlightPerKey =
     KEYS.forall(k => FLIGHT_IDS.filter(f => s.flights.get(f).inMap and s.flights.get(f).key == k).size() <= 1)
 
+  // A caller whose context has ended never starts a backend read: it would
+  // hold one of the MAX_FLIGHTS slots, refusing live callers, for nothing.
+  val NoReadForCanceledCaller = not(s.canceledCreated)
+
   // The cache holds only verified bytes.
   val CacheVerified = KEYS.forall(k => s.cache.get(k) == 0 or s.cache.get(k) == 1)
 
@@ -346,6 +373,7 @@ module sharedread {
     WaitersCounted,
     FlightsBounded,
     OneFlightPerKey,
+    NoReadForCanceledCaller,
     CacheVerified,
     ReturnedDataVerified,
   }
@@ -368,9 +396,10 @@ module sharedread_impl {
     CALLERS = 0.to(1),
     KEYS = Set("a", "b"),
     MAX_FLIGHTS = 1,
-    MAX_FLIGHT_IDS = 3,
+    MAX_FLIGHT_IDS = 4,
     MAX_CALLS = 2,
     NO_JOIN_ABANDONED = true,
+    CTX_CHECK_EACH_ITERATION = true,
     CANCEL_ONLY_WHEN_LAST = true,
     VERIFY_BEFORE_CACHE = true,
   ).*
@@ -379,26 +408,36 @@ module sharedread_impl {
 // A caller joins a flight whose waiters all left and whose read is canceled.
 module sharedread_join_abandoned {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 3, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     NO_JOIN_ABANDONED = false,
-    CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
+    CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true,
   ).*
 }
 
 // Every departing waiter cancels the shared read.
 module sharedread_cancel_on_every_leave {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 3, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     CANCEL_ONLY_WHEN_LAST = false,
-    NO_JOIN_ABANDONED = true, VERIFY_BEFORE_CACHE = true,
+    NO_JOIN_ABANDONED = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true,
   ).*
 }
 
 // The bytes enter the cache before the checksum comparison.
 module sharedread_cache_before_verify {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 3, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     VERIFY_BEFORE_CACHE = false,
-    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true,
+    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, CTX_CHECK_EACH_ITERATION = true,
+  ).*
+}
+
+// The code before it checked the caller's context on every iteration: after
+// waiting for an abandoned flight, a canceled caller may start a new read.
+module sharedread_ctx_checked_once {
+  import sharedread(
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
+    CTX_CHECK_EACH_ITERATION = false,
+    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
   ).*
 }

@@ -57,6 +57,8 @@ module s3budget {
   const FAST_PATH_NEEDS_EMPTY_QUEUE: bool
   // The release closure and budgetBody.Close run at most once (sync.Once).
   const RELEASE_ONCE: bool
+  // admitLocked moves b.next one interval ahead (requests_per_second).
+  const PACE: bool
 
   // A blocked attempt waits for b.changed of generation gen to be closed and,
   // when timerAt >= 0, for its pacing timer to fire at timerAt.
@@ -82,6 +84,10 @@ module s3budget {
     retries: int,
     overtaken: bool,         // ghost: an admission bypassed a queued attempt
     doubleRelease: bool,     // ghost: a permit was released twice
+    lastAdmit: int,          // ghost: time of the last admission
+    paceBroken: bool,        // ghost: two admissions less than INTERVAL apart
+    retriedSlot: int,        // ghost: the slot that started an SDK retry, or -1
+    retryAdmitted: bool,     // ghost: that retry's attempt was admitted
   }
 
   var b: Budget
@@ -101,7 +107,10 @@ module s3budget {
     pc: s.pc.set(a, Holding),
     holds: s.holds.set(a, true),
     inFlight: s.inFlight + 1,
-    next: s.now + INTERVAL,
+    next: if (PACE) s.now + INTERVAL else s.next,
+    lastAdmit: s.now,
+    paceBroken: s.paceBroken or s.now < s.lastAdmit + INTERVAL,
+    retryAdmitted: s.retryAdmitted or a == s.retriedSlot,
   }
 
   // The release closure: uncount the permit and wake every waiter.
@@ -165,6 +174,10 @@ module s3budget {
       retries: 0,
       overtaken: false,
       doubleRelease: false,
+      lastAdmit: -INTERVAL,
+      paceBroken: false,
+      retriedSlot: -1,
+      retryAdmitted: false,
     },
     lastStep' = "init",
   }
@@ -245,7 +258,10 @@ module s3budget {
     lastStep' = "cancel",
   }
 
-  // The SDK retries the request with a new attempt.
+  // The SDK retries the request with a new attempt. The SDK closes the
+  // previous attempt's response body before it starts the next attempt (the
+  // vendored service/s3 deserializers close it within each attempt), so a
+  // retry starts only after its slot's previous attempt is done.
   action retry(a: int): bool = all {
     isDone(b.pc.get(a)),
     b.retries < MAX_RETRIES,
@@ -253,6 +269,7 @@ module s3budget {
       pc: b.pc.set(a, Idle),
       canceled: b.canceled.set(a, false),
       retries: b.retries + 1,
+      retriedSlot: a,
     },
     lastStep' = "retry",
   }
@@ -285,8 +302,10 @@ module s3budget {
   // Never more admitted attempts than maxInFlight.
   val InFlightBounded = b.inFlight >= 0 and b.inFlight <= MAX_IN_FLIGHT
 
-  // A permit covers the whole response: requests on the wire plus open bodies
-  // never exceed maxInFlight (the observable bound on S3 connections).
+  // A permit covers the whole response: requests in flight plus open response
+  // bodies never exceed maxInFlight. This bounds the HTTP exchanges in
+  // progress, not idle pooled connections or work the server still does for
+  // a request the client abandoned.
   val ConnectionsBounded =
     ATTEMPTS.filter(a => b.pc.get(a) == Holding or isBodyOpen(b.pc.get(a))).size() <= MAX_IN_FLIGHT
 
@@ -309,6 +328,9 @@ module s3budget {
   // A permit is released at most once.
   val ReleaseOnce = not(b.doubleRelease)
 
+  // Pacing: no two admissions are less than the interval apart.
+  val PacingRespected = not(b.paceBroken)
+
   // No lost wakeup: the queue head is never blocked on the current b.changed
   // without a timer while a permit is free. Such an attempt could only be
   // woken by an unrelated later event, or never.
@@ -328,6 +350,7 @@ module s3budget {
     QueueConsistent,
     NoOvertaking,
     ReleaseOnce,
+    PacingRespected,
     NoLostWakeup,
   }
 
@@ -340,7 +363,7 @@ module s3budget {
   val NeverCanceledWhileQueued = lastStep != "cancel-queued"
   val NeverAdmittedFromQueue = lastStep != "admit-queued"
   val NeverPacedWait = lastStep != "wait-pacing"
-  val NeverRetryAdmitted = not(b.retries > 0 and lastStep == "admit-fast")
+  val NeverRetryAdmitted = not(b.retryAdmitted)
   val NeverAllBodiesOpen = ATTEMPTS.filter(a => b.pc.get(a) == BodyOpen(true)).size() < MAX_IN_FLIGHT
 }
 
@@ -359,6 +382,7 @@ module s3budget_impl {
     NOTIFY_ON_ADMIT = true,
     FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true,
+    PACE = true,
   ).*
 }
 
@@ -367,7 +391,7 @@ module s3budget_release_on_return {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     HOLD_UNTIL_CLOSE = false,
-    NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true,
+    NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
   ).*
 }
 
@@ -376,7 +400,7 @@ module s3budget_no_notify_on_cancel {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     NOTIFY_ON_CANCEL = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
   ).*
 }
 
@@ -385,7 +409,7 @@ module s3budget_no_notify_on_admit {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     NOTIFY_ON_ADMIT = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
   ).*
 }
 
@@ -394,7 +418,7 @@ module s3budget_fast_path_ignores_queue {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     FAST_PATH_NEEDS_EMPTY_QUEUE = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true, PACE = true,
   ).*
 }
 
@@ -403,6 +427,16 @@ module s3budget_release_every_close {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     RELEASE_ONCE = false,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, PACE = true,
+  ).*
+}
+
+// admitLocked without the pacing deadline: requests_per_second is ignored.
+module s3budget_no_pacing {
+  import s3budget(
+    ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
+    PACE = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true,
   ).*
 }

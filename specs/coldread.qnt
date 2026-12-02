@@ -30,11 +30,23 @@
  *
  * Atomicity. Each step is one catalog transaction, one object request, or one
  * event:
- *   publish, retire, gcClaim, gcForget  one catalog transaction each;
+ *   publish, gcClaim, gcForget, settle  one catalog transaction each;
+ *   retireBegin, retireCommit  RetireWindows: the transaction reads the clock
+ *               and records the keys, then commits. On PostgreSQL, queries keep
+ *               selecting the window until the commit, which can come much
+ *               later (a synchronous standby, a stalled process), so the two
+ *               are separate steps, and publication waits for the commit (the
+ *               catalog state row lock). On SQLite no query runs in between:
+ *               its behaviors are a subset. The implementation writes the keys
+ *               unsettled and settles them in a later transaction (after the
+ *               commit, or in the next claim); the variant ages them from the
+ *               time read inside the transaction, as the code did before. A
+ *               retirement that rolls back is omitted: no property can tell it
+ *               from one that never began;
  *   plan        Repository.Select: one read snapshot (REPEATABLE READ on
- *               PostgreSQL, one read transaction on SQLite). The variant
- *               without a snapshot splits it into a read of the windows and a
- *               later read of the coverage;
+ *               PostgreSQL, one read transaction on SQLite). The variants
+ *               without a snapshot split it into two reads, in the code's order
+ *               (coverage, then windows) or the reverse;
  *   fetch       one plan object read: a cache hit, or a GET, its checksum
  *               check and cachePut. A GET is atomic with respect to deletion:
  *               a GET that overlaps a deletion either returns the stored bytes
@@ -80,10 +92,14 @@ module coldread {
   const MISSING_IS_ERROR: bool
   // Reads compare checksums before using or caching bytes.
   const VERIFY_CHECKSUMS: bool
+  // A retired key's age starts after the retirement commits.
+  const AGE_FROM_COMMIT: bool
+  // Without a snapshot: Select reads the coverage before the windows.
+  const COVERAGE_FIRST: bool
 
   type Ref = { src: str, idx: int, key: int }
   type Got = { key: int, bytes: int }
-  type LedgerRec = NoRec | Retired(int) | Deleting
+  type LedgerRec = NoRec | Unsettled | Retired(int) | Deleting
 
   type QPhase = QIdle | Planning | PlanHalf | Reading | QOk | QFailed(str)
 
@@ -98,6 +114,7 @@ module coldread {
     planStart: str -> int,
     got: Set[Got],
     covAtBegin: str -> int,   // ghost: the coverage when the query began
+    fromCatalog: bool,        // ghost: the plan came from an available catalog
     runs: int,
   }
 
@@ -119,6 +136,9 @@ module coldread {
     faults: int,
     faulted: Set[int],
     lastPlan: Snapshot,       // the last plan, for the variant that reuses it
+    retiring: Ref,            // the window of an open retirement transaction (key 0: none)
+    retireAt: int,            // the catalog time that transaction read
+    plannedRetiring: bool,    // ghost: a plan held a window being retired
     q: int -> Query,
   }
 
@@ -130,6 +150,8 @@ module coldread {
 
   def dbNow(st: State): int = st.now + st.skew
 
+  def noRef: Ref = { src: "", idx: 0, key: 0 }
+
   def retiredAge: int = if (CATALOG_FLOOR and MIN_RETIRED_AGE > GC_MIN_AGE) MIN_RETIRED_AGE else GC_MIN_AGE
 
   def inRange(qr: Query, r: Ref): bool = qr.lo <= r.idx and r.idx <= qr.hi
@@ -137,7 +159,7 @@ module coldread {
   def emptyQuery(runs: int): Query = {
     phase: QIdle, lo: 0, hi: 0, begin: 0, deadline: 0, plan: Set(),
     planCov: SOURCES.mapBy(_ => 0), planStart: SOURCES.mapBy(_ => 0), got: Set(),
-    covAtBegin: SOURCES.mapBy(_ => 0), runs: runs,
+    covAtBegin: SOURCES.mapBy(_ => 0), fromCatalog: false, runs: runs,
   }
 
   def setQuery(st: State, i: int, qr: Query): State = { ...st, q: st.q.set(i, qr) }
@@ -169,6 +191,9 @@ module coldread {
       faults: 0,
       faulted: Set(),
       lastPlan: { valid: false, windows: Set(), cov: SOURCES.mapBy(_ => 0), start: SOURCES.mapBy(_ => 0) },
+      retiring: noRef,
+      retireAt: 0,
+      plannedRetiring: false,
       q: QUERIES.mapBy(_ => emptyQuery(0)),
     },
     lastStep' = "init",
@@ -216,6 +241,7 @@ module coldread {
   // One publication transaction makes the next window of a stream visible.
   action publish(src: str): bool = all {
     s.catalogUp,
+    s.retiring.key == 0,
     s.coverage.get(src) < NUM_WINDOWS,
     val k = s.nextKey
     all {
@@ -229,19 +255,43 @@ module coldread {
     },
   }
 
-  // RetireWindows: remove the oldest window of its stream and record its key as
-  // retired at the catalog's time. The retention boundary decides when; the
-  // model lets it happen at any time.
-  action retire(r: Ref): bool = all {
+  // RetireWindows begins: it takes the catalog state lock, reads the catalog's
+  // clock and records the oldest window of a stream. The retention boundary
+  // decides when; the model lets it happen at any time.
+  action retireBegin(r: Ref): bool = all {
     s.catalogUp,
+    s.retiring.key == 0,
     s.windows.contains(r),
     r.idx == s.start.get(r.src),
-    s' = { ...s,
-      windows: s.windows.exclude(Set(r)),
-      start: s.start.set(r.src, s.start.get(r.src) + 1),
-      ledger: s.ledger.set(r.key, Retired(dbNow(s))),
+    // Only the variant reads the time inside the transaction.
+    s' = { ...s, retiring: r, retireAt: if (AGE_FROM_COMMIT) 0 else dbNow(s) },
+    lastStep' = "retire-begin",
+  }
+
+  // The retirement commits: the window leaves the catalog and its key enters
+  // the ledger, unsettled, or (the variant) aged from the time read above.
+  action retireCommit = all {
+    s.catalogUp,
+    s.retiring.key != 0,
+    val r = s.retiring
+    all {
+      s' = { ...s,
+        windows: s.windows.exclude(Set(r)),
+        start: s.start.set(r.src, s.start.get(r.src) + 1),
+        ledger: s.ledger.set(r.key, if (AGE_FROM_COMMIT) Unsettled else Retired(s.retireAt)),
+        retiring: noRef,
+      },
+      lastStep' = "retire-commit",
     },
-    lastStep' = "retire",
+  }
+
+  // settleRetiredObjects, after the retirement's commit or in a later claim:
+  // the key's age starts now.
+  action settle(k: int): bool = all {
+    s.catalogUp,
+    s.ledger.get(k) == Unsettled,
+    s' = { ...s, ledger: s.ledger.set(k, Retired(dbNow(s))) },
+    lastStep' = "settle",
   }
 
   // ClaimUnpublishedObjects: a retired key old enough by the catalog's clock,
@@ -252,6 +302,7 @@ module coldread {
     match s.ledger.get(k) {
       | Retired(t) => dbNow(s) - t >= retiredAge
       | Deleting => true
+      | Unsettled => false
       | NoRec => false
     },
     s' = { ...s, ledger: s.ledger.set(k, Deleting), gcKey: k, gcDeleted: false },
@@ -303,15 +354,19 @@ module coldread {
     },
   }
 
-  // The plan from one catalog snapshot.
-  def planned(st: State, i: int, snap: Snapshot): State = {
+  // The plan from one catalog snapshot; fromCatalog is whether the snapshot
+  // is the available catalog itself.
+  def planned(st: State, i: int, snap: Snapshot, fromCatalog: bool): State = {
     val qr = st.q.get(i)
-    setQuery(st, i, { ...qr,
-      phase: Reading,
-      plan: snap.windows.filter(r => inRange(qr, r)),
-      planCov: snap.cov,
-      planStart: snap.start,
-    })
+    val plan = snap.windows.filter(r => inRange(qr, r))
+    { ...setQuery(st, i, { ...qr,
+        phase: Reading,
+        plan: plan,
+        planCov: snap.cov,
+        planStart: snap.start,
+        fromCatalog: fromCatalog,
+      }),
+      plannedRetiring: st.plannedRetiring or plan.contains(st.retiring) }
   }
 
   def current(st: State): Snapshot =
@@ -323,38 +378,48 @@ module coldread {
     live(s, i),
     if (s.catalogUp)
       all {
-        s' = { ...planned(s, i, current(s)), lastPlan: if (PLAN_EVERY_QUERY) s.lastPlan else current(s) },
+        s' = { ...planned(s, i, current(s), true), lastPlan: if (PLAN_EVERY_QUERY) s.lastPlan else current(s) },
         lastStep' = "plan",
       }
     else if (not(PLAN_EVERY_QUERY) and s.lastPlan.valid)
-      all { s' = planned(s, i, s.lastPlan), lastStep' = "plan-reused" }
+      all { s' = planned(s, i, s.lastPlan, false), lastStep' = "plan-reused" }
     else
       all { s' = failQuery(s, i, "catalog"), lastStep' = "catalog-error" },
   }
 
-  // Without a snapshot: the windows first, the coverage in a later statement.
-  action planWindows(i: int): bool = all {
+  // Without a snapshot, two reads in separate statements: the windows (with
+  // the stream starts they imply) and the coverage, in either order.
+  def readWindows(st: State, i: int, after: QPhase): State = {
+    val qr = st.q.get(i)
+    val plan = st.windows.filter(r => inRange(qr, r))
+    { ...setQuery(st, i, { ...qr, phase: after, plan: plan, planStart: st.start, fromCatalog: true }),
+      plannedRetiring: st.plannedRetiring or plan.contains(st.retiring) }
+  }
+
+  def readCoverage(st: State, i: int, after: QPhase): State =
+    setQuery(st, i, { ...st.q.get(i), phase: after, planCov: st.coverage, fromCatalog: true })
+
+  action planFirst(i: int): bool = all {
     not(SNAPSHOT_SELECT),
     s.q.get(i).phase == Planning,
     live(s, i),
-    if (s.catalogUp) {
-      val qr = s.q.get(i)
-      all {
-        s' = setQuery(s, i, { ...qr, phase: PlanHalf,
-          plan: s.windows.filter(r => inRange(qr, r)), planStart: s.start }),
-        lastStep' = "plan-windows",
-      }
-    }
-    else all { s' = failQuery(s, i, "catalog"), lastStep' = "catalog-error" },
+    if (not(s.catalogUp))
+      all { s' = failQuery(s, i, "catalog"), lastStep' = "catalog-error" }
+    else if (COVERAGE_FIRST)
+      all { s' = readCoverage(s, i, PlanHalf), lastStep' = "plan-coverage" }
+    else
+      all { s' = readWindows(s, i, PlanHalf), lastStep' = "plan-windows" },
   }
 
-  action planCoverage(i: int): bool = all {
+  action planSecond(i: int): bool = all {
     s.q.get(i).phase == PlanHalf,
     live(s, i),
-    if (s.catalogUp)
-      all { s' = setQuery(s, i, { ...s.q.get(i), phase: Reading, planCov: s.coverage }), lastStep' = "plan-coverage" }
+    if (not(s.catalogUp))
+      all { s' = failQuery(s, i, "catalog"), lastStep' = "catalog-error" }
+    else if (COVERAGE_FIRST)
+      all { s' = readWindows(s, i, Reading), lastStep' = "plan-windows" }
     else
-      all { s' = failQuery(s, i, "catalog"), lastStep' = "catalog-error" },
+      all { s' = readCoverage(s, i, Reading), lastStep' = "plan-coverage" },
   }
 
   // Read one object of the plan.
@@ -413,15 +478,15 @@ module coldread {
   action idle = all { s' = s, lastStep' = lastStep }
 
   action step = any {
-    tick, jump, catalogFlip, gcDelete, gcForget, gcAbandon, idle,
+    tick, jump, catalogFlip, gcDelete, gcForget, gcAbandon, retireCommit, idle,
     nondet src = SOURCES.oneOf()
     publish(src),
     nondet r = s.windows.oneOf()
-    retire(r),
+    retireBegin(r),
     nondet k = KEYS.oneOf()
-    any { gcClaim(k), storageFault(k), evict(k) },
+    any { gcClaim(k), settle(k), storageFault(k), evict(k) },
     nondet i = QUERIES.oneOf()
-    any { begin(i), plan(i), planWindows(i), planCoverage(i), finish(i), expire(i), reset(i) },
+    any { begin(i), plan(i), planFirst(i), planSecond(i), finish(i), expire(i), reset(i) },
     nondet i = QUERIES.oneOf()
     nondet r = s.q.get(i).plan.oneOf()
     fetch(i, r),
@@ -471,10 +536,18 @@ module coldread {
         s.windows.forall(r => (inRange(qr, r) and r.idx < qr.covAtBegin.get(r.src)) implies qr.plan.contains(r))
     })
 
+  // Every query reads the catalog: a successful query's plan came from the
+  // available catalog during the query, never from an earlier plan or a warm
+  // cache alone.
+  val SuccessPlannedFromCatalog =
+    QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).fromCatalog)
+
   // The cache holds only verified bytes.
   val CacheVerified = KEYS.forall(k => s.cache.get(k) == 0 or s.cache.get(k) == k)
 
-  // Garbage collection never claims or deletes a published object.
+  // Garbage collection never claims or deletes a published object. With
+  // PublishedObjectsExist, this restates what the TLA+ model checks: here it
+  // holds by construction, since only a retirement puts a key in the ledger.
   val GcSparesPublished =
     s.gcKey == 0 or s.windows.forall(r => r.key != s.gcKey)
 
@@ -486,6 +559,7 @@ module coldread {
     SuccessMatchesPlan,
     PlanComplete,
     SuccessFresh,
+    SuccessPlannedFromCatalog,
     CacheVerified,
     GcSparesPublished,
     PublishedObjectsExist,
@@ -494,9 +568,11 @@ module coldread {
   // ---------------------------------------------------------------------------
   // Timing property (ADR 0007): while a query may still read, every object of
   // its plan that no outside fault touched still exists. It holds when the
-  // request cap is at most the retired keys' minimum age and the catalog's
-  // clock does not jump ahead of the gateway's. Its failure makes a query fail
-  // with a missing object, which Safety shows is never a wrong success.
+  // request cap is at most the retired keys' minimum age, retired keys age
+  // from after their retirement commits, and the catalog's clock does not
+  // jump ahead of the gateway's by more than the difference. Its failure makes
+  // a query fail with a missing object, which Safety shows is never a wrong
+  // success.
   val PlanObjectsReadable =
     QUERIES.forall(i => {
       val qr = s.q.get(i)
@@ -518,6 +594,8 @@ module coldread {
   val NeverCacheHit = lastStep != "fetch-cache"
   val NeverMultiWindowSuccess =
     QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).plan.size() < 2)
+  val NeverPlannedDuringRetirement = not(s.plannedRetiring)
+  val NeverSettled = lastStep != "settle"
 }
 
 // The implementation: one stream of two windows, one query slot that runs
@@ -542,40 +620,44 @@ module coldread_impl {
     PLAN_EVERY_QUERY = true,
     MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true,
+    COVERAGE_FIRST = true,
   ).*
 }
 
-// Two streams of one tenant, two windows each: the plan spans streams whose
-// coverage differs.
+// Two streams of one tenant, one window each: the plan spans streams whose
+// coverage differs. One query, no storage faults.
 module coldread_impl_streams {
   import coldread(
-    SOURCES = Set("s1", "s2"),
-    NUM_WINDOWS = 2,
-    QUERIES = Set(0),
-    REQUEST_CAP = 2,
-    MIN_RETIRED_AGE = 3,
-    GC_MIN_AGE = 1,
-    MAX_TIME = 4,
-    MAX_RUNS = 1,
-    MAX_CLOCK_JUMP = 0,
-    MAX_STORAGE_FAULTS = 0,
-    CATALOG_FLOOR = true,
-    SNAPSHOT_SELECT = true,
-    PLAN_EVERY_QUERY = true,
-    MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true,
+    SOURCES = Set("s1", "s2"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
-// The catalog's clock steps ahead of the gateway's by 2 ticks: the
-// implementation outside the timing assumption.
+// The catalog's clock steps ahead of the gateway's by up to 2 ticks: outside
+// the timing assumption. One query run, no storage faults, so that every
+// missing object comes from garbage collection.
 module coldread_clock_jump {
   import coldread(
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
-    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_STORAGE_FAULTS = 1,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 2,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+  ).*
+}
+
+// A jump of exactly the margin, MIN_RETIRED_AGE - REQUEST_CAP (9.5 minutes in
+// the code's units): still safe.
+module coldread_clock_jump_within_margin {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
+    MAX_CLOCK_JUMP = 1,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
@@ -586,7 +668,7 @@ module coldread_cap_exceeds_age {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     REQUEST_CAP = 4,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
@@ -597,16 +679,44 @@ module coldread_no_catalog_floor {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     CATALOG_FLOOR = false,
     SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
-// Select without a snapshot, reading the windows before the coverage.
+// The code before this change: a retired key ages from the time read inside
+// the retirement transaction, although queries select its window until the
+// commit.
+module coldread_record_before_commit {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    AGE_FROM_COMMIT = false,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true,
+  ).*
+}
+
+// Select without a snapshot, reading the windows before the coverage (the
+// reverse of the code's order).
 module coldread_windows_before_coverage {
   import coldread(
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
-    SNAPSHOT_SELECT = false,
+    SNAPSHOT_SELECT = false, COVERAGE_FIRST = false,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true,
+  ).*
+}
+
+// Select without a snapshot in the code's order, coverage then windows: the
+// plan still holds every window below the coverage it reports.
+module coldread_no_snapshot_code_order {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    SNAPSHOT_SELECT = false, COVERAGE_FIRST = true,
+    CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true,
   ).*
 }
 
@@ -617,6 +727,7 @@ module coldread_stale_plan {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     PLAN_EVERY_QUERY = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
@@ -627,6 +738,7 @@ module coldread_missing_as_empty {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     MISSING_IS_ERROR = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, VERIFY_CHECKSUMS = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
 
@@ -637,5 +749,6 @@ module coldread_no_checksum {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     VERIFY_CHECKSUMS = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
   ).*
 }
