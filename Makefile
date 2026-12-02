@@ -13,6 +13,12 @@ TLA_VERSION ?= 1.7.4
 TLA_SHA256 ?= 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 TLA_JAR ?= $(CURDIR)/.cache/tla/tla2tools-$(TLA_VERSION).jar
 JAVA ?= java
+# Quint models in specs/: Quint itself is pinned by specs/package-lock.json;
+# Apalache (which also provides the TLC that Quint runs) is a release checked
+# by its SHA-256 digest. Needs Node.js 20+ and Java 17+.
+APALACHE_VERSION ?= 0.62.4
+APALACHE_SHA256 ?= 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+QUINT_HOME ?= $(CURDIR)/.cache/quint
 BENCHTIME ?= 1s
 BENCH_COUNT ?= 6
 # Build go-run tools with this module's toolchain (go.mod), not the one of the
@@ -23,7 +29,7 @@ GOLANGCI_LINT ?= GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run github.com/golangci/golan
 ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),pipx run zizmor==$(ZIZMOR_VERSION))
 export GOMAXPROCS GOCACHE
 .PHONY: bootstrap build test race vet stock e2e e2e-s3 vulncheck release-snapshot
-.PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean bench vuln
+.PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
 build:
@@ -77,6 +83,12 @@ test-fuzz:
 # first line expects. Needs Java 11 or later; downloads the pinned jar once.
 test-tla:
 	$(PYTHON) scripts/tlc.py --java $(JAVA) --jar $(TLA_JAR) --version $(TLA_VERSION) --sha256 $(TLA_SHA256) spec/VmtierPublication.tla
+# Quint models of the read path and shared resources in specs/: type checks,
+# simulation, Apalache (bounded) and TLC (exhaustive), each check ending as
+# specs/checks.json expects. QUINT_ONLY runs the checks of matching modules.
+test-quint:
+	$(PYTHON) scripts/quint.py specs/checks.json --java $(JAVA) --quint-home $(QUINT_HOME) \
+		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
 # Lean proofs of the timing contract in spec/lean. Needs elan on PATH, which
 # installs the toolchain that spec/lean/lean-toolchain pins.
 test-lean:

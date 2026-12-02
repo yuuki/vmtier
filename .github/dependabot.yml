@@ -49,3 +49,13 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+  - package-ecosystem: npm
+    # Quint for the models in specs/; the quint CI job checks every update.
+    directory: /specs
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build"
+      include: "scope"
