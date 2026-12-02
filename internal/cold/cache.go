@@ -105,12 +105,15 @@ func (r *Reader) cachePut(key string, b []byte) {
 }
 
 func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.Context) ([]byte, error)) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	var flight *sharedRead
 	for {
 		r.cache.mu.Lock()
+		// Check on every iteration: a caller whose context ended while it
+		// waited for an abandoned read must not start or join another one.
+		if err := ctx.Err(); err != nil {
+			r.cache.mu.Unlock()
+			return nil, err
+		}
 		flight = r.cache.flights[key]
 		if flight != nil && flight.waiters == 0 {
 			// The previous callers abandoned this read. Keep it counted while
