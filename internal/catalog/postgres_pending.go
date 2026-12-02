@@ -18,6 +18,22 @@ var _ ObjectLedger = (*Postgres)(nil)
 // shared catalog ages pending keys by this one clock.
 const postgresNowMS = `(extract(epoch FROM clock_timestamp()) * 1000)::bigint`
 
+// postgresUnsettledMS (9999-12-31T23:59:59.999Z) is the record time of a
+// retired key whose age has not started. A retirement transaction writes it:
+// the windows it removes stay visible to queries until it commits, which can
+// be long after any time the transaction could read. settleRetiredObjects
+// replaces it with the database clock in a later transaction, so garbage
+// collection ages a retired key only from a time at which no query can still
+// select its window.
+const postgresUnsettledMS int64 = 253402300799999
+
+// settleRetiredObjects starts the age of every committed retired key that is
+// unsettled, or dated ahead of the database clock, at the database clock.
+func (p *Postgres) settleRetiredObjects(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `UPDATE `+p.table("pending_objects")+` SET created_ms=`+postgresNowMS+` WHERE state=$1 AND created_ms > `+postgresNowMS, retiredState)
+	return err
+}
+
 // postgresIncarnation identifies the database lineage a ledger record was
 // written in: the cluster's system identifier, the current WAL timeline, and
 // the database and schema OIDs. A point-in-time recovery or standby promotion
@@ -105,6 +121,12 @@ func (p *Postgres) ClaimUnpublishedObjects(ctx context.Context, minAge time.Dura
 	}
 	incarnation, err := p.incarnation(ctx, tx)
 	if err != nil {
+		return nil, err
+	}
+	// Start the age of retired keys whose retirement committed but was not
+	// settled (the retiring process failed after its commit). They become
+	// claimable only after their minimum age from now.
+	if err = p.settleRetiredObjects(ctx, tx); err != nil {
 		return nil, err
 	}
 	// Claimed keys order by their last claim or deferral, unclaimed keys by
@@ -238,7 +260,9 @@ var _ Retainer = (*Postgres)(nil)
 // the database clock in one transaction. It takes the catalog state row lock
 // first, as publication and lease changes do, so it is serialized with them.
 // It needs no lease: it never publishes, and repeating it after another
-// process retired the same windows is a no-op.
+// process retired the same windows is a no-op. The retired keys' age starts
+// after the commit (postgresUnsettledMS), not at a time inside the
+// transaction, when queries could still select the windows.
 func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, limit int) (int, error) {
 	if err := validateRetirement(retention, limit); err != nil {
 		return 0, err
@@ -303,7 +327,33 @@ func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, l
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
+	// The windows left the catalog at the commit: start their keys' age in a
+	// transaction after it. If this fails, the keys stay unsettled, and the
+	// next claim settles them before it ages them.
+	if err = p.settleAfterRetirement(ctx); err != nil {
+		return len(windows), fmt.Errorf("settle retired objects: %w", err)
+	}
 	return len(windows), nil
+}
+
+// settleAfterRetirement settles retired keys in their own transaction.
+func (p *Postgres) settleAfterRetirement(ctx context.Context) error {
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
+		return err
+	}
+	// Ledger writers read the catalog state first (see upgradeFrom).
+	if _, err = p.readStatus(ctx, tx, false); err != nil {
+		return err
+	}
+	if err = p.settleRetiredObjects(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // retiredWindows reads up to limit windows that start at or before last,
@@ -326,17 +376,17 @@ func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, last int64, l
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack
-// descriptors, to the ledger, removes the window with its packs and key
-// reservations, and returns its totals.
+// descriptors, to the ledger as unsettled retired keys, removes the window
+// with its packs and key reservations, and returns its totals.
 func (p *Postgres) retireWindow(ctx context.Context, tx *sql.Tx, id int64, incarnation string) (streamTotals, error) {
 	var totals streamTotals
 	if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(data_bytes),0)::bigint,coalesce(sum(index_bytes),0)::bigint FROM `+p.table("packs")+` WHERE window_id=$1`, id).Scan(&totals.packs, &totals.dataBytes, &totals.indexBytes); err != nil {
 		return totals, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO `+p.table("pending_objects")+`(object_key,created_ms,state,incarnation,object_bytes)
- SELECT k.object_key, `+postgresNowMS+`, $2, ($3)::text, coalesce(d.data_bytes, i.index_bytes) FROM `+p.table("object_keys")+` k
+ SELECT k.object_key, $4, $2, ($3)::text, coalesce(d.data_bytes, i.index_bytes) FROM `+p.table("object_keys")+` k
  LEFT JOIN `+p.table("packs")+` d ON d.data_key=k.object_key LEFT JOIN `+p.table("packs")+` i ON i.index_key=k.object_key
- WHERE k.window_id=$1`, id, retiredState, incarnation); err != nil {
+ WHERE k.window_id=$1`, id, retiredState, incarnation, postgresUnsettledMS); err != nil {
 		return totals, fmt.Errorf("record retired objects: %w", err)
 	}
 	for _, table := range []string{"packs", "object_keys"} {
