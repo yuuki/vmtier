@@ -30,7 +30,9 @@ row lock and checks a DB-time lease and monotonically increasing fencing token.
 Both implement the same domain repository; object I/O stays outside transactions.
 [`spec/VmtierPublication.tla`](../spec/README.md) models the lease, upload,
 publication transaction and garbage collection in TLA+; `make test-tla` checks it
-with TLC.
+with TLC. The Quint models in [`specs/`](../specs/README.md) check the read path
+against retention and garbage collection, the cache, query admission and the S3
+budget; `make test-quint` checks them with Apalache and TLC.
 
 ## Query path
 

@@ -25,7 +25,7 @@
 - `make bootstrap` (once per checkout or `go.mod` change), `make check`; also catalog, PostgreSQL or migration → `make test-integration`.
 - Archive contents, publication, query results, RPC or S3 → `make build stock`, then the stock-VM differential, recovery or migration suites (`scripts/e2e*.py`).
 - Decoders, key handling or matchers → `make test-fuzz`; commands, defaults or metrics → `docs/`, `examples/`, the smoke test in `scripts/release.py`.
-- Leases, the upload, the publication transaction, garbage collection or retention → update `spec/VmtierPublication.tla` and `make test-tla` (Java 11+); the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check) → `spec/lean` and `make test-lean`.
+- Leases, the upload, the publication transaction, garbage collection or retention → update `spec/VmtierPublication.tla` and `make test-tla` (Java 11+); the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check) → `spec/lean` and `make test-lean`; the read path against retention and garbage collection, shared reads and the cache, query admission and iterators, or the S3 budget → `specs/*.qnt`, `specs/checks.json` and `make test-quint` (Node.js 20+, Java 17+).
 - Release tooling or new linked modules → `make test-scripts`, the CI `release-check` job, `release/licenses.json`, `THIRD_PARTY_NOTICES.md`.
 
 ## Git conventions
