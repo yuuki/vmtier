@@ -4,7 +4,7 @@
   "description": "Pinned Quint toolchain for the formal models in this directory; see README.md.",
   "license": "Apache-2.0",
   "devDependencies": {
-    "@informalsystems/quint": "0.33.1"
+    "@informalsystems/quint": "0.34.0"
   },
   "engines": {
     "node": ">=20"
