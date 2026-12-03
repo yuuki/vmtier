@@ -13,3 +13,6 @@ dist/
 bench.txt
 # make test-lean
 .lake/
+# make test-quint
+specs/node_modules/
+specs/_apalache-out/

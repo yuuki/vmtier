@@ -70,6 +70,32 @@ jobs:
           python-version: '3.15.2'
       - run: make test-tla JAVA="$JAVA_HOME_21_X64/bin/java"
 
+  # Checks the Quint models in specs/, one job per model: type checks,
+  # simulation, Apalache (bounded) and TLC (exhaustive), including the
+  # variants that must fail and the situations that must be reachable.
+  # specs/package-lock.json pins Quint and the Makefile pins Apalache.
+  quint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        spec: [admission.qnt, coldread.qnt, s3budget.qnt, sharedread.qnt]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.2'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - run: make test-quint JAVA="$JAVA_HOME_21_X64/bin/java" QUINT_SPEC="$SPEC"
+        env:
+          SPEC: ${{ matrix.spec }}
+
   # Checks the Lean proofs of the timing contract in spec/lean. elan is a
   # pinned release; it installs the toolchain spec/lean/lean-toolchain pins.
   lean:

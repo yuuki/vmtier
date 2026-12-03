@@ -232,8 +232,9 @@ of them before collecting; a backlog continues after the next archive pass. Each
 transaction records the windows' object keys in the ledger as retired and advances
 the streams' starts (`start_ms` in `catalog-inspect`) past them. Garbage collection
 deletes the retired objects once they reach `service.orphan_gc_min_age` and at least
-10 minutes, which the catalog enforces for every process; a query that selected a
-window before its retirement finishes long before that. Nothing is retired until the
+10 minutes, which the catalog enforces for every process, counted from after the
+retirement committed ([ADR 0014](adr/0014-retired-keys-age-from-commit.md)); a query
+that selected a window before its retirement finishes long before that. Nothing is retired until the
 boundary passes `coverage_start_ms`, and retirement never passes a stream's coverage
 end.
 
