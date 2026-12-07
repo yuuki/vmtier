@@ -41,19 +41,58 @@ func ImportV2(ctx context.Context, dir, newID string, manifest *Manifest, blob B
 	if !validID(newID) || manifest == nil || newID == manifest.ID {
 		return nil, errors.New("import requires a valid new catalog ID")
 	}
-	encoded, err := marshal(manifest)
+	m, entries, err := prepareImportV2Entries(manifest, blobs)
 	if err != nil {
 		return nil, err
+	}
+	stage, dest, err := stageMaintenanceDirectory(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	s, err := CreateSQLite(ctx, stage, newID, m.Contract, blob)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	var generation uint64
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pub, err := buildV2Publication(ctx, blobs, e)
+		if err != nil {
+			return nil, err
+		}
+		// Imported objects are referenced by the source catalog, never pending.
+		generation, err = s.publish(ctx, generation, pub, false)
+		if err != nil {
+			return nil, fmt.Errorf("import window: %w", err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		return nil, err
+	}
+	if err := publishMaintenanceDirectory(stage, dest); err != nil {
+		return nil, err
+	}
+	return OpenSQLite(ctx, dest, newID)
+}
+
+func prepareImportV2Entries(manifest *Manifest, blobs objectstore.BlobStore) (*Manifest, []Entry, error) {
+	encoded, err := marshal(manifest)
+	if err != nil {
+		return nil, nil, err
 	}
 	m, err := decode(encoded)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m.Generation == 0 {
-		return nil, errors.New("unbound v2 catalog: initialize a new SQLite catalog instead")
+		return nil, nil, errors.New("unbound v2 catalog: initialize a new SQLite catalog instead")
 	}
 	if blobs == nil {
-		return nil, errors.New("import requires the original blob store")
+		return nil, nil, errors.New("import requires the original blob store")
 	}
 	entries := append([]Entry(nil), m.Entries...)
 	sort.Slice(entries, func(i, j int) bool {
@@ -74,55 +113,31 @@ func ImportV2(ctx context.Context, dir, newID string, manifest *Manifest, blob B
 			end = m.Contract.CoverageStart
 		}
 		if e.Start != end {
-			return nil, errors.New("v2 import requires contiguous coverage from coverage_start_ms; repair or rearchive gaps first")
+			return nil, nil, errors.New("v2 import requires contiguous coverage from coverage_start_ms; repair or rearchive gaps first")
 		}
 		ends[key] = e.End
 	}
-	stage, dest, err := stageMaintenanceDirectory(dir)
+	return m, entries, nil
+}
+
+func buildV2Publication(ctx context.Context, blobs objectstore.BlobStore, e Entry) (Publication, error) {
+	data, err := blobs.Get(ctx, e.IndexKey)
 	if err != nil {
-		return nil, err
+		return Publication{}, fmt.Errorf("read import index %q: %w", e.IndexKey, err)
 	}
-	defer os.RemoveAll(stage)
-	s, err := CreateSQLite(ctx, stage, newID, m.Contract, blob)
+	if pack.Sum(data) != e.IndexSHA256 {
+		return Publication{}, errors.New("import index checksum mismatch")
+	}
+	idx, err := pack.ParseIndex(data, pack.Limits{})
 	if err != nil {
-		return nil, err
+		return Publication{}, fmt.Errorf("validate import index: %w", err)
 	}
-	defer s.Close()
-	var generation uint64
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		data, err := blobs.Get(ctx, e.IndexKey)
-		if err != nil {
-			return nil, fmt.Errorf("read import index %q: %w", e.IndexKey, err)
-		}
-		if pack.Sum(data) != e.IndexSHA256 {
-			return nil, errors.New("import index checksum mismatch")
-		}
-		idx, err := pack.ParseIndex(data, pack.Limits{})
-		if err != nil {
-			return nil, fmt.Errorf("validate import index: %w", err)
-		}
-		if idx.Tenant.String() != e.Tenant || idx.Start != e.Start || idx.End != e.End {
-			return nil, errors.New("import index disagrees with catalog tenant or logical window")
-		}
-		pub := Publication{Tenant: e.Tenant, SourceID: e.SourceID, Start: e.Start, End: e.End,
-			Packs: []PackRef{{DataKey: e.DataKey, IndexKey: e.IndexKey, DataSHA256: idx.SHA256,
-				IndexSHA256: e.IndexSHA256, DataBytes: idx.Size, IndexBytes: int64(len(data))}}}
-		// Imported objects are referenced by the source catalog, never pending.
-		generation, err = s.publish(ctx, generation, pub, false)
-		if err != nil {
-			return nil, fmt.Errorf("import window: %w", err)
-		}
+	if idx.Tenant.String() != e.Tenant || idx.Start != e.Start || idx.End != e.End {
+		return Publication{}, errors.New("import index disagrees with catalog tenant or logical window")
 	}
-	if err := s.Close(); err != nil {
-		return nil, err
-	}
-	if err := publishMaintenanceDirectory(stage, dest); err != nil {
-		return nil, err
-	}
-	return OpenSQLite(ctx, dest, newID)
+	return Publication{Tenant: e.Tenant, SourceID: e.SourceID, Start: e.Start, End: e.End,
+		Packs: []PackRef{{DataKey: e.DataKey, IndexKey: e.IndexKey, DataSHA256: idx.SHA256,
+			IndexSHA256: e.IndexSHA256, DataBytes: idx.Size, IndexBytes: int64(len(data))}}}, nil
 }
 
 // Backup creates a new directory containing a consistent database image and its
@@ -190,51 +205,63 @@ func RestoreSQLite(ctx context.Context, backupDir, destDir, newID string) (*SQLi
 	if err := copyDatabaseImage(ctx, filepath.Join(backupDir, SQLiteFile), filepath.Join(stage, SQLiteFile), meta); err != nil {
 		return nil, err
 	}
-	expected := meta.Status
-	if expected.SchemaVersion < SQLiteSchemaVersion {
-		// A backup of an older schema is upgraded in the staging copy after
-		// its checksum was verified; the backup is unchanged. The image must
-		// hold the schema that the metadata records.
-		if _, err := upgradeSQLite(ctx, stage, expected.ID, expected.SchemaVersion); err != nil {
-			return nil, fmt.Errorf("upgrade schema %d backup: %w", expected.SchemaVersion, err)
-		}
-		if expected.SchemaVersion == 1 {
-			expected.Coverage = append([]StreamCoverage(nil), expected.Coverage...)
-			for i := range expected.Coverage {
-				expected.Coverage[i].Start = expected.Contract.CoverageStart
-			}
-		}
-		expected.SchemaVersion = SQLiteSchemaVersion
-	}
-	s, err := OpenSQLite(ctx, stage, meta.Status.ID)
+	expected, err := upgradeStagedBackup(ctx, stage, meta.Status)
 	if err != nil {
 		return nil, err
 	}
-	defer s.Close()
-	status, err := s.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !reflect.DeepEqual(status, expected) {
-		return nil, errors.New("backup metadata disagrees with database state")
-	}
-	if err := validateRestoredReferences(ctx, s, status); err != nil {
-		return nil, err
-	}
-	// Stream totals are derived: recompute them rather than trust the copy.
-	if _, err := s.db.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs")); err != nil {
-		return nil, err
-	}
-	if _, err := s.db.ExecContext(ctx, "UPDATE catalog_state SET catalog_id=? WHERE singleton=1", newID); err != nil {
-		return nil, err
-	}
-	if err := s.Close(); err != nil {
+	if err := finalizeRestoredSQLite(ctx, stage, meta.Status.ID, newID, expected); err != nil {
 		return nil, err
 	}
 	if err := publishMaintenanceDirectory(stage, dest); err != nil {
 		return nil, err
 	}
 	return OpenSQLite(ctx, dest, newID)
+}
+
+func upgradeStagedBackup(ctx context.Context, stage string, expected SQLiteStatus) (SQLiteStatus, error) {
+	if expected.SchemaVersion >= SQLiteSchemaVersion {
+		return expected, nil
+	}
+	// A backup of an older schema is upgraded in the staging copy after
+	// its checksum was verified; the backup is unchanged. The image must
+	// hold the schema that the metadata records.
+	if _, err := upgradeSQLite(ctx, stage, expected.ID, expected.SchemaVersion); err != nil {
+		return expected, fmt.Errorf("upgrade schema %d backup: %w", expected.SchemaVersion, err)
+	}
+	if expected.SchemaVersion == 1 {
+		expected.Coverage = append([]StreamCoverage(nil), expected.Coverage...)
+		for i := range expected.Coverage {
+			expected.Coverage[i].Start = expected.Contract.CoverageStart
+		}
+	}
+	expected.SchemaVersion = SQLiteSchemaVersion
+	return expected, nil
+}
+
+func finalizeRestoredSQLite(ctx context.Context, stage, oldID, newID string, expected SQLiteStatus) error {
+	s, err := OpenSQLite(ctx, stage, oldID)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	status, err := s.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(status, expected) {
+		return errors.New("backup metadata disagrees with database state")
+	}
+	if err := validateRestoredReferences(ctx, s, status); err != nil {
+		return err
+	}
+	// Stream totals are derived: recompute them rather than trust the copy.
+	if _, err := s.db.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs")); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE catalog_state SET catalog_id=? WHERE singleton=1", newID); err != nil {
+		return err
+	}
+	return s.Close()
 }
 
 func validateRestoredReferences(ctx context.Context, s *SQLite, status SQLiteStatus) error {

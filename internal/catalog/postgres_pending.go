@@ -62,14 +62,11 @@ func (p *Postgres) incarnation(ctx context.Context, tx *sql.Tx) (string, error) 
 // needs no lease: recording grants nothing, and publication still checks the
 // lease.
 func (p *Postgres) RecordPendingObjects(ctx context.Context, tenant string, objects []PendingObject) error {
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return err
-	}
 	state, err := p.readStatus(ctx, tx, false)
 	if err != nil {
 		return err
@@ -107,14 +104,11 @@ func (p *Postgres) ClaimUnpublishedObjects(ctx context.Context, minAge time.Dura
 	if err := validateClaim(minAge, limit); err != nil {
 		return nil, err
 	}
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return nil, err
-	}
 	state, err := p.readStatus(ctx, tx, false)
 	if err != nil {
 		return nil, err
@@ -133,7 +127,7 @@ func (p *Postgres) ClaimUnpublishedObjects(ctx context.Context, minAge time.Dura
 	// their record time: a key whose deletion keeps failing moves behind the
 	// keys recorded before its last attempt and cannot starve them. Pending
 	// keys of another database incarnation are never claimed.
-	keys, err := postgresLedgerKeys(ctx, tx, `WITH old AS (
+	keys, err := scanStringRows(ctx, tx, `WITH old AS (
  SELECT object_key FROM `+p.table("pending_objects")+`
  WHERE state=$4 OR (state=$1 AND incarnation=$5 AND created_ms <= `+postgresNowMS+` - $2) OR (state=$6 AND created_ms <= `+postgresNowMS+` - $7)
  ORDER BY created_ms, object_key LIMIT $3 FOR UPDATE SKIP LOCKED)
@@ -144,19 +138,8 @@ UPDATE `+p.table("pending_objects")+` AS ledger
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range keys {
-		if err = checkClaimedKey(state.Contract, key); err != nil {
-			return nil, err
-		}
-		// Publication consumes pending records, so a published key here means
-		// a damaged ledger. Refuse to direct any deletion at a published object.
-		var published bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+p.table("object_keys")+` WHERE object_key=$1)`, key).Scan(&published); err != nil {
-			return nil, err
-		}
-		if published {
-			return nil, errors.New("catalog object ledger claims a published object key")
-		}
+	if err = p.verifyClaimedKeys(ctx, tx, state.Contract, keys); err != nil {
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -164,21 +147,22 @@ UPDATE `+p.table("pending_objects")+` AS ledger
 	return keys, nil
 }
 
-func postgresLedgerKeys(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err = rows.Scan(&key); err != nil {
-			return nil, err
+func (p *Postgres) verifyClaimedKeys(ctx context.Context, tx *sql.Tx, contract Contract, keys []string) error {
+	for _, key := range keys {
+		if err := checkClaimedKey(contract, key); err != nil {
+			return err
 		}
-		keys = append(keys, key)
+		// Publication consumes pending records, so a published key here means
+		// a damaged ledger. Refuse to direct any deletion at a published object.
+		var published bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+p.table("object_keys")+` WHERE object_key=$1)`, key).Scan(&published); err != nil {
+			return err
+		}
+		if published {
+			return errors.New("catalog object ledger claims a published object key")
+		}
 	}
-	return keys, rows.Err()
+	return nil
 }
 
 // ForgetDeletedObjects removes claimed records after their objects are deleted.
@@ -267,14 +251,25 @@ func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, l
 	if err := validateRetirement(retention, limit); err != nil {
 		return 0, err
 	}
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	retired, err := p.retireWindowsTx(ctx, retention, limit)
+	if err != nil || retired == 0 {
+		return retired, err
+	}
+	// The windows left the catalog at the commit: start their keys' age in a
+	// transaction after it. If this fails, the keys stay unsettled, and the
+	// next claim settles them before it ages them.
+	if err = p.settleAfterRetirement(ctx); err != nil {
+		return retired, fmt.Errorf("settle retired objects: %w", err)
+	}
+	return retired, nil
+}
+
+func (p *Postgres) retireWindowsTx(ctx context.Context, retention time.Duration, limit int) (int, error) {
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return 0, err
-	}
 	state, err := p.readStatus(ctx, tx, true)
 	if err != nil {
 		return 0, err
@@ -299,24 +294,8 @@ func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, l
 	if err != nil {
 		return 0, err
 	}
-	removed := make(map[string]streamTotals, len(starts))
-	for _, w := range windows {
-		totals, err := p.retireWindow(ctx, tx, w.id, incarnation)
-		if err != nil {
-			return 0, err
-		}
-		key := w.tenant + "\x00" + w.sourceID
-		sum := removed[key]
-		sum.add(totals)
-		removed[key] = sum
-	}
-	for key, start := range starts {
-		tenant, source, _ := strings.Cut(key, "\x00")
-		r := removed[key]
-		if _, err = tx.ExecContext(ctx, `UPDATE `+p.table("coverage")+` SET start_ms=$1, committed_packs=committed_packs-$4, committed_data_bytes=committed_data_bytes-$5, committed_index_bytes=committed_index_bytes-$6 WHERE tenant=$2 AND source_id=$3`,
-			start, tenant, source, r.packs, r.dataBytes, r.indexBytes); err != nil {
-			return 0, err
-		}
+	if err = p.applyRetirements(ctx, tx, windows, starts, incarnation); err != nil {
+		return 0, err
 	}
 	if len(windows) == 0 {
 		return 0, nil
@@ -327,25 +306,39 @@ func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, l
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	// The windows left the catalog at the commit: start their keys' age in a
-	// transaction after it. If this fails, the keys stay unsettled, and the
-	// next claim settles them before it ages them.
-	if err = p.settleAfterRetirement(ctx); err != nil {
-		return len(windows), fmt.Errorf("settle retired objects: %w", err)
-	}
 	return len(windows), nil
+}
+
+func (p *Postgres) applyRetirements(ctx context.Context, tx *sql.Tx, windows []retiredWindow, starts map[string]int64, incarnation string) error {
+	removed := make(map[string]streamTotals, len(starts))
+	for _, w := range windows {
+		totals, err := p.retireWindow(ctx, tx, w.id, incarnation)
+		if err != nil {
+			return err
+		}
+		key := w.tenant + "\x00" + w.sourceID
+		sum := removed[key]
+		sum.add(totals)
+		removed[key] = sum
+	}
+	for key, start := range starts {
+		tenant, source, _ := strings.Cut(key, "\x00")
+		r := removed[key]
+		if _, err := tx.ExecContext(ctx, `UPDATE `+p.table("coverage")+` SET start_ms=$1, committed_packs=committed_packs-$4, committed_data_bytes=committed_data_bytes-$5, committed_index_bytes=committed_index_bytes-$6 WHERE tenant=$2 AND source_id=$3`,
+			start, tenant, source, r.packs, r.dataBytes, r.indexBytes); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settleAfterRetirement settles retired keys in their own transaction.
 func (p *Postgres) settleAfterRetirement(ctx context.Context) error {
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return err
-	}
 	// Ledger writers read the catalog state first (see upgradeFrom).
 	if _, err = p.readStatus(ctx, tx, false); err != nil {
 		return err
@@ -359,20 +352,7 @@ func (p *Postgres) settleAfterRetirement(ctx context.Context) error {
 // retiredWindows reads up to limit windows that start at or before last,
 // oldest first, through the start index.
 func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, last int64, limit int) ([]retiredWindow, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE start_ms<=$1 ORDER BY start_ms,tenant,source_id LIMIT $2`, last, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []retiredWindow
-	for rows.Next() {
-		var w retiredWindow
-		if err = rows.Scan(&w.id, &w.tenant, &w.sourceID, &w.start, &w.end); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
+	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE start_ms<=$1 ORDER BY start_ms,tenant,source_id LIMIT $2`, last, limit)
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack
@@ -405,14 +385,11 @@ var _ StreamAdder = (*Postgres)(nil)
 // needs no lease: a running archiver with the earlier configuration keeps
 // archiving the streams it knows, whose contract the new one covers.
 func (p *Postgres) AddStreams(ctx context.Context, next Contract) ([]StreamCoverage, error) {
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return nil, err
-	}
 	state, err := p.readStatus(ctx, tx, true)
 	if err != nil {
 		return nil, err

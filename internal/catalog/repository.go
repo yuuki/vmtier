@@ -1,11 +1,13 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"path"
@@ -82,14 +84,23 @@ func normalizeS3Locator(b BlobLocator) (BlobLocator, error) {
 			return b, err
 		}
 	}
-	if b.Endpoint != "" {
-		u, err := url.Parse(b.Endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return b, errors.New("invalid S3 endpoint")
-		}
-		b.Endpoint = strings.TrimSuffix(b.Endpoint, "/")
+	endpoint, err := normalizeS3Endpoint(b.Endpoint)
+	if err != nil {
+		return b, err
 	}
+	b.Endpoint = endpoint
 	return b, nil
+}
+
+func normalizeS3Endpoint(endpoint string) (string, error) {
+	if endpoint == "" {
+		return "", nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", errors.New("invalid S3 endpoint")
+	}
+	return strings.TrimSuffix(endpoint, "/"), nil
 }
 
 // validateS3Prefix requires a clean relative key prefix without hidden components.
@@ -195,33 +206,14 @@ type QueryPlan struct {
 }
 
 func validatePublication(c Contract, p Publication) (string, error) {
-	foundTenant, foundSource := false, false
-	for _, tenant := range c.Tenants {
-		foundTenant = foundTenant || tenant == p.Tenant
-	}
-	for _, source := range c.Sources {
-		foundSource = foundSource || source.ID == p.SourceID
-	}
-	if !foundTenant || !foundSource {
+	if !contractHasStream(c, p.Tenant, p.SourceID) {
 		return "", fmt.Errorf("%w: tenant/source is not configured", ErrInvalidPublication)
 	}
 	if p.Start < c.CoverageStart || p.Start < 0 || p.End <= p.Start || p.End-p.Start != c.WindowMS || (p.Start-c.CoverageStart)%c.WindowMS != 0 {
 		return "", fmt.Errorf("%w: expected one aligned contract window", ErrInvalidPublication)
 	}
-	if len(p.Packs) > MaxPacksPerWindow {
-		return "", fmt.Errorf("%w: window has too many packs", ErrInvalidPublication)
-	}
-	keys := make(map[string]bool, len(p.Packs)*2)
-	for _, ref := range p.Packs {
-		prefix := "tenants/" + p.Tenant + "/"
-		if !validObjectKey(ref.DataKey, prefix) || !validObjectKey(ref.IndexKey, prefix) || ref.DataKey == ref.IndexKey || keys[ref.DataKey] || keys[ref.IndexKey] {
-			return "", fmt.Errorf("%w: invalid or repeated pack key", ErrInvalidPublication)
-		}
-		keys[ref.DataKey], keys[ref.IndexKey] = true, true
-		// A legacy v2 empty window can reference a zero-byte data pack.
-		if !validHash(ref.DataSHA256) || !validHash(ref.IndexSHA256) || ref.DataBytes < 0 || ref.DataBytes > 64<<20 || ref.IndexBytes <= 0 || ref.IndexBytes > 16<<20 {
-			return "", fmt.Errorf("%w: invalid pack size or checksum", ErrInvalidPublication)
-		}
+	if err := validatePublicationPacks(p.Tenant, p.Packs); err != nil {
+		return "", err
 	}
 	p.Packs = append([]PackRef{}, p.Packs...)
 	b, err := json.Marshal(p)
@@ -229,6 +221,143 @@ func validatePublication(c Contract, p Publication) (string, error) {
 		return "", err
 	}
 	return pack.Sum(b), nil
+}
+
+func contractHasStream(c Contract, tenant, sourceID string) bool {
+	foundTenant, foundSource := false, false
+	for _, t := range c.Tenants {
+		foundTenant = foundTenant || t == tenant
+	}
+	for _, s := range c.Sources {
+		foundSource = foundSource || s.ID == sourceID
+	}
+	return foundTenant && foundSource
+}
+
+func validatePublicationPacks(tenant string, packs []PackRef) error {
+	if len(packs) > MaxPacksPerWindow {
+		return fmt.Errorf("%w: window has too many packs", ErrInvalidPublication)
+	}
+	keys := make(map[string]bool, len(packs)*2)
+	prefix := "tenants/" + tenant + "/"
+	for _, ref := range packs {
+		if !validObjectKey(ref.DataKey, prefix) || !validObjectKey(ref.IndexKey, prefix) || ref.DataKey == ref.IndexKey || keys[ref.DataKey] || keys[ref.IndexKey] {
+			return fmt.Errorf("%w: invalid or repeated pack key", ErrInvalidPublication)
+		}
+		keys[ref.DataKey], keys[ref.IndexKey] = true, true
+		// A legacy v2 empty window can reference a zero-byte data pack.
+		if !validHash(ref.DataSHA256) || !validHash(ref.IndexSHA256) || ref.DataBytes < 0 || ref.DataBytes > 64<<20 || ref.IndexBytes <= 0 || ref.IndexBytes > 16<<20 {
+			return fmt.Errorf("%w: invalid pack size or checksum", ErrInvalidPublication)
+		}
+	}
+	return nil
+}
+
+func decodeStrictJSON(b []byte, target any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(target); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return errors.New("trailing catalog metadata")
+	}
+	return nil
+}
+
+// populateStatusMetadata validates the identity, generation, contract, and blob
+// locator decoded from a catalog_state row.
+func populateStatusMetadata(out *Status, expectedID string, version int, generation, retired int64, cb, bb []byte, upgradeHint string) error {
+	if out.SchemaVersion != version || out.VMVersion != pack.VMVersion {
+		return fmt.Errorf("unsupported catalog schema %d or VM version %s; %s", out.SchemaVersion, out.VMVersion, upgradeHint)
+	}
+	if out.ID != expectedID || !validID(out.ID) || generation < 0 || retired < 0 || retired > generation {
+		return errors.New("invalid catalog identity or generation")
+	}
+	out.Generation, out.RetiredWindows = uint64(generation), uint64(retired)
+	if err := decodeStrictJSON(cb, &out.Contract); err != nil {
+		return err
+	}
+	if err := validateContract(out.Contract); err != nil {
+		return err
+	}
+	if err := decodeStrictJSON(bb, &out.Blob); err != nil {
+		return err
+	}
+	normalized, err := NormalizeBlobLocator(out.Blob)
+	if err != nil || normalized != out.Blob {
+		return errors.New("invalid stored blob locator")
+	}
+	return nil
+}
+
+// scanCoverageRows scans coverage rows ordered by tenant, source_id and
+// requires every stream of contract to be present, unique, and valid.
+func scanCoverageRows(rows *sql.Rows, contract Contract, hasStart bool) ([]StreamCoverage, error) {
+	expected := make(map[string]bool, len(contract.Tenants)*len(contract.Sources))
+	for _, tenant := range contract.Tenants {
+		for _, source := range contract.Sources {
+			expected[tenant+"\x00"+source.ID] = true
+		}
+	}
+	var out []StreamCoverage
+	for rows.Next() {
+		var c StreamCoverage
+		if err := rows.Scan(&c.Tenant, &c.SourceID, &c.End, &c.Start); err != nil {
+			return nil, err
+		}
+		if !hasStart {
+			c.Start = contract.CoverageStart
+		}
+		key := c.Tenant + "\x00" + c.SourceID
+		if !expected[key] || !validStreamCoverage(contract, c) {
+			return nil, errors.New("invalid stream coverage")
+		}
+		delete(expected, key)
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(expected) != 0 {
+		return nil, errors.New("missing configured stream coverage")
+	}
+	return out, nil
+}
+
+func scanStringRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err = rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func scanRetiredWindows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]retiredWindow, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []retiredWindow
+	for rows.Next() {
+		var w retiredWindow
+		if err = rows.Scan(&w.id, &w.tenant, &w.sourceID, &w.start, &w.end); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func normalizeSelection(s Selection) (Selection, error) {
@@ -293,6 +422,50 @@ type selectedWindow struct {
 
 func newPlanReader(tx *sql.Tx, sel Selection, state Status) *planReader {
 	return &planReader{tx: tx, sel: sel, state: state, planBytes: 128}
+}
+
+// build executes the shared selection flow across sources and windows using
+// repository-supplied window and pack queries.
+func (p *planReader) build(
+	ctx context.Context,
+	selectWindows func(context.Context, *planReader, string, int64, int64) error,
+	loadPacks func(context.Context, *planReader, *selectedWindow) error,
+	verifyDigest bool,
+) (QueryPlan, error) {
+	out := QueryPlan{
+		ID:          p.state.ID,
+		Generation:  p.state.Generation,
+		CoverageEnd: tenantCoverageEnd(p.state.Coverage, p.sel.Tenant),
+	}
+	if out.CoverageEnd == math.MaxInt64 {
+		return out, errors.New("tenant is not configured")
+	}
+	lower, upper := windowStarts(p.sel, p.state.Contract)
+	for _, source := range p.state.Contract.Sources {
+		if err := selectWindows(ctx, p, source.ID, lower, upper); err != nil {
+			return out, err
+		}
+	}
+	for _, v := range p.selected {
+		if err := p.reservePacks(v.count); err != nil {
+			return out, err
+		}
+		if err := loadPacks(ctx, p, &v); err != nil {
+			return out, err
+		}
+		digest, err := p.checkPacks(v)
+		if err != nil {
+			return out, err
+		}
+		if verifyDigest && digest != v.digest {
+			return out, errors.New("stored publication digest differs")
+		}
+		out.Windows = append(out.Windows, v.window)
+	}
+	if p.planBytes > p.sel.MaxPlanBytes {
+		return out, querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
+	}
+	return out, nil
 }
 
 // windowLimit bounds a window query to one row more than the plan can still

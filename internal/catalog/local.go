@@ -55,26 +55,7 @@ func NewLocal(dir, id string, create bool) (*Local, error) {
 	}
 	defer unlock()
 	if create {
-		if _, e := r.Lstat(Key); e == nil {
-			return nil, errors.New("catalog already exists; initialization refuses overwrite")
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return nil, e
-		}
-		b, e := marshal(Fresh(id))
-		if e != nil {
-			return nil, e
-		}
-		if e = s.write(context.Background(), b); e != nil {
-			return nil, e
-		}
-		// Persist the newly-created authority directory itself as well.
-		parent, e := os.Open(filepath.Dir(filepath.Clean(dir)))
-		if e != nil {
-			return nil, e
-		}
-		e = parent.Sync()
-		parent.Close()
-		if e != nil {
+		if e = s.initManifest(dir, id); e != nil {
 			return nil, e
 		}
 	} else {
@@ -87,6 +68,29 @@ func NewLocal(dir, id string, create bool) (*Local, error) {
 	}
 	ok = true
 	return s, nil
+}
+
+func (s *Local) initManifest(dir, id string) error {
+	if _, e := s.root.Lstat(Key); e == nil {
+		return errors.New("catalog already exists; initialization refuses overwrite")
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	b, e := marshal(Fresh(id))
+	if e != nil {
+		return e
+	}
+	if e = s.write(context.Background(), b); e != nil {
+		return e
+	}
+	// Persist the newly-created authority directory itself as well.
+	parent, e := os.Open(filepath.Dir(filepath.Clean(dir)))
+	if e != nil {
+		return e
+	}
+	e = parent.Sync()
+	parent.Close()
+	return e
 }
 func (s *Local) Close() error { return s.root.Close() }
 func (s *Local) lock(ctx context.Context) (func(), error) {

@@ -103,16 +103,27 @@ func validateContract(c Contract) error {
 	if len(c.Tenants) < 1 || len(c.Tenants) > 100 || len(c.Sources) < 1 || len(c.Sources) > 100 {
 		return errors.New("catalog requires 1..100 tenants and sources")
 	}
-	tenants := map[string]bool{}
-	for _, s := range c.Tenants {
+	if err := validateContractTenants(c.Tenants); err != nil {
+		return err
+	}
+	return validateContractSources(c.Sources)
+}
+
+func validateContractTenants(list []string) error {
+	tenants := make(map[string]bool, len(list))
+	for _, s := range list {
 		t, e := pack.ParseTenant(s)
 		if e != nil || t.String() != s || tenants[s] {
 			return errors.New("invalid catalog tenant contract")
 		}
 		tenants[s] = true
 	}
-	sources := map[string]bool{}
-	for _, s := range c.Sources {
+	return nil
+}
+
+func validateContractSources(list []Source) error {
+	sources := make(map[string]bool, len(list))
+	for _, s := range list {
 		if !validID(s.ID) || !validHash(s.Fingerprint) || sources[s.ID] {
 			return errors.New("invalid catalog source contract")
 		}

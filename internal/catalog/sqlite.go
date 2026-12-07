@@ -1,13 +1,11 @@
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/url"
 	"os"
@@ -18,7 +16,6 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/yuuki/vmtier/internal/pack"
-	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
 // SQLite owns one local catalog for its lifetime. It deliberately does not
@@ -119,27 +116,8 @@ ALTER TABLE coverage ADD COLUMN start_ms INTEGER NOT NULL DEFAULT 0 CHECK (start
 // CreateSQLite explicitly binds a new catalog contract. Existing state is never
 // overwritten, including after a failed earlier initialization.
 func CreateSQLite(ctx context.Context, dir, id string, c Contract, blob BlobLocator) (_ *SQLite, err error) {
-	if err = ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !validID(id) {
-		return nil, errors.New("invalid catalog ID")
-	}
-	if err = validateContract(c); err != nil {
-		return nil, err
-	}
-	c = canonicalContract(c)
-	if blob, err = NormalizeBlobLocator(blob); err != nil {
-		return nil, err
-	}
-	dir, err = filepath.Abs(dir)
+	dir, c, blob, err = prepareCreateSQLite(ctx, dir, id, c, blob)
 	if err != nil {
-		return nil, err
-	}
-	if blob.Type == "local" && filepath.Clean(dir) == blob.Path {
-		return nil, errors.New("catalog and blob directories must be distinct")
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	s, err := lockSQLite(dir, id)
@@ -173,27 +151,7 @@ func CreateSQLite(ctx context.Context, dir, id string, c Contract, blob BlobLoca
 	if err = s.connect(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, sqliteSchema); err != nil {
-		return nil, err
-	}
-	cb, _ := json.Marshal(c)
-	bb, _ := json.Marshal(blob)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_state(singleton,schema_version,catalog_id,vm_version,generation,contract_json,blob_json,retired_windows) VALUES(1,?,?,?,?,?,?,0)`, SQLiteSchemaVersion, id, pack.VMVersion, 0, string(cb), string(bb)); err != nil {
-		return nil, err
-	}
-	for _, tenant := range c.Tenants {
-		for _, source := range c.Sources {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO coverage(tenant,source_id,end_ms,start_ms) VALUES(?,?,?,?)`, tenant, source.ID, c.CoverageStart, c.CoverageStart); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if err = tx.Commit(); err != nil {
+	if err = s.initSchema(ctx, id, c, blob); err != nil {
 		return nil, err
 	}
 	if err = syncSQLiteDirectory(dir); err != nil {
@@ -203,6 +161,58 @@ func CreateSQLite(ctx context.Context, dir, id string, c Contract, blob BlobLoca
 		return nil, err
 	}
 	return s, nil
+}
+
+func prepareCreateSQLite(ctx context.Context, dir, id string, c Contract, blob BlobLocator) (string, Contract, BlobLocator, error) {
+	if err := ctx.Err(); err != nil {
+		return "", c, blob, err
+	}
+	if !validID(id) {
+		return "", c, blob, errors.New("invalid catalog ID")
+	}
+	if err := validateContract(c); err != nil {
+		return "", c, blob, err
+	}
+	c = canonicalContract(c)
+	var err error
+	if blob, err = NormalizeBlobLocator(blob); err != nil {
+		return "", c, blob, err
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return "", c, blob, err
+	}
+	if blob.Type == "local" && filepath.Clean(dir) == blob.Path {
+		return "", c, blob, errors.New("catalog and blob directories must be distinct")
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", c, blob, err
+	}
+	return dir, c, blob, nil
+}
+
+func (s *SQLite) initSchema(ctx context.Context, id string, c Contract, blob BlobLocator) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, sqliteSchema); err != nil {
+		return err
+	}
+	cb, _ := json.Marshal(c)
+	bb, _ := json.Marshal(blob)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_state(singleton,schema_version,catalog_id,vm_version,generation,contract_json,blob_json,retired_windows) VALUES(1,?,?,?,?,?,?,0)`, SQLiteSchemaVersion, id, pack.VMVersion, 0, string(cb), string(bb)); err != nil {
+		return err
+	}
+	for _, tenant := range c.Tenants {
+		for _, source := range c.Sources {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO coverage(tenant,source_id,end_ms,start_ms) VALUES(?,?,?,?)`, tenant, source.ID, c.CoverageStart, c.CoverageStart); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // OpenSQLite opens an existing, explicitly initialized authority. The database
@@ -327,19 +337,6 @@ type sqliteQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func strictSQLiteJSON(b []byte, target any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return errors.New("trailing catalog metadata")
-	}
-	return nil
-}
-
 func readSQLiteStatus(ctx context.Context, q sqliteQueryer, expectedID string) (SQLiteStatus, error) {
 	return readSQLiteStatusVersion(ctx, q, expectedID, SQLiteSchemaVersion)
 }
@@ -367,59 +364,16 @@ func readSQLiteStatusVersion(ctx context.Context, q sqliteQueryer, expectedID st
 	if err != nil {
 		return out, fmt.Errorf("read initialized SQLite catalog: %w", err)
 	}
-	if out.SchemaVersion != version || out.VMVersion != pack.VMVersion {
-		return out, fmt.Errorf("unsupported catalog schema %d or VM version %s; explicit offline catalog-upgrade or migration required", out.SchemaVersion, out.VMVersion)
-	}
-	if out.ID != expectedID || !validID(out.ID) || generation < 0 || retired < 0 || retired > generation {
-		return out, errors.New("invalid catalog identity or generation")
-	}
-	out.Generation, out.RetiredWindows = uint64(generation), uint64(retired)
-	if err = strictSQLiteJSON(cb, &out.Contract); err != nil {
+	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog-upgrade or migration required"); err != nil {
 		return out, err
-	}
-	if err = validateContract(out.Contract); err != nil {
-		return out, err
-	}
-	if err = strictSQLiteJSON(bb, &out.Blob); err != nil {
-		return out, err
-	}
-	normalized, err := NormalizeBlobLocator(out.Blob)
-	if err != nil || normalized != out.Blob {
-		return out, errors.New("invalid stored blob locator")
-	}
-	expected := make(map[string]bool, len(out.Contract.Tenants)*len(out.Contract.Sources))
-	for _, tenant := range out.Contract.Tenants {
-		for _, source := range out.Contract.Sources {
-			expected[tenant+"\x00"+source.ID] = true
-		}
 	}
 	rows, err := q.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM coverage ORDER BY tenant,source_id`)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
-	for rows.Next() {
-		var c StreamCoverage
-		if err = rows.Scan(&c.Tenant, &c.SourceID, &c.End, &c.Start); err != nil {
-			return out, err
-		}
-		if version == 1 {
-			c.Start = out.Contract.CoverageStart
-		}
-		key := c.Tenant + "\x00" + c.SourceID
-		if !expected[key] || !validStreamCoverage(out.Contract, c) {
-			return out, errors.New("invalid stream coverage")
-		}
-		delete(expected, key)
-		out.Coverage = append(out.Coverage, c)
-	}
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
-	if len(expected) != 0 {
-		return out, errors.New("missing configured stream coverage")
-	}
-	return out, nil
+	out.Coverage, err = scanCoverageRows(rows, out.Contract, version != 1)
+	return out, err
 }
 
 func (s *SQLite) Status(ctx context.Context) (SQLiteStatus, error) {
@@ -463,63 +417,86 @@ func (s *SQLite) publish(ctx context.Context, expected uint64, p Publication, co
 	if err != nil {
 		return 0, err
 	}
-	var oldDigest string
-	err = tx.QueryRowContext(ctx, `SELECT digest FROM windows WHERE tenant=? AND source_id=? AND start_ms=?`, p.Tenant, p.SourceID, p.Start).Scan(&oldDigest)
-	if err == nil {
-		if oldDigest != digest {
-			return 0, fmt.Errorf("%w: committed window differs", ErrInvalidPublication)
-		}
+	replayed, err := checkSQLitePublished(ctx, tx, p, digest)
+	if err != nil {
+		return 0, err
+	}
+	if replayed {
 		return state.Generation, tx.Commit()
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err = checkSQLitePublishPreconditions(ctx, tx, state, expected, p); err != nil {
 		return 0, err
-	}
-	if state.Generation != expected {
-		return 0, ErrConflict
-	}
-	if state.Generation == math.MaxInt64 {
-		return 0, errors.New("catalog generation exhausted")
-	}
-	var end int64
-	if err = tx.QueryRowContext(ctx, `SELECT end_ms FROM coverage WHERE tenant=? AND source_id=?`, p.Tenant, p.SourceID).Scan(&end); err != nil {
-		return 0, err
-	}
-	if end != p.Start {
-		return 0, fmt.Errorf("%w: window must start at stream coverage end %d", ErrInvalidPublication, end)
-	}
-	for _, ref := range p.Packs {
-		for _, key := range []string{ref.DataKey, ref.IndexKey} {
-			if err = useSQLiteObjectKey(ctx, tx, key, consumePending); err != nil {
-				return 0, err
-			}
-		}
 	}
 	next := state.Generation + 1
-	result, err := tx.ExecContext(ctx, `INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES(?,?,?,?,?,?,?)`, p.Tenant, p.SourceID, p.Start, p.End, next, len(p.Packs), digest)
-	if err != nil {
-		return 0, err
-	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	for i, ref := range p.Packs {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO packs VALUES(?,?,?,?,?,?,?,?)`, id, i, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
-			return 0, err
-		}
-	}
-	added := publicationTotals(p.Packs)
-	if _, err = tx.ExecContext(ctx, `UPDATE coverage SET end_ms=?, committed_packs=committed_packs+?, committed_data_bytes=committed_data_bytes+?, committed_index_bytes=committed_index_bytes+? WHERE tenant=? AND source_id=?`,
-		p.End, added.packs, added.dataBytes, added.indexBytes, p.Tenant, p.SourceID); err != nil {
-		return 0, err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET generation=? WHERE singleton=1`, next); err != nil {
+	if err = writeSQLitePublication(ctx, tx, p, next, digest, consumePending); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
 	return next, nil
+}
+
+func checkSQLitePublished(ctx context.Context, tx *sql.Tx, p Publication, digest string) (bool, error) {
+	var oldDigest string
+	err := tx.QueryRowContext(ctx, `SELECT digest FROM windows WHERE tenant=? AND source_id=? AND start_ms=?`, p.Tenant, p.SourceID, p.Start).Scan(&oldDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if oldDigest != digest {
+		return false, fmt.Errorf("%w: committed window differs", ErrInvalidPublication)
+	}
+	return true, nil
+}
+
+func checkSQLitePublishPreconditions(ctx context.Context, tx *sql.Tx, state Status, expected uint64, p Publication) error {
+	if state.Generation != expected {
+		return ErrConflict
+	}
+	if state.Generation == math.MaxInt64 {
+		return errors.New("catalog generation exhausted")
+	}
+	var end int64
+	if err := tx.QueryRowContext(ctx, `SELECT end_ms FROM coverage WHERE tenant=? AND source_id=?`, p.Tenant, p.SourceID).Scan(&end); err != nil {
+		return err
+	}
+	if end != p.Start {
+		return fmt.Errorf("%w: window must start at stream coverage end %d", ErrInvalidPublication, end)
+	}
+	return nil
+}
+
+func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next uint64, digest string, consumePending bool) error {
+	for _, ref := range p.Packs {
+		for _, key := range []string{ref.DataKey, ref.IndexKey} {
+			if err := useSQLiteObjectKey(ctx, tx, key, consumePending); err != nil {
+				return err
+			}
+		}
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES(?,?,?,?,?,?,?)`, p.Tenant, p.SourceID, p.Start, p.End, next, len(p.Packs), digest)
+	if err != nil {
+		return err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	for i, ref := range p.Packs {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO packs VALUES(?,?,?,?,?,?,?,?)`, id, i, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+			return err
+		}
+	}
+	added := publicationTotals(p.Packs)
+	if _, err = tx.ExecContext(ctx, `UPDATE coverage SET end_ms=?, committed_packs=committed_packs+?, committed_data_bytes=committed_data_bytes+?, committed_index_bytes=committed_index_bytes+? WHERE tenant=? AND source_id=?`,
+		p.End, added.packs, added.dataBytes, added.indexBytes, p.Tenant, p.SourceID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE catalog_state SET generation=? WHERE singleton=1`, next)
+	return err
 }
 
 // useSQLiteObjectKey refuses a key that a published pack references and, with
@@ -562,32 +539,10 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 	if err != nil {
 		return out, err
 	}
-	out.ID, out.Generation = state.ID, state.Generation
-	out.CoverageEnd = tenantCoverageEnd(state.Coverage, sel.Tenant)
-	if out.CoverageEnd == math.MaxInt64 {
-		return out, errors.New("tenant is not configured")
-	}
-	lower, upper := windowStarts(sel, state.Contract)
 	plan := newPlanReader(tx, sel, state)
-	for _, source := range state.Contract.Sources {
-		if err = s.selectWindows(ctx, plan, source.ID, lower, upper); err != nil {
-			return out, err
-		}
-	}
-	for _, v := range plan.selected {
-		if err = plan.reservePacks(v.count); err != nil {
-			return out, err
-		}
-		if err = s.loadPacks(ctx, plan, &v); err != nil {
-			return out, err
-		}
-		if _, err = plan.checkPacks(v); err != nil {
-			return out, err
-		}
-		out.Windows = append(out.Windows, v.window)
-	}
-	if plan.planBytes > sel.MaxPlanBytes {
-		return out, querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
+	out, err = plan.build(ctx, s.selectWindows, s.loadPacks, false)
+	if err != nil {
+		return out, err
 	}
 	return out, tx.Commit()
 }
