@@ -34,66 +34,86 @@ func Handler(store Store, token string) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		if r.URL.Path == "/v1/catalog" && r.Method == http.MethodGet {
-			m, e := store.Read(ctx)
-			if e != nil {
-				http.Error(w, "catalog authority unavailable: "+e.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			b, e := marshal(m)
-			if e != nil {
-				http.Error(w, "invalid authoritative state", http.StatusServiceUnavailable)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(b)
-			return
-		}
-		if r.URL.Path == "/v1/catalog/commit" && r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, MaxBytes+1024)
-			defer r.Body.Close()
-			d := json.NewDecoder(r.Body)
-			d.DisallowUnknownFields()
-			var p publication
-			if e := d.Decode(&p); e != nil {
-				http.Error(w, "invalid publication body", http.StatusBadRequest)
-				return
-			}
-			var extra any
-			if d.Decode(&extra) != io.EOF {
-				http.Error(w, "trailing publication body", http.StatusBadRequest)
-				return
-			}
-			if p.Expected == nil || p.Manifest == nil {
-				http.Error(w, "expected_generation and manifest are required", http.StatusBadRequest)
-				return
-			}
-			b, e := marshal(p.Manifest)
-			if e != nil || *p.Expected == ^uint64(0) || p.Manifest.Generation != *p.Expected+1 {
-				http.Error(w, "invalid publication", http.StatusBadRequest)
-				return
-			}
-			if e = store.Publish(ctx, *p.Expected, p.Manifest); e != nil {
-				status := http.StatusServiceUnavailable
-				if errors.Is(e, ErrConflict) {
-					status = http.StatusConflict
-				}
-				if errors.Is(e, ErrInvalidPublication) {
-					status = http.StatusBadRequest
-				}
-				http.Error(w, e.Error(), status)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(b)
-			return
-		}
-		if r.URL.Path == "/v1/catalog" || r.URL.Path == "/v1/catalog/commit" {
+		switch {
+		case r.URL.Path == "/v1/catalog" && r.Method == http.MethodGet:
+			serveRead(ctx, w, store)
+		case r.URL.Path == "/v1/catalog/commit" && r.Method == http.MethodPost:
+			servePublish(ctx, w, r, store)
+		case r.URL.Path == "/v1/catalog" || r.URL.Path == "/v1/catalog/commit":
 			http.Error(w, "unsupported method", http.StatusMethodNotAllowed)
-			return
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	})
+}
+
+// serveRead answers GET /v1/catalog with the authoritative manifest.
+func serveRead(ctx context.Context, w http.ResponseWriter, store Store) {
+	m, e := store.Read(ctx)
+	if e != nil {
+		http.Error(w, "catalog authority unavailable: "+e.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	b, e := marshal(m)
+	if e != nil {
+		http.Error(w, "invalid authoritative state", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
+}
+
+// servePublish answers POST /v1/catalog/commit: it publishes the manifest of
+// the body and acknowledges it with the canonical bytes of that manifest.
+func servePublish(ctx context.Context, w http.ResponseWriter, r *http.Request, store Store) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBytes+1024)
+	defer r.Body.Close()
+	p, reason := decodePublication(r.Body)
+	if reason != "" {
+		http.Error(w, reason, http.StatusBadRequest)
+		return
+	}
+	b, e := marshal(p.Manifest)
+	if e != nil || *p.Expected == ^uint64(0) || p.Manifest.Generation != *p.Expected+1 {
+		http.Error(w, "invalid publication", http.StatusBadRequest)
+		return
+	}
+	if e = store.Publish(ctx, *p.Expected, p.Manifest); e != nil {
+		http.Error(w, e.Error(), publishStatus(e))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
+}
+
+// decodePublication reads one publication with both of its fields. A non-empty
+// reason says why the body is not one.
+func decodePublication(body io.Reader) (p publication, reason string) {
+	d := json.NewDecoder(body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(&p); e != nil {
+		return p, "invalid publication body"
+	}
+	var extra any
+	if d.Decode(&extra) != io.EOF {
+		return p, "trailing publication body"
+	}
+	if p.Expected == nil || p.Manifest == nil {
+		return p, "expected_generation and manifest are required"
+	}
+	return p, ""
+}
+
+// publishStatus maps a failed Publish to the HTTP status of its response.
+func publishStatus(e error) int {
+	status := http.StatusServiceUnavailable
+	if errors.Is(e, ErrConflict) {
+		status = http.StatusConflict
+	}
+	if errors.Is(e, ErrInvalidPublication) {
+		status = http.StatusBadRequest
+	}
+	return status
 }
 
 // Remote performs a fresh authority read per query. The gate serializes HTTP

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -291,50 +292,63 @@ func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs obj
 			leader = 1
 		}
 		fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
-		if ioStats, ok := blobs.(interface{ Stats() objectstore.Snapshot }); ok {
-			s := ioStats.Stats()
-			fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\n", s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes)
-		}
-		if budget, ok := blobs.(interface {
-			BudgetStats() objectstore.BudgetSnapshot
-		}); ok {
-			s := budget.BudgetStats()
-			fmt.Fprintf(w, "vmtier_s3_attempts_total %d\nvmtier_s3_waited_requests_total %d\nvmtier_s3_wait_seconds_total %.9f\nvmtier_s3_rejected_requests_total %d\nvmtier_s3_canceled_requests_total %d\nvmtier_s3_in_flight_requests %d\nvmtier_s3_queued_requests %d\n", s.Attempts, s.WaitedRequests, float64(s.WaitNanoseconds)/1e9, s.RejectedRequests, s.CanceledRequests, s.InFlightRequests, s.QueuedRequests)
-		}
+		writeObjectStoreMetrics(w, blobs)
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		writeCapacityMetrics(ctx, w, reader, api, stats)
-		state, err := reader.CatalogStatus(ctx)
-		ready := 0
-		if err == nil {
-			ready = 1
-			coverage := make(map[string]int64)
-			for _, stream := range state.Coverage {
-				if end, ok := coverage[stream.Tenant]; !ok || stream.End < end {
-					coverage[stream.Tenant] = stream.End
-				}
-				lag := float64(reader.RequiredEnd(time.Now())-stream.End) / 1000
-				if lag < 0 {
-					lag = 0
-				}
-				fmt.Fprintf(w, "vmtier_stream_coverage_end_ms{tenant=%q,source=%q} %d\nvmtier_stream_archive_lag_seconds{tenant=%q,source=%q} %.3f\nvmtier_stream_retention_headroom_seconds{tenant=%q,source=%q} %.3f\n", stream.Tenant, stream.SourceID, stream.End, stream.Tenant, stream.SourceID, lag, stream.Tenant, stream.SourceID, float64(stream.End+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
-			}
-			fmt.Fprintf(w, "vmtier_catalog_retired_windows %d\n", state.RetiredWindows)
-			for _, stream := range state.Coverage {
-				fmt.Fprintf(w, "vmtier_stream_coverage_start_ms{tenant=%q,source=%q} %d\n", stream.Tenant, stream.SourceID, stream.Start)
-			}
-			for tenant, end := range coverage {
-				lag := float64(reader.RequiredEnd(time.Now())-end) / 1000
-				if lag > 0 {
-					ready = 0
-				} else {
-					lag = 0
-				}
-				fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", tenant, end, tenant, lag, tenant, float64(end+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
-			}
-			fmt.Fprintf(w, "vmtier_catalog_generation %d\n", state.Generation)
-		}
-		fmt.Fprintf(w, "vmtier_ready %d\n", ready)
+		writeCatalogMetrics(ctx, w, c, reader)
 	})
 	return mux
+}
+
+// writeObjectStoreMetrics writes the I/O counters and the S3 budget counters
+// of the object stores that keep them.
+func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
+	if ioStats, ok := blobs.(interface{ Stats() objectstore.Snapshot }); ok {
+		s := ioStats.Stats()
+		fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\n", s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes)
+	}
+	if budget, ok := blobs.(interface {
+		BudgetStats() objectstore.BudgetSnapshot
+	}); ok {
+		s := budget.BudgetStats()
+		fmt.Fprintf(w, "vmtier_s3_attempts_total %d\nvmtier_s3_waited_requests_total %d\nvmtier_s3_wait_seconds_total %.9f\nvmtier_s3_rejected_requests_total %d\nvmtier_s3_canceled_requests_total %d\nvmtier_s3_in_flight_requests %d\nvmtier_s3_queued_requests %d\n", s.Attempts, s.WaitedRequests, float64(s.WaitNanoseconds)/1e9, s.RejectedRequests, s.CanceledRequests, s.InFlightRequests, s.QueuedRequests)
+	}
+}
+
+// writeCatalogMetrics writes the coverage of each stream and of each tenant,
+// then vmtier_ready: 1 when the catalog answers and no tenant has archive lag.
+func writeCatalogMetrics(ctx context.Context, w io.Writer, c *config.Config, reader *cold.Reader) {
+	state, err := reader.CatalogStatus(ctx)
+	if err != nil {
+		fmt.Fprintf(w, "vmtier_ready %d\n", 0)
+		return
+	}
+	ready := 1
+	coverage := make(map[string]int64)
+	for _, stream := range state.Coverage {
+		if end, ok := coverage[stream.Tenant]; !ok || stream.End < end {
+			coverage[stream.Tenant] = stream.End
+		}
+		lag := float64(reader.RequiredEnd(time.Now())-stream.End) / 1000
+		if lag < 0 {
+			lag = 0
+		}
+		fmt.Fprintf(w, "vmtier_stream_coverage_end_ms{tenant=%q,source=%q} %d\nvmtier_stream_archive_lag_seconds{tenant=%q,source=%q} %.3f\nvmtier_stream_retention_headroom_seconds{tenant=%q,source=%q} %.3f\n", stream.Tenant, stream.SourceID, stream.End, stream.Tenant, stream.SourceID, lag, stream.Tenant, stream.SourceID, float64(stream.End+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
+	}
+	fmt.Fprintf(w, "vmtier_catalog_retired_windows %d\n", state.RetiredWindows)
+	for _, stream := range state.Coverage {
+		fmt.Fprintf(w, "vmtier_stream_coverage_start_ms{tenant=%q,source=%q} %d\n", stream.Tenant, stream.SourceID, stream.Start)
+	}
+	for tenant, end := range coverage {
+		lag := float64(reader.RequiredEnd(time.Now())-end) / 1000
+		if lag > 0 {
+			ready = 0
+		} else {
+			lag = 0
+		}
+		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", tenant, end, tenant, lag, tenant, float64(end+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
+	}
+	fmt.Fprintf(w, "vmtier_catalog_generation %d\n", state.Generation)
+	fmt.Fprintf(w, "vmtier_ready %d\n", ready)
 }
