@@ -2,8 +2,10 @@
 """End-to-end qualification of the externally enforced bounded-lateness deployment.
 
 Exercises the operator-owned deployment in examples/ingress/:
-  - examples/ingress/lateness-gate (bounded-lateness Prometheus remote_write gate)
-  - hardened private stock vminsert and vmstorage
+  - examples/ingress/lateness-gate (bounded-lateness Prometheus remote_write gate
+    with separate private -metrics-listen)
+  - hardened private stock vminsert and vmstorage (-enableIngestionAPI=false,
+    -maxBackfillAge storage-layer defense-in-depth, -enableMultitenancyViaHeaders=false)
   - examples/ingress/haproxy.cfg (read-only HTTP query boundary blocking mutations)
   - hardened private combined Hot+Cold stock vmselect (-deleteAuthKey)
   - unmodified vmtier serve with a real H > L contract and real wall-clock aging
@@ -21,6 +23,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -51,30 +54,35 @@ from e2e_common import (
     timed,
     varint,
 )
-from e2e_serve import snapshot, wait_ready
+from e2e_serve import snapshot, wait_query_reconnect, wait_ready
 
-# Real-clock timing contract:
-#   w = 20s, max_ingress_age = 24s, forward_timeout = 3s,
-#   hot_searchable + clock_skew margin = 5s => L = 32s, H = 36s (H > L).
-DEFAULT_WINDOW_MS = 20_000
-DEFAULT_MAX_INGRESS_AGE_MS = 24_000
+# Real-clock timing contract (generous admission windows prevent CI timing cliffs):
+#   w = 15s, max_ingress_age = 30s, forward_timeout = 3s,
+#   vmstorage -maxBackfillAge = 33s (max_ingress_age + forward_timeout),
+#   hot_searchable + clock_skew margin = 9s => L = 42s, H = 48s (H > L).
+DEFAULT_WINDOW_MS = 15_000
+DEFAULT_MAX_INGRESS_AGE_MS = 30_000
 DEFAULT_FORWARD_TIMEOUT_MS = 3_000
-DEFAULT_LATENESS_MS = 32_000
-DEFAULT_ARCHIVE_AGE_MS = 36_000
+DEFAULT_MAX_BACKFILL_AGE_MS = 33_000
+DEFAULT_LATENESS_MS = 42_000
+DEFAULT_ARCHIVE_AGE_MS = 48_000
 DEFAULT_SAFETY_MARGIN_MS = 10_000
 DEFAULT_HOT_RETENTION_MS = 240 * 3600 * 1000
 HAPROXY_TEMPLATE = ROOT / 'examples/ingress/haproxy.cfg'
 
 
 def validate_lateness_budget(window_ms, max_ingress_age_ms, forward_timeout_ms,
-                             lateness_ms, archive_age_ms, safety_margin_ms, hot_retention_ms):
-    """Enforce the ADR 0010 timing inequality before starting the deployment."""
-    if window_ms <= 0 or max_ingress_age_ms <= 0 or forward_timeout_ms <= 0:
-        raise ValueError('window, max_ingress_age, and forward_timeout must be positive')
+                             max_backfill_age_ms, lateness_ms, archive_age_ms,
+                             safety_margin_ms, hot_retention_ms):
+    """Enforce the ADR 0010 timing inequality and storage-layer floor before start."""
+    if window_ms <= 0 or max_ingress_age_ms <= 0 or forward_timeout_ms <= 0 or max_backfill_age_ms <= 0:
+        raise ValueError('window, max_ingress_age, forward_timeout, and max_backfill_age must be positive')
     if forward_timeout_ms >= max_ingress_age_ms:
         raise ValueError('forward_timeout must be strictly less than max_ingress_age')
-    if max_ingress_age_ms + forward_timeout_ms >= lateness_ms:
-        raise ValueError('L must leave positive margin above max_ingress_age + forward_timeout for Hot flush and clock skew')
+    if max_backfill_age_ms < max_ingress_age_ms + forward_timeout_ms:
+        raise ValueError('max_backfill_age must cover max_ingress_age + forward_timeout')
+    if max_backfill_age_ms >= lateness_ms:
+        raise ValueError('L must leave positive margin above max_backfill_age for Hot flush and clock skew')
     if not (0 <= lateness_ms < archive_age_ms):
         raise ValueError('require H > L >= 0')
     if safety_margin_ms <= 0 or hot_retention_ms <= archive_age_ms + safety_margin_ms + window_ms:
@@ -83,7 +91,8 @@ def validate_lateness_budget(window_ms, max_ingress_age_ms, forward_timeout_ms,
         'window_ms': window_ms,
         'max_ingress_age_ms': max_ingress_age_ms,
         'forward_timeout_ms': forward_timeout_ms,
-        'flush_and_skew_margin_ms': lateness_ms - max_ingress_age_ms - forward_timeout_ms,
+        'vmstorage_max_backfill_age_ms': max_backfill_age_ms,
+        'flush_and_skew_margin_ms': lateness_ms - max_backfill_age_ms,
         'lateness_ms': lateness_ms,
         'archive_age_ms': archive_age_ms,
         'age_minus_lateness_ms': archive_age_ms - lateness_ms,
@@ -134,7 +143,7 @@ def encode_prom_write_request(series):
             continue
         msg = b''.join(field(1, field(1, k.encode()) + field(2, v.encode()))
                        for k, v in sorted(labels.items()))
-        msg += b''.join(field(2, b'\x09' + __import__('struct').pack('<d', v) + b'\x10' + varint(t))
+        msg += b''.join(field(2, b'\x09' + struct.pack('<d', v) + b'\x10' + varint(t))
                         for t, v in samples)
         ts_messages.append(field(1, msg))
         count += len(samples)
@@ -155,9 +164,13 @@ def remote_write_url(url, series, encoding='snappy', extra_headers=None):
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(url, data=payload, headers=headers, method='POST')
-    with HTTP.open(req, timeout=15) as resp:
-        resp.read()
-        return resp.status, count, payload
+    try:
+        with HTTP.open(req, timeout=15) as resp:
+            resp.read()
+            return resp.status, count, payload
+    except urllib.error.HTTPError as err:
+        body = err.read().decode(errors='replace')
+        raise AssertionError(f'POST {url} failed with HTTP {err.code}: {body[:400]}') from err
 
 
 def expect_http_status(url, expected_status, method='POST', data=b'', headers=None, context=''):
@@ -208,7 +221,7 @@ def short_fixture(start, boundary, end, tenant_index, step_ms=1000):
          [(t, math.inf if i % 9 == 0 else -math.inf if i % 9 == 1 else math.nan if i % 9 == 2 else 1.25 * scale)
           for i, t in enumerate(times)]),
         ({'__name__': 'stale_series'},
-         [(t, STALE if i in (10, 35) else 3.0 * scale) for i, t in enumerate(times) if not 10 < i < 15]),
+         [(t, STALE if i in (8, 25) else 3.0 * scale) for i, t in enumerate(times) if not 8 < i < 12]),
         ({'__name__': 'duplicates'},
          [(t, v) for t in times for v in (1.0 * scale, 1.0 * scale, 2.0 * scale)]),
         ({'__name__': 'millisecond_boundary'},
@@ -234,7 +247,7 @@ def short_expressions(boundary):
         'avg_over_time(temperature[8s])', 'sum_over_time(irregular[10s])',
         'sum by (job) (rate(requests_total[10s]))',
         'temperature / on(instance,job,zone) factor',
-        'temperature offset 20s',
+        'temperature offset 15s',
         f'temperature @ {boundary / 1000}',
         '{__name__=~"temperature|cold_only",instance!="b"}',
         '{__name__="requests_total",zone=~"east|west"}',
@@ -316,10 +329,10 @@ class HardenedCluster:
         self.insert, self.select = free_port(), free_port()
         self.procs = []
 
-    def start(self, generation):
+    def start(self, generation, max_backfill_age=None):
         for i in range(self.replicas):
             name = f'{self.name}-storage-{i}-{generation}'
-            self.procs.append(self.processes.start(name, [
+            cmd = [
                 ROOT / '.bin/vmstorage',
                 f'-httpListenAddr=127.0.0.1:{self.storage_http[i]}',
                 f'-vminsertAddr=127.0.0.1:{self.storage_write[i]}',
@@ -330,7 +343,10 @@ class HardenedCluster:
                 '-inmemoryDataFlushInterval=1s',
                 '-enableIngestionAPI=false',
                 '-memory.allowedBytes=128MiB',
-            ], f'http://127.0.0.1:{self.storage_http[i]}/health'))
+            ]
+            if max_backfill_age:
+                cmd.append(f'-maxBackfillAge={max_backfill_age}')
+            self.procs.append(self.processes.start(name, cmd, f'http://127.0.0.1:{self.storage_http[i]}/health'))
         self.procs.append(self.processes.start(f'{self.name}-insert-{generation}', [
             ROOT / '.bin/vminsert',
             f'-httpListenAddr=127.0.0.1:{self.insert}',
@@ -422,17 +438,19 @@ class _IngressE2ERunner:
         self.insert_proxy = None
         self.budget = validate_lateness_budget(
             DEFAULT_WINDOW_MS, DEFAULT_MAX_INGRESS_AGE_MS, DEFAULT_FORWARD_TIMEOUT_MS,
-            DEFAULT_LATENESS_MS, DEFAULT_ARCHIVE_AGE_MS, DEFAULT_SAFETY_MARGIN_MS,
-            DEFAULT_HOT_RETENTION_MS,
+            DEFAULT_MAX_BACKFILL_AGE_MS, DEFAULT_LATENESS_MS, DEFAULT_ARCHIVE_AGE_MS,
+            DEFAULT_SAFETY_MARGIN_MS, DEFAULT_HOT_RETENTION_MS,
         )
         self.report = {
             'status': 'running',
             'replicas': args.replicas,
-            'architecture': 'Operator lateness-gate + hardened private VM + HAProxy read-only query boundary + vmtier serve (SQLite)',
+            'architecture': 'Operator lateness-gate + hardened private VM (-maxBackfillAge) + HAProxy read-only query boundary + vmtier serve (SQLite)',
             'started_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'vm_revision': '02bcbd7e56a1d341b31dfb74d96d631e8df323f7',
             'dedup_interval': '1ms',
             'vm_result_cache': 'disabled',
+            'vmstorage_inmemory_flush_interval': '1s (non-default; stock default is 5s)',
+            'vmstorage_initial_max_backfill_age': f'{self.budget["vmstorage_max_backfill_age_ms"] // 1000}s',
             'query_frontend_latency_offset': '1s',
             'archiver_source_latency_offset': '30s (stock default)',
             'timing_budget': self.budget,
@@ -442,7 +460,9 @@ class _IngressE2ERunner:
             'runtime': self.procs.runtime,
             'limitations': [
                 'loopback single-host fixture; no real network firewall, TLS, or client authentication',
-                'Hot absence after archival is proved by reconstructing Hot with recent samples, not natural 30-day retention expiry',
+                'vmstorage runs with -inmemoryDataFlushInterval=1s (stock default is 5s) so short 15s windows flush promptly',
+                'queued-retry expiry is simulated by a Python client replaying a held remote_write payload, not a live vmagent binary',
+                'Hot absence after archival is proved by reconstructing Hot with recent samples (without -maxBackfillAge during replay), not natural 30-day retention expiry',
                 'atomic batch rejection: one late sample rejects the entire WriteRequest batch with HTTP 409',
             ],
         }
@@ -479,29 +499,33 @@ class _IngressE2ERunner:
             self.report['environment']['go'] = subprocess.check_output([go, 'version'], text=True).strip()
 
     def _start_clusters_and_gate(self):
-        # Reference uses latencyOffset=1s to evaluate recent Hot-window queries identically to the tiered frontend.
+        # Reference keeps full history without -maxBackfillAge and uses latencyOffset=1s for recent Hot queries.
         self.ref = HardenedCluster(self.procs, 'ref', self.args.replicas, latency_offset='1s')
-        # Hot-only archiver source keeps stock default latencyOffset=30s.
+        # Hot-only archiver source keeps stock default latencyOffset=30s; initial Hot enforces -maxBackfillAge.
         self.hot = HardenedCluster(self.procs, 'hot', self.args.replicas, latency_offset=None)
         self.ref.start('initial')
-        self.hot.start('initial')
+        self.hot.start('initial', max_backfill_age=f'{self.budget["vmstorage_max_backfill_age_ms"] // 1000}s')
 
         self.insert_proxy = InsertProxy(self.hot.insert)
         self.gate_port = free_port()
+        self.gate_metrics_port = free_port()
         self.gate_url = f'http://127.0.0.1:{self.gate_port}'
         self.gate_proc = self.procs.start('lateness-gate', [
             self.gate_bin,
             f'-listen=127.0.0.1:{self.gate_port}',
+            f'-metrics-listen=127.0.0.1:{self.gate_metrics_port}',
             f'-upstream={self.insert_proxy.url}',
             '-tenants=' + ','.join(self.tenants),
             f'-max-ingress-age={self.budget["max_ingress_age_ms"]}ms',
             f'-forward-timeout={self.budget["forward_timeout_ms"]}ms',
             '-max-future-skew=5m',
-        ], f'{self.gate_url}/health')
+        ], f'http://127.0.0.1:{self.gate_metrics_port}/health')
 
-    def _check_assertion_fail_closed(self, coverage_start_ms):
+    def _check_assertion_fail_closed(self):
         bad_cfg_path = self.work / 'unasserted.json'
-        bad_cfg = self._vmtier_config(coverage_start_ms, lateness_enforced=False)
+        w = self.budget['window_ms']
+        dummy_start = (int(time.time() * 1000) // w) * w
+        bad_cfg = self._vmtier_config(dummy_start, lateness_enforced=False, catalog_dir='catalog-unasserted')
         bad_cfg_path.write_text(json.dumps(bad_cfg, indent=2) + '\n')
         self.procs.command_stats(
             [self.vmtier_bin, 'catalog-init', '-backend', 'sqlite', '-config', bad_cfg_path,
@@ -513,10 +537,10 @@ class _IngressE2ERunner:
         assert 'lateness_enforced' in log_text, log_text
         self.report['checks'].append('lateness_enforced_false_rejected_fail_closed')
 
-    def _vmtier_config(self, coverage_start_ms, lateness_enforced=True):
+    def _vmtier_config(self, coverage_start_ms, lateness_enforced=True, catalog_dir='catalog-sqlite'):
         return {
             'store': {'type': 'local', 'path': str(self.work / 'objects')},
-            'catalog': {'type': 'sqlite', 'path': str(self.work / 'catalog-sqlite'), 'id': 'ingress-e2e-001'},
+            'catalog': {'type': 'sqlite', 'path': str(self.work / catalog_dir), 'id': 'ingress-e2e-001'},
             'tenants': self.tenants,
             'sources': [{'id': 'hot', 'url': f'http://127.0.0.1:{self.hot.select}'}],
             'archive_age': f'{self.budget["archive_age_ms"]}ms',
@@ -531,6 +555,14 @@ class _IngressE2ERunner:
             'service': {'archive_interval': '1s', 'archive_timeout': '30s'},
         }
 
+    def _start_serve(self, label):
+        return self.procs.start(
+            label,
+            [self.vmtier_bin, 'serve', '-config', self.cfg_path,
+             '-listen', f'127.0.0.1:{self.rpc_port}', '-http', f'127.0.0.1:{self.http_port}'],
+            f'http://127.0.0.1:{self.http_port}/health',
+        )
+
     def _init_and_start_service_and_query_boundary(self, coverage_start_ms):
         self.cfg_path = self.work / 'serve.json'
         cfg = self._vmtier_config(coverage_start_ms, lateness_enforced=True)
@@ -542,12 +574,7 @@ class _IngressE2ERunner:
             self.work / 'catalog-init.log',
         )
         self.rpc_port, self.http_port = free_port(), free_port()
-        self.serve_proc = self.procs.start(
-            'vmtier-serve',
-            [self.vmtier_bin, 'serve', '-config', self.cfg_path,
-             '-listen', f'127.0.0.1:{self.rpc_port}', '-http', f'127.0.0.1:{self.http_port}'],
-            f'http://127.0.0.1:{self.http_port}/health',
-        )
+        self.serve_proc = self._start_serve('vmtier-serve-initial')
 
         self.cold_select_port = free_port()
         start_hardened_select(self.procs, 'cold-select', self.cold_select_port,
@@ -582,6 +609,13 @@ class _IngressE2ERunner:
         )
         assert ref_status == 204 and ref_count == count
         return count
+
+    def _sum_storage_too_small_rows(self):
+        total = 0.0
+        for port in self.hot.storage_http:
+            m = metrics(port)
+            total += m.get('vm_rows_ignored_total{reason="small_timestamp"}', 0.0)
+        return total
 
     def _exercise_rejections_and_bypasses(self):
         hits_before = self.insert_proxy.hits
@@ -620,8 +654,17 @@ class _IngressE2ERunner:
             409, context='future_skew',
         )
 
+        # Verify /metrics and /health are NOT exposed on the public ingestion listener when -metrics-listen is set.
+        observations['metrics_hidden_on_write_listener'] = expect_http_status(
+            f'{self.gate_url}/metrics', 405, method='GET', context='metrics_hidden_on_write_listener',
+        )
+        observations['health_hidden_on_write_listener'] = expect_http_status(
+            f'{self.gate_url}/health', 405, method='GET', context='health_hidden_on_write_listener',
+        )
+
         # Imports, backfill, alternative protocols, multitenancy smuggling, traversal, and wrong encodings.
         fresh_series = [({'__name__': 'bypass_path_sentinel', 'job': 'demo'}, [(now_ms - 500, 99.0)])]
+        fresh_snappy = snappy_literal(encode_prom_write_request(fresh_series)[0])
         for label, path, status, headers, body in [
             ('import_jsonl', '/insert/1:2/prometheus/api/v1/import', 403, {'Content-Type': 'application/json'},
              json.dumps({'metric': {'__name__': 'bypass_import_jsonl'}, 'values': [1], 'timestamps': [cutoff - 5000]}).encode()),
@@ -634,19 +677,15 @@ class _IngressE2ERunner:
              f'bypass_influx value=1 {(cutoff - 5000) * 1_000_000}\n'.encode()),
             ('otlp_write', '/insert/1:2/opentelemetry/v1/metrics', 403, {'Content-Type': 'application/x-protobuf'}, b'otlp'),
             ('multitenant_path', '/insert/multitenant/prometheus/api/v1/write', 403,
-             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'},
-             snappy_literal(encode_prom_write_request(fresh_series)[0])),
+             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'}, fresh_snappy),
             ('unconfigured_tenant', '/insert/999:999/prometheus/api/v1/write', 403,
-             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'},
-             snappy_literal(encode_prom_write_request(fresh_series)[0])),
+             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'}, fresh_snappy),
             ('path_traversal', '/insert/1:2/prometheus/api/v1/write/../import', 403,
              {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'}, b'x'),
             ('query_param', '/insert/1:2/prometheus/api/v1/write?extra_label=env=prod', 400,
-             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'},
-             snappy_literal(encode_prom_write_request(fresh_series)[0])),
+             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'}, fresh_snappy),
             ('header_smuggling', '/insert/1:2/prometheus/api/v1/write', 400,
-             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy', 'AccountID': '7', 'ProjectID': '9'},
-             snappy_literal(encode_prom_write_request(fresh_series)[0])),
+             {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy', 'AccountID': '7', 'ProjectID': '9'}, fresh_snappy),
             ('unsupported_gzip', '/insert/1:2/prometheus/api/v1/write', 415,
              {'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip'}, b'not-gzip'),
             ('zstd_as_snappy', '/insert/1:2/prometheus/api/v1/write', 400,
@@ -661,29 +700,56 @@ class _IngressE2ERunner:
             f'rejected request reached private vminsert: {hits_before} -> {self.insert_proxy.hits}'
         )
 
-        # Direct vmstorage ingestion API must be disabled (-enableIngestionAPI=false).
-        observations['vmstorage_direct_ingestion_disabled'] = expect_http_status(
-            f'http://127.0.0.1:{self.hot.storage_http[0]}/api/v1/write', (400, 404, 405),
-            method='POST', data=snappy_literal(encode_prom_write_request(fresh_series)[0]),
-            headers={'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'},
-            context='vmstorage_direct_ingestion_disabled',
-        )
+        # Direct vmstorage ingestion API must be disabled (-enableIngestionAPI=false) on its real /insert/* paths.
+        for label, path in [
+            ('vmstorage_direct_insert_write_disabled', '/insert/1:2/prometheus/api/v1/write'),
+            ('vmstorage_direct_insert_prom_disabled', '/insert/1:2/prometheus'),
+        ]:
+            observations[label] = expect_http_status(
+                f'http://127.0.0.1:{self.hot.storage_http[0]}{path}', (400, 404, 405),
+                method='POST', data=fresh_snappy,
+                headers={'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy'},
+                context=label,
+            )
+
         # Private vminsert rejects header-only multitenancy (-enableMultitenancyViaHeaders=false).
         observations['vminsert_header_multitenancy_disabled'] = expect_http_status(
             f'http://127.0.0.1:{self.hot.insert}/insert/prometheus/api/v1/write', (400, 404),
-            method='POST', data=snappy_literal(encode_prom_write_request(fresh_series)[0]),
+            method='POST', data=fresh_snappy,
             headers={'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'snappy', 'AccountID': '1', 'ProjectID': '2'},
             context='vminsert_header_multitenancy_disabled',
         )
+
+        # Storage-layer defense-in-depth: simulate a stale vminsert buffered flush past -maxBackfillAge=33s.
+        ignored_before = self._sum_storage_too_small_rows()
+        stale_ts = int(time.time() * 1000) - self.budget['vmstorage_max_backfill_age_ms'] - 5000
+        remote_write_url(
+            f'http://127.0.0.1:{self.hot.insert}/insert/1:2/prometheus/api/v1/write',
+            [({'__name__': 'bypass_max_backfill_age', 'job': 'demo'}, [(stale_ts, 42.0)])],
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self._sum_storage_too_small_rows() >= ignored_before + self.args.replicas:
+                break
+            time.sleep(0.2)
+        ignored_after = self._sum_storage_too_small_rows()
+        assert ignored_after >= ignored_before + self.args.replicas, (
+            f'vmstorage -maxBackfillAge did not drop stale direct write: {ignored_before} -> {ignored_after}'
+        )
+        observations['vmstorage_max_backfill_age_dropped'] = {
+            'stale_timestamp_ms': stale_ts,
+            'too_small_rows_before': ignored_before,
+            'too_small_rows_after': ignored_after,
+        }
+
         self.report['rejection_checks'] = observations
-        self.report['checks'].append('late_boundary_and_bypass_paths_rejected_before_vminsert')
+        self.report['checks'].append('late_boundary_bypass_paths_and_vmstorage_max_backfill_age_verified')
 
     def _exercise_queued_retry(self, start_ms):
         """Simulate an upstream sender queueing a batch across max_ingress_age during a Hot outage."""
         now_ms = int(time.time() * 1000)
-        # Pick a sample currently 18s old (< 24s max_ingress_age) so 7s of queueing expires it past 24s.
+        # Pick a sample currently 24s old (< 30s max_ingress_age) so ~7s of queueing expires it past 30s.
         queued_ts = now_ms - (self.budget['max_ingress_age_ms'] - 6000)
-        assert queued_ts >= start_ms
         queued_series = [({'__name__': 'bypass_queued_retry_expired', 'job': 'demo'}, [(queued_ts, 77.0)])]
         raw, _ = encode_prom_write_request(queued_series)
         payload = snappy_literal(raw)
@@ -708,7 +774,7 @@ class _IngressE2ERunner:
         assert self.insert_proxy.hits == hits_after_resume, 'expired queued retry reached vminsert'
 
         # Immediately verify that fresh samples resume succeeding through the gate.
-        fresh_ts = int(time.time() * 1000) - 500
+        fresh_ts = max(start_ms, int(time.time() * 1000) - 500)
         for i, tenant in enumerate(self.tenants):
             self._admit_through_gate(
                 tenant,
@@ -726,33 +792,51 @@ class _IngressE2ERunner:
 
     def _exercise_mutation_blocks(self):
         mutations = {}
-        for label, path in [
-            ('haproxy_delete_series', '/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=cold_only'),
-            ('haproxy_delete_hot_only', '/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=hot_only'),
-            ('haproxy_graphite_del', '/select/1:2/graphite/tags/delSeries?path=cold_only'),
-            ('haproxy_admin_reset', '/admin/api/v1/admin/status/metric_names_stats/reset'),
-            ('haproxy_internal_reset', '/internal/resetRollupResultCache'),
-            ('haproxy_unconfigured_tenant', '/select/999:999/prometheus/api/v1/query?query=up'),
-            ('haproxy_traversal', '/select/1:2/prometheus/api/v1/query/../../../../delete/1:2/prometheus/api/v1/admin/tsdb/delete_series'),
+        for label, method, path in [
+            ('haproxy_post_delete_series', 'POST', '/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=cold_only'),
+            ('haproxy_post_delete_hot_only', 'POST', '/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=hot_only'),
+            ('haproxy_post_graphite_del', 'POST', '/select/1:2/graphite/tags/delSeries?path=cold_only'),
+            ('haproxy_post_admin_reset', 'POST', '/admin/api/v1/admin/status/metric_names_stats/reset'),
+            ('haproxy_post_internal_reset', 'POST', '/internal/resetRollupResultCache'),
+            ('haproxy_post_unconfigured_tenant', 'POST', '/select/999:999/prometheus/api/v1/query?query=up'),
+            ('haproxy_post_traversal', 'POST', '/select/1:2/prometheus/api/v1/query/../../../../delete/1:2/prometheus/api/v1/admin/tsdb/delete_series'),
+            ('haproxy_get_admin_tenants', 'GET', '/admin/tenants'),
+            ('haproxy_get_metrics', 'GET', '/metrics'),
+            ('haproxy_get_flags', 'GET', '/flags'),
+            ('haproxy_get_unconfigured_tenant', 'GET', '/select/999:999/prometheus/api/v1/query?query=up'),
+            ('haproxy_get_encoded_slash', 'GET', '/select/1:2/prometheus/api/v1%2Fquery?query=up'),
+            ('haproxy_get_double_slash', 'GET', '/select//1:2/prometheus/api/v1/query?query=up'),
         ]:
             mutations[label] = expect_http_status(
-                f'http://127.0.0.1:{self.query_proxy_port}{path}', 403, method='POST', data=b'', context=label,
+                f'http://127.0.0.1:{self.query_proxy_port}{path}', 403, method=method, data=b'', context=label,
             )
-        # Defense in depth: direct delete against vmselect without -deleteAuthKey returns 401.
-        mutations['vmselect_direct_delete_unauthenticated'] = expect_http_status(
-            f'http://127.0.0.1:{self.tiered_select_port}/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=hot_only',
-            401, method='POST', data=b'', context='vmselect_direct_delete_unauthenticated',
-        )
+        # Defense in depth: direct deletes against vmselect without -deleteAuthKey return 401.
+        for label, path in [
+            ('vmselect_direct_delete_series_401', '/delete/1:2/prometheus/api/v1/admin/tsdb/delete_series?match[]=hot_only'),
+            ('vmselect_direct_graphite_del_401', '/select/1:2/graphite/tags/delSeries?path=hot_only'),
+        ]:
+            mutations[label] = expect_http_status(
+                f'http://127.0.0.1:{self.tiered_select_port}{path}', 401, method='POST', data=b'', context=label,
+            )
         self.report['mutation_blocks'] = mutations
-        self.report['checks'].append('mutation_apis_blocked_at_haproxy_and_vmselect')
+        self.report['checks'].append('mutation_and_admin_apis_blocked_get_and_post_at_haproxy_and_vmselect')
 
     def _compare_exact_queries(self, start_ms, boundary_ms, end_ms):
         periods = [
-            ('cold', start_ms + 10_000, start_ms + 2_000, boundary_ms - 1_000),
-            ('boundary', boundary_ms, boundary_ms - 8_000, boundary_ms + 8_000),
+            ('cold', start_ms + 8_000, start_ms + 2_000, boundary_ms - 1_000),
+            ('boundary', boundary_ms, boundary_ms - 6_000, boundary_ms + 6_000),
             ('hot', end_ms, boundary_ms + 1_000, end_ms),
         ]
         exprs = short_expressions(boundary_ms)
+        # Allow combined vmselect up to 5s to clear its cached connection refusal after serve restart.
+        _, reconnect_s, reconnect_retries = wait_query_reconnect(
+            lambda: api(self.query_proxy_port, self.tenants[0], 'query',
+                        {'query': 'cold_only', 'time': (start_ms + 8_000) / 1000})
+        )
+        self.report['frontend_reconnect_after_restart'] = {
+            'elapsed_seconds': reconnect_s, 'retries': reconnect_retries,
+        }
+
         comparisons = 0
         for label, instant_t, range_start, range_end in periods:
             self.report['query_timings_ms'][label] = []
@@ -772,15 +856,15 @@ class _IngressE2ERunner:
         self.report['exact_query_comparisons'] = comparisons
         self.report['checks'].append(f'{comparisons}_exact_query_comparisons_through_haproxy_matched')
 
-        # Confirm zero rejected sentinel series exist in Hot or Cold (through HAProxy).
+        # Confirm zero rejected sentinel series (including -maxBackfillAge drop) exist in Hot or Cold.
         for tenant in self.tenants:
-            leaked = raw_export(self.query_proxy_port, tenant, '{__name__=~"bypass_.*"}', start_ms - 60_000, end_ms + 60_000)
+            leaked = raw_export(self.query_proxy_port, tenant, '{__name__=~"bypass_.*"}', start_ms - 120_000, end_ms + 60_000)
             assert not leaked, f'rejected sentinel leaked into {tenant}: {leaked[:400]}'
-            # Confirm the late-but-permitted Window 0 write survived into Cold!
+            # Confirm the near-boundary late-but-permitted Window 0 write survived into Cold!
             ref_late = raw_export(self.ref.select, tenant, 'late_but_permitted', start_ms, boundary_ms - 1)
             cold_late = raw_export(self.cold_select_port, tenant, 'late_but_permitted', start_ms, boundary_ms - 1)
             assert ref_late and ref_late == cold_late, f'{tenant} late_but_permitted mismatch: ref={ref_late} cold={cold_late}'
-        self.report['checks'].append('zero_bypass_sentinels_and_late_permitted_write_archived_in_cold')
+        self.report['checks'].append('zero_bypass_sentinels_and_near_edge_late_permitted_write_archived_in_cold')
 
         metadata_measurements = []
         check_metadata(self.ref.select, self.query_proxy_port, self.http_port,
@@ -792,9 +876,10 @@ class _IngressE2ERunner:
         try:
             self._check_binaries_and_provenance()
             self._start_clusters_and_gate()
+            self._check_assertion_fail_closed()
 
             w = self.budget['window_ms']
-            # Align to a fresh window boundary B so Window 0 = [B - w, B) is 0..w old (< max_ingress_age).
+            # Align to a fresh window boundary B so Window 0 = [B - w, B) has ~15s headroom inside max_ingress_age=30s.
             now_ms = int(time.time() * 1000)
             next_b = ((now_ms // w) + 1) * w
             wait_until_ms(next_b + 100)
@@ -810,12 +895,9 @@ class _IngressE2ERunner:
                 'window2_eligible_at_ms': end_ms + self.budget['archive_age_ms'],
             }
 
-            self._check_assertion_fail_closed(start_ms)
-            self._init_and_start_service_and_query_boundary(start_ms)
-
             full_fixtures = [short_fixture(start_ms, boundary_ms, end_ms, i) for i in range(len(self.tenants))]
 
-            # 1. Admit Window 0 [start, b) through lateness-gate (tenant 0 via Snappy, tenant 1 via Zstd).
+            # 1. Admit Window 0 IMMEDIATELY after B (before starting serve/haproxy) so CI slowness cannot miss cutoff.
             w0_samples = 0
             for i, tenant in enumerate(self.tenants):
                 w0_samples += self._admit_through_gate(
@@ -824,28 +906,16 @@ class _IngressE2ERunner:
                 )
             self.report['checks'].append(f'window0_admitted_snappy_and_zstd_{w0_samples}_samples')
 
-            # 2. Exercise late-sample rejections, boundary rejections, mixed batches, imports/backfill, and direct-bypass checks.
-            self._exercise_rejections_and_bypasses()
+            # 2. Initialize catalog and start vmtier serve + hardened query boundary.
+            self._init_and_start_service_and_query_boundary(start_ms)
 
-            # 3. Admit a late-but-permitted write targeting Window 0 AFTER Window 0 ended (still within max_ingress_age < L < H).
-            late_ok_ts = start_ms + 8_000
-            for i, tenant in enumerate(self.tenants):
-                self._admit_through_gate(
-                    tenant,
-                    [({'__name__': 'late_but_permitted', 'job': 'demo'}, [(late_ok_ts, float(500 + i))])],
-                    encoding='zstd' if i == 0 else 'snappy',
-                )
-            self.report['late_permitted_write'] = {
-                'timestamp_ms': late_ok_ts,
-                'admitted_at_ms': int(time.time() * 1000),
-                'window_end_ms': b,
-            }
-            self.report['checks'].append('late_but_permitted_window0_write_admitted')
+            # 3. Exercise late/boundary/mixed rejections, bypass paths, vmstorage -enableIngestionAPI=false, and -maxBackfillAge.
+            self._exercise_rejections_and_bypasses()
 
             # 4. Exercise queued retry expiry across max_ingress_age during an upstream 503 outage.
             post_retry_fresh_ts = self._exercise_queued_retry(start_ms)
 
-            # 5. Wait for Window 1 [b, boundary) to close, then admit Window 1 through lateness-gate.
+            # 5. Wait for Window 1 [b, boundary) to close, then admit Window 1 through lateness-gate (~15s headroom).
             wait_until_ms(boundary_ms + 100)
             w1_samples = 0
             for i, tenant in enumerate(self.tenants):
@@ -855,7 +925,36 @@ class _IngressE2ERunner:
                 )
             self.report['checks'].append(f'window1_admitted_{w1_samples}_samples')
 
-            # 6. Wait for Window 0 natural Hot flush + automatic archival (NO force_flush!).
+            # 6. Admit a near-edge late-but-permitted write targeting Window 0 (age ~27s vs max_ingress_age=30s).
+            late_ok_ts = start_ms + 5_000  # B - 10s
+            wait_until_ms(late_ok_ts + self.budget['max_ingress_age_ms'] - 3_000)
+            for i, tenant in enumerate(self.tenants):
+                self._admit_through_gate(
+                    tenant,
+                    [({'__name__': 'late_but_permitted', 'job': 'demo'}, [(late_ok_ts, float(500 + i))])],
+                    encoding='zstd' if i == 0 else 'snappy',
+                )
+            admitted_late_ms = int(time.time() * 1000)
+            self.report['late_permitted_write'] = {
+                'timestamp_ms': late_ok_ts,
+                'admitted_at_ms': admitted_late_ms,
+                'age_at_admission_ms': admitted_late_ms - late_ok_ts,
+                'margin_to_max_ingress_age_ms': self.budget['max_ingress_age_ms'] - (admitted_late_ms - late_ok_ts),
+                'window_end_ms': b,
+            }
+            self.report['checks'].append('near_edge_late_but_permitted_window0_write_admitted')
+
+            # 7. Wait for Window 2 [boundary, end] to close (B + 30.1s), well BEFORE Window 0 eligibility (B + 48s).
+            wait_until_ms(end_ms + 100)
+            w2_samples = 0
+            for i, tenant in enumerate(self.tenants):
+                w2_samples += self._admit_through_gate(
+                    tenant, slice_series(full_fixtures[i], boundary_ms, end_ms + 1),
+                    encoding='snappy' if i == 0 else 'zstd',
+                )
+            self.report['checks'].append(f'window2_admitted_{w2_samples}_samples')
+
+            # 8. Wait for Window 0 natural Hot flush + automatic archival (NO force_flush!).
             snap0 = wait_for_coverage(self.db_path, expected_gen=2, expected_end_ms=b, timeout_s=60)
             assert_stream_totals(snap0['coverage'], snap0['windows'], snap0['packs'])
             self.report['checks'].append('window0_naturally_searchable_and_archived_without_force_flush')
@@ -873,17 +972,7 @@ class _IngressE2ERunner:
             self.report['published_window_late_write_rejected'] = pub_late
             self.report['checks'].append('late_write_targeting_published_window_rejected_409')
 
-            # 7. Wait for Window 2 [boundary, end] to close, then admit Window 2 through lateness-gate.
-            wait_until_ms(end_ms + 100)
-            w2_samples = 0
-            for i, tenant in enumerate(self.tenants):
-                w2_samples += self._admit_through_gate(
-                    tenant, slice_series(full_fixtures[i], boundary_ms, end_ms + 1),
-                    encoding='snappy' if i == 0 else 'zstd',
-                )
-            self.report['checks'].append(f'window2_admitted_{w2_samples}_samples')
-
-            # 8. Wait for Window 1 natural Hot flush + automatic archival (NO force_flush!).
+            # 9. Wait for Window 1 natural Hot flush + automatic archival (NO force_flush!).
             snap1 = wait_for_coverage(self.db_path, expected_gen=4, expected_end_ms=boundary_ms, timeout_s=60)
             assert_stream_totals(snap1['coverage'], snap1['windows'], snap1['packs'])
             wait_ready(self.serve_proc, self.http_port, self.work)
@@ -895,17 +984,18 @@ class _IngressE2ERunner:
             }
             self.report['checks'].append('window1_naturally_searchable_and_archived_under_H_gt_L')
 
-            # 9. Verify Cold excludes samples >= boundary and verify mutation APIs are blocked without mutating Hot.
+            # 10. Verify Cold excludes samples >= boundary and verify mutation/admin APIs are blocked without mutating Hot.
             assert_cold_excludes_young(self.cold_select_port, self.tenants, boundary_ms, end_ms)
             self.ref.flush()
             self.hot.flush()
             self._exercise_mutation_blocks()
-            # Confirm hot_only still exists in Hot after blocked deletion attempts.
             assert raw_export(self.hot.select, '1:2', 'hot_only', boundary_ms, end_ms), 'blocked delete mutated Hot'
 
-            # 10. Reconstruct Hot with ONLY [boundary, end] (proving Cold serves [start, boundary) without Hot copies).
+            # 11. Stop vmtier serve cleanly BEFORE reconstructing Hot so background archival cannot race Hot downtime.
+            self.procs.stop(self.serve_proc)
+            assert self.serve_proc.returncode == 0, f'vmtier serve exited {self.serve_proc.returncode}'
             self.hot.stop()
-            self.hot.start('recent-only')
+            self.hot.start('recent-only', max_backfill_age=None)
             for i, tenant in enumerate(self.tenants):
                 recent = slice_series(full_fixtures[i], boundary_ms, end_ms + 1)
                 if post_retry_fresh_ts >= boundary_ms:
@@ -915,16 +1005,19 @@ class _IngressE2ERunner:
             for tenant in self.tenants:
                 old_in_hot = raw_export(self.hot.select, tenant, '{__name__!=""}', start_ms, boundary_ms - 1)
                 assert not old_in_hot, f'old samples still present in recreated Hot for {tenant}: {old_in_hot[:300]}'
+            self.serve_proc = self._start_serve('vmtier-serve-post-rebuild')
+            wait_ready(self.serve_proc, self.http_port, self.work)
             self.report['checks'].append('hot_reconstructed_recent_only_and_verified_empty_before_boundary')
 
-            # 11. Run exact differential query and metadata comparisons through HAProxy.
+            # 12. Run exact differential query and metadata comparisons through HAProxy.
             self._compare_exact_queries(start_ms, boundary_ms, end_ms)
 
-            # 12. Record gate metrics and service metrics.
-            gate_m = metrics(self.gate_port)
+            # 13. Record gate metrics (from private -metrics-listen) and service metrics.
+            gate_m = metrics(self.gate_metrics_port)
             assert gate_m.get('vmtier_ingress_gate_requests_total{outcome="allowed",reason="ok"}', 0) >= 10
             assert gate_m.get('vmtier_ingress_gate_requests_total{outcome="rejected",reason="too_old"}', 0) >= 6
             assert gate_m.get('vmtier_ingress_gate_requests_total{outcome="rejected",reason="path"}', 0) >= 7
+            assert gate_m.get('vmtier_ingress_gate_requests_total{outcome="rejected",reason="method"}', 0) >= 2
             self.report['gate_metrics'] = gate_m
             self.report['service_metrics'] = metrics(self.http_port)
             self.report['status'] = 'passed'

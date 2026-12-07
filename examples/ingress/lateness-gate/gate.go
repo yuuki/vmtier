@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -26,18 +27,22 @@ const (
 	DefaultForwardTimeout = 5 * time.Second
 	// DefaultMaxFutureSkew rejects accidental far-future clock timestamps when enabled.
 	DefaultMaxFutureSkew = 5 * time.Minute
+	// DefaultMaxConcurrentRequests bounds in-flight request body memory.
+	DefaultMaxConcurrentRequests = 64
 )
 
 // Config defines the bounded-lateness ingress boundary in front of a private vminsert.
 type Config struct {
-	Upstream        string
-	Tenants         []string
-	MaxIngressAge   time.Duration
-	MaxFutureSkew   time.Duration
-	ForwardTimeout  time.Duration
-	MaxRequestBytes int
-	Clock           func() time.Time
-	Client          *http.Client
+	Upstream              string
+	Tenants               []string
+	MaxIngressAge         time.Duration
+	MaxFutureSkew         time.Duration
+	ForwardTimeout        time.Duration
+	MaxRequestBytes       int
+	MaxConcurrentRequests int
+	ExposeMetricsOnWrite  bool
+	Clock                 func() time.Time
+	Client                *http.Client
 }
 
 type reasonKey struct {
@@ -53,10 +58,13 @@ var metricKeys = []reasonKey{
 	{"rejected", "query"},
 	{"rejected", "headers"},
 	{"rejected", "encoding"},
+	{"rejected", "overloaded"},
 	{"rejected", "too_large"},
+	{"rejected", "read_error"},
 	{"rejected", "decode"},
 	{"rejected", "too_old"},
 	{"rejected", "too_new"},
+	{"client_canceled", "canceled"},
 	{"upstream_error", "upstream_status"},
 	{"upstream_error", "upstream_error"},
 }
@@ -64,14 +72,16 @@ var metricKeys = []reasonKey{
 // Gate enforces bounded sample age and a strict Prometheus remote_write allowlist
 // before forwarding validated compressed payloads untouched to a private vminsert.
 type Gate struct {
-	upstream        string
-	tenants         map[string]bool
-	maxIngressAge   time.Duration
-	maxFutureSkew   time.Duration
-	forwardTimeout  time.Duration
-	maxRequestBytes int
-	clock           func() time.Time
-	client          *http.Client
+	upstream             string
+	tenants              map[string]bool
+	maxIngressAge        time.Duration
+	maxFutureSkew        time.Duration
+	forwardTimeout       time.Duration
+	maxRequestBytes      int
+	exposeMetricsOnWrite bool
+	sem                  chan struct{}
+	clock                func() time.Time
+	client               *http.Client
 
 	requests          map[reasonKey]*atomic.Uint64
 	samplesChecked    atomic.Uint64
@@ -88,25 +98,9 @@ func New(cfg Config) (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.MaxIngressAge <= 0 || cfg.MaxIngressAge%time.Millisecond != 0 {
-		return nil, errors.New("max_ingress_age must be positive whole milliseconds")
-	}
-	if cfg.MaxFutureSkew < 0 || cfg.MaxFutureSkew%time.Millisecond != 0 {
-		return nil, errors.New("max_future_skew must be nonnegative whole milliseconds")
-	}
-	forwardTimeout := cfg.ForwardTimeout
-	if forwardTimeout == 0 {
-		forwardTimeout = DefaultForwardTimeout
-	}
-	if forwardTimeout <= 0 || forwardTimeout >= cfg.MaxIngressAge {
-		return nil, errors.New("forward_timeout must be positive and strictly less than max_ingress_age")
-	}
-	maxBytes := cfg.MaxRequestBytes
-	if maxBytes == 0 {
-		maxBytes = DefaultMaxRequestBytes
-	}
-	if maxBytes < 1024 || maxBytes > 128<<20 {
-		return nil, errors.New("max_request_bytes must be between 1024 and 134217728")
+	forwardTimeout, maxBytes, maxConcurrent, err := validateLimits(cfg)
+	if err != nil {
+		return nil, err
 	}
 	clock := cfg.Clock
 	if clock == nil {
@@ -114,27 +108,77 @@ func New(cfg Config) (*Gate, error) {
 	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		client = newUpstreamClient(maxConcurrent)
 	}
 	counters := make(map[reasonKey]*atomic.Uint64, len(metricKeys))
 	for _, k := range metricKeys {
 		counters[k] = new(atomic.Uint64)
 	}
 	return &Gate{
-		upstream:        upstream,
-		tenants:         tenants,
-		maxIngressAge:   cfg.MaxIngressAge,
-		maxFutureSkew:   cfg.MaxFutureSkew,
-		forwardTimeout:  forwardTimeout,
-		maxRequestBytes: maxBytes,
-		clock:           clock,
-		client:          client,
-		requests:        counters,
+		upstream:             upstream,
+		tenants:              tenants,
+		maxIngressAge:        cfg.MaxIngressAge,
+		maxFutureSkew:        cfg.MaxFutureSkew,
+		forwardTimeout:       forwardTimeout,
+		maxRequestBytes:      maxBytes,
+		exposeMetricsOnWrite: cfg.ExposeMetricsOnWrite,
+		sem:                  make(chan struct{}, maxConcurrent),
+		clock:                clock,
+		client:               client,
+		requests:             counters,
 	}, nil
+}
+
+func validateLimits(cfg Config) (forwardTimeout time.Duration, maxBytes, maxConcurrent int, err error) {
+	if cfg.MaxIngressAge <= 0 || cfg.MaxIngressAge%time.Millisecond != 0 {
+		return 0, 0, 0, errors.New("max_ingress_age must be positive whole milliseconds")
+	}
+	if cfg.MaxFutureSkew < 0 || cfg.MaxFutureSkew%time.Millisecond != 0 {
+		return 0, 0, 0, errors.New("max_future_skew must be nonnegative whole milliseconds")
+	}
+	forwardTimeout = cfg.ForwardTimeout
+	if forwardTimeout == 0 {
+		forwardTimeout = DefaultForwardTimeout
+	}
+	if forwardTimeout <= 0 || forwardTimeout >= cfg.MaxIngressAge {
+		return 0, 0, 0, errors.New("forward_timeout must be positive and strictly less than max_ingress_age")
+	}
+	maxBytes = cfg.MaxRequestBytes
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxRequestBytes
+	}
+	if maxBytes < 1024 || maxBytes > 128<<20 {
+		return 0, 0, 0, errors.New("max_request_bytes must be between 1024 and 134217728")
+	}
+	maxConcurrent = cfg.MaxConcurrentRequests
+	if maxConcurrent == 0 {
+		maxConcurrent = DefaultMaxConcurrentRequests
+	}
+	if maxConcurrent < 1 || maxConcurrent > 4096 {
+		return 0, 0, 0, errors.New("max_concurrent_requests must be between 1 and 4096")
+	}
+	return forwardTimeout, maxBytes, maxConcurrent, nil
+}
+
+// newUpstreamClient creates a dedicated client with Proxy disabled (so HTTP_PROXY
+// cannot reroute private vminsert traffic) and idle pooling sized to concurrency.
+func newUpstreamClient(maxConcurrent int) *http.Client {
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           dialer.DialContext,
+		MaxIdleConns:          maxConcurrent,
+		MaxIdleConnsPerHost:   maxConcurrent,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func validateUpstream(raw string) (string, error) {
@@ -180,28 +224,48 @@ func parseTenant(raw string) (string, error) {
 	return fmt.Sprintf("%d:%d", account, project), nil
 }
 
-// ServeHTTP routes health, metrics, and bounded-lateness remote_write requests.
+// ServeHTTP routes ingestion requests and, when ExposeMetricsOnWrite is true,
+// also serves /health and /metrics on the same listener.
 func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawPath == "" && r.URL.RawQuery == "" {
-		if r.URL.Path == "/health" {
-			if r.Method != http.MethodGet {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = io.WriteString(w, "ok\n")
-			return
-		}
-		if r.URL.Path == "/metrics" {
-			if r.Method != http.MethodGet {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			g.serveMetrics(w)
-			return
-		}
+	if g.exposeMetricsOnWrite && g.tryServeAdmin(w, r) {
+		return
 	}
 	g.handleWrite(w, r)
+}
+
+// AdminHandler returns an HTTP handler serving only /health and /metrics for
+// deployments that bind operational endpoints on a separate private listener.
+func (g *Gate) AdminHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !g.tryServeAdmin(w, r) {
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (g *Gate) tryServeAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" {
+		return false
+	}
+	switch r.URL.Path {
+	case "/health":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return true
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok\n")
+		return true
+	case "/metrics":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return true
+		}
+		g.serveMetrics(w)
+		return true
+	default:
+		return false
+	}
 }
 
 func (g *Gate) serveMetrics(w http.ResponseWriter) {
@@ -211,6 +275,10 @@ func (g *Gate) serveMetrics(w http.ResponseWriter) {
 	fmt.Fprintf(&b, "vmtier_ingress_gate_max_ingress_age_seconds %g\n", g.maxIngressAge.Seconds())
 	fmt.Fprintf(&b, "# TYPE vmtier_ingress_gate_forward_timeout_seconds gauge\n")
 	fmt.Fprintf(&b, "vmtier_ingress_gate_forward_timeout_seconds %g\n", g.forwardTimeout.Seconds())
+	fmt.Fprintf(&b, "# TYPE vmtier_ingress_gate_max_concurrent_requests gauge\n")
+	fmt.Fprintf(&b, "vmtier_ingress_gate_max_concurrent_requests %d\n", cap(g.sem))
+	fmt.Fprintf(&b, "# TYPE vmtier_ingress_gate_inflight_requests gauge\n")
+	fmt.Fprintf(&b, "vmtier_ingress_gate_inflight_requests %d\n", len(g.sem))
 	fmt.Fprintf(&b, "# TYPE vmtier_ingress_gate_samples_checked_total counter\n")
 	fmt.Fprintf(&b, "vmtier_ingress_gate_samples_checked_total %d\n", g.samplesChecked.Load())
 	fmt.Fprintf(&b, "# TYPE vmtier_ingress_gate_rejected_late_samples_total counter\n")
@@ -249,9 +317,29 @@ func (g *Gate) handleWrite(w http.ResponseWriter, r *http.Request) {
 		g.reject(w, http.StatusUnsupportedMediaType, "encoding", "require single Content-Encoding header of snappy or zstd")
 		return
 	}
-	body, err := readBoundedBody(r.Body, g.maxRequestBytes)
+	if r.ContentLength > int64(g.maxRequestBytes) {
+		g.reject(w, http.StatusRequestEntityTooLarge, "too_large",
+			fmt.Sprintf("compressed request body exceeds max_request_bytes (%d)", g.maxRequestBytes))
+		return
+	}
+	select {
+	case g.sem <- struct{}{}:
+		defer func() { <-g.sem }()
+	default:
+		g.reject(w, http.StatusServiceUnavailable, "overloaded", "max_concurrent_requests limit reached")
+		return
+	}
+	body, tooLarge, err := readBoundedBody(r.Body, g.maxRequestBytes)
 	if err != nil {
-		g.reject(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+		if tooLarge {
+			g.reject(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err) {
+			g.reject(w, http.StatusRequestTimeout, "read_error", err.Error())
+			return
+		}
+		g.reject(w, http.StatusBadRequest, "read_error", err.Error())
 		return
 	}
 	raw, tooLarge, err := decompress(body, enc, g.maxRequestBytes)
@@ -270,6 +358,11 @@ func (g *Gate) handleWrite(w http.ResponseWriter, r *http.Request) {
 	g.forward(w, r, tenant, enc, body)
 }
 
+func isTimeoutErr(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (g *Gate) validateRequestMeta(r *http.Request) (tenant string, status int, reason, msg string) {
 	if r.URL.RawPath != "" || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") {
 		return "", http.StatusForbidden, "path", "unnormalized or disallowed ingestion path"
@@ -286,7 +379,7 @@ func (g *Gate) validateRequestMeta(r *http.Request) (tenant string, status int, 
 	if r.URL.RawQuery != "" {
 		return "", http.StatusBadRequest, "query", "query parameters are not allowed on ingestion requests"
 	}
-	if r.Header.Get("AccountID") != "" || r.Header.Get("ProjectID") != "" {
+	if len(r.Header.Values("AccountID")) > 0 || len(r.Header.Values("ProjectID")) > 0 {
 		return "", http.StatusBadRequest, "headers", "multitenancy headers are disallowed"
 	}
 	return canonical, 0, "", ""
@@ -304,15 +397,15 @@ func parseContentEncoding(h http.Header) (string, bool) {
 	return enc, true
 }
 
-func readBoundedBody(body io.Reader, limit int) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+func readBoundedBody(body io.Reader, limit int) (data []byte, tooLarge bool, err error) {
+	data, err = io.ReadAll(io.LimitReader(body, int64(limit)+1))
 	if err != nil {
-		return nil, fmt.Errorf("read request body: %w", err)
+		return nil, false, fmt.Errorf("read request body: %w", err)
 	}
 	if len(data) > limit {
-		return nil, fmt.Errorf("compressed request body exceeds max_request_bytes (%d)", limit)
+		return nil, true, fmt.Errorf("compressed request body exceeds max_request_bytes (%d)", limit)
 	}
-	return data, nil
+	return data, false, nil
 }
 
 func decompress(body []byte, enc string, limit int) (raw []byte, tooLarge bool, err error) {
@@ -409,6 +502,10 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request, tenant, enc strin
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+			g.inc("client_canceled", "canceled")
+			return
+		}
 		g.inc("upstream_error", "upstream_error")
 		if errors.Is(err, context.DeadlineExceeded) {
 			http.Error(w, "upstream vminsert timed out", http.StatusGatewayTimeout)
@@ -417,7 +514,10 @@ func (g *Gate) forward(w http.ResponseWriter, r *http.Request, tenant, enc strin
 		http.Error(w, "upstream vminsert unavailable", http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode/100 == 2 {
 		g.inc("allowed", "ok")

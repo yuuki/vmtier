@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -68,6 +70,10 @@ func sampleSeries(name string, samples ...prompb.Sample) prompb.TimeSeries {
 	}
 }
 
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
+
 func TestNewValidation(t *testing.T) {
 	valid := Config{
 		Upstream:       "http://127.0.0.1:8480",
@@ -81,6 +87,10 @@ func TestNewValidation(t *testing.T) {
 	}
 	if got := strings.Join(gate.AllowedTenants(), ","); got != "1:2,7:0" {
 		t.Fatalf("unexpected canonical tenants: %s", got)
+	}
+	tr, ok := gate.client.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.MaxIdleConnsPerHost != DefaultMaxConcurrentRequests {
+		t.Fatalf("expected dedicated no-proxy transport sized to concurrency, got %#v", gate.client.Transport)
 	}
 
 	cases := []struct {
@@ -96,6 +106,8 @@ func TestNewValidation(t *testing.T) {
 		{"negative future skew", func(c *Config) { c.MaxFutureSkew = -time.Second }},
 		{"forward timeout >= age", func(c *Config) { c.ForwardTimeout = c.MaxIngressAge }},
 		{"tiny max bytes", func(c *Config) { c.MaxRequestBytes = 100 }},
+		{"negative concurrency", func(c *Config) { c.MaxConcurrentRequests = -1 }},
+		{"excessive concurrency", func(c *Config) { c.MaxConcurrentRequests = 5000 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,32 +239,33 @@ func TestBypassPathsHeadersEncodingsAndSizesBlocked(t *testing.T) {
 		method     string
 		target     string
 		rawPath    string
-		headers    map[string]string
+		headers    map[string][]string
 		body       []byte
 		wantStatus int
 	}{
 		{"GET write", http.MethodGet, "/insert/1:2/prometheus/api/v1/write", "", nil, nil, http.StatusMethodNotAllowed},
-		{"import jsonl", http.MethodPost, "/insert/1:2/prometheus/api/v1/import", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"import prometheus", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/prometheus", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"import csv", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/csv", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"import native", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/native", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"influx write", http.MethodPost, "/insert/1:2/influx/write", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"otlp write", http.MethodPost, "/insert/1:2/opentelemetry/v1/metrics", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"multitenant path", http.MethodPost, "/insert/multitenant/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"unconfigured tenant", http.MethodPost, "/insert/9:9/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"dotdot traversal", http.MethodPost, "/insert/1:2/prometheus/api/v1/write/../import", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"double slash", http.MethodPost, "/insert//1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"encoded slash rawpath", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "/insert/1:2/prometheus/api/v1%2Fwrite", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusForbidden},
-		{"query param smuggling", http.MethodPost, "/insert/1:2/prometheus/api/v1/write?extra_label=a=b", "", map[string]string{"Content-Encoding": "snappy"}, validSnappy, http.StatusBadRequest},
-		{"AccountID header", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy", "AccountID": "7"}, validSnappy, http.StatusBadRequest},
-		{"ProjectID header", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy", "ProjectID": "9"}, validSnappy, http.StatusBadRequest},
+		{"import jsonl", http.MethodPost, "/insert/1:2/prometheus/api/v1/import", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"import prometheus", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/prometheus", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"import csv", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/csv", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"import native", http.MethodPost, "/insert/1:2/prometheus/api/v1/import/native", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"influx write", http.MethodPost, "/insert/1:2/influx/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"otlp write", http.MethodPost, "/insert/1:2/opentelemetry/v1/metrics", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"multitenant path", http.MethodPost, "/insert/multitenant/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"unconfigured tenant", http.MethodPost, "/insert/9:9/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"dotdot traversal", http.MethodPost, "/insert/1:2/prometheus/api/v1/write/../import", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"double slash", http.MethodPost, "/insert//1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"encoded slash rawpath", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "/insert/1:2/prometheus/api/v1%2Fwrite", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusForbidden},
+		{"query param smuggling", http.MethodPost, "/insert/1:2/prometheus/api/v1/write?extra_label=a=b", "", map[string][]string{"Content-Encoding": {"snappy"}}, validSnappy, http.StatusBadRequest},
+		{"AccountID header", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}, "AccountID": {"7"}}, validSnappy, http.StatusBadRequest},
+		{"multi-value AccountID smuggling", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}, "AccountID": {"", "7"}}, validSnappy, http.StatusBadRequest},
+		{"ProjectID header", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}, "ProjectID": {"9"}}, validSnappy, http.StatusBadRequest},
 		{"missing encoding", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", nil, validSnappy, http.StatusUnsupportedMediaType},
-		{"gzip encoding", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "gzip"}, validSnappy, http.StatusUnsupportedMediaType},
-		{"zstd smuggled as snappy", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, validZstd, http.StatusBadRequest},
-		{"snappy smuggled as zstd", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "zstd"}, validSnappy, http.StatusBadRequest},
-		{"corrupt protobuf", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, snappyLiteral([]byte{0xff, 0xff, 0xff}), http.StatusBadRequest},
-		{"oversized compressed body", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "snappy"}, bytes.Repeat([]byte("a"), 2049), http.StatusRequestEntityTooLarge},
-		{"decompression bomb", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string]string{"Content-Encoding": "zstd"}, encoding.CompressZSTDLevel(nil, bytes.Repeat([]byte("a"), 8192), 1), http.StatusRequestEntityTooLarge},
+		{"gzip encoding", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"gzip"}}, validSnappy, http.StatusUnsupportedMediaType},
+		{"zstd smuggled as snappy", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, validZstd, http.StatusBadRequest},
+		{"snappy smuggled as zstd", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"zstd"}}, validSnappy, http.StatusBadRequest},
+		{"corrupt protobuf", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, snappyLiteral([]byte{0xff, 0xff, 0xff}), http.StatusBadRequest},
+		{"oversized compressed body", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"snappy"}}, bytes.Repeat([]byte("a"), 2049), http.StatusRequestEntityTooLarge},
+		{"decompression bomb", http.MethodPost, "/insert/1:2/prometheus/api/v1/write", "", map[string][]string{"Content-Encoding": {"zstd"}}, encoding.CompressZSTDLevel(nil, bytes.Repeat([]byte("a"), 8192), 1), http.StatusRequestEntityTooLarge},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,8 +273,10 @@ func TestBypassPathsHeadersEncodingsAndSizesBlocked(t *testing.T) {
 			if tc.rawPath != "" {
 				req.URL.RawPath = tc.rawPath
 			}
-			for k, v := range tc.headers {
-				req.Header.Set(k, v)
+			for k, vals := range tc.headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
 			}
 			rec := httptest.NewRecorder()
 			gate.ServeHTTP(rec, req)
@@ -270,6 +285,38 @@ func TestBypassPathsHeadersEncodingsAndSizesBlocked(t *testing.T) {
 			}
 		})
 	}
+
+	// Body read errors must not be misclassified as 413 too_large.
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"truncated body", io.ErrUnexpectedEOF, http.StatusBadRequest},
+		{"read timeout", context.DeadlineExceeded, http.StatusRequestTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/insert/1:2/prometheus/api/v1/write", failingReader{err: tc.err})
+			req.ContentLength = -1
+			req.Header.Set("Content-Encoding", "snappy")
+			rec := httptest.NewRecorder()
+			gate.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("%s: got status %d, want %d", tc.name, rec.Code, tc.status)
+			}
+		})
+	}
+
+	// Fast-reject declared Content-Length > maxRequestBytes before reading body.
+	bigReq := httptest.NewRequest(http.MethodPost, "/insert/1:2/prometheus/api/v1/write", failingReader{err: errors.New("should not read")})
+	bigReq.ContentLength = 4096
+	bigReq.Header.Set("Content-Encoding", "snappy")
+	bigRec := httptest.NewRecorder()
+	gate.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected fast 413 on Content-Length, got %d", bigRec.Code)
+	}
+
 	if upstreamHits.Load() != 0 {
 		t.Fatalf("bypass request reached upstream: %d hits", upstreamHits.Load())
 	}
@@ -331,6 +378,95 @@ func TestQueuedRetryReevaluatedAndRejectedAfterExpiry(t *testing.T) {
 	}
 }
 
+func TestConcurrencyLimitClientCancelAndSeparateAdminHandler(t *testing.T) {
+	inUpstream := make(chan struct{})
+	release := make(chan struct{})
+	var upstreamHits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upstreamHits.Add(1) == 1 {
+			close(inUpstream)
+		}
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer func() {
+		close(release)
+		upstream.Close()
+	}()
+
+	now := time.UnixMilli(1790000000000)
+	gate, err := New(Config{
+		Upstream:              upstream.URL,
+		Tenants:               []string{"1:2"},
+		MaxIngressAge:         time.Second,
+		ForwardTimeout:        500 * time.Millisecond,
+		MaxConcurrentRequests: 1,
+		ExposeMetricsOnWrite:  false,
+		Clock:                 func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := encodeWriteRequest(t, "snappy", sampleSeries("slow", prompb.Sample{Timestamp: now.UnixMilli(), Value: 1}))
+
+	// When ExposeMetricsOnWrite is false, /metrics and /health are not served on ingestion listener.
+	for _, p := range []string{"/health", "/metrics"} {
+		rec := httptest.NewRecorder()
+		gate.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405 on write listener for %s, got %d", p, rec.Code)
+		}
+	}
+
+	// Start request 1 (holds the sole concurrency slot and is canceled by client).
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		req := httptest.NewRequest(http.MethodPost, "/insert/1:2/prometheus/api/v1/write", bytes.NewReader(body)).WithContext(ctx1)
+		req.Header.Set("Content-Encoding", "snappy")
+		gate.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	<-inUpstream
+
+	// Request 2 overflows MaxConcurrentRequests=1 -> 503 Service Unavailable without calling upstream.
+	req2 := httptest.NewRequest(http.MethodPost, "/insert/1:2/prometheus/api/v1/write", bytes.NewReader(body))
+	req2.Header.Set("Content-Encoding", "snappy")
+	rec2 := httptest.NewRecorder()
+	gate.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 overloaded, got %d", rec2.Code)
+	}
+
+	// Cancel request 1 and verify client_canceled is tracked separately from upstream_error.
+	cancel1()
+	<-done1
+
+	// AdminHandler serves /health and /metrics cleanly.
+	admin := gate.AdminHandler()
+	hRec := httptest.NewRecorder()
+	admin.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("admin /health status=%d", hRec.Code)
+	}
+	mRec := httptest.NewRecorder()
+	admin.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("admin /metrics status=%d", mRec.Code)
+	}
+	text := mRec.Body.String()
+	for _, want := range []string{
+		`vmtier_ingress_gate_max_concurrent_requests 1`,
+		`vmtier_ingress_gate_requests_total{outcome="rejected",reason="overloaded"} 1`,
+		`vmtier_ingress_gate_requests_total{outcome="client_canceled",reason="canceled"} 1`,
+		`vmtier_ingress_gate_requests_total{outcome="upstream_error",reason="upstream_error"} 0`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("/metrics missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestForwardTimeoutZeroRetriesAndMetrics(t *testing.T) {
 	var upstreamHits atomic.Int64
 	release := make(chan struct{})
@@ -346,11 +482,12 @@ func TestForwardTimeoutZeroRetriesAndMetrics(t *testing.T) {
 
 	now := time.UnixMilli(1790000000000)
 	gate, err := New(Config{
-		Upstream:       upstream.URL,
-		Tenants:        []string{"1:2"},
-		MaxIngressAge:  time.Second,
-		ForwardTimeout: 50 * time.Millisecond,
-		Clock:          func() time.Time { return now },
+		Upstream:             upstream.URL,
+		Tenants:              []string{"1:2"},
+		MaxIngressAge:        time.Second,
+		ForwardTimeout:       50 * time.Millisecond,
+		ExposeMetricsOnWrite: true,
+		Clock:                func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +501,6 @@ func TestForwardTimeoutZeroRetriesAndMetrics(t *testing.T) {
 		t.Fatalf("expected single attempt 504, got code=%d hits=%d", rec.Code, upstreamHits.Load())
 	}
 
-	// Health and metrics endpoints work and report counters.
 	hRec := httptest.NewRecorder()
 	gate.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if hRec.Code != http.StatusOK {

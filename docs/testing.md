@@ -391,18 +391,23 @@ decompression limits, forward timeouts with zero retries, and queued-retry
 expiration across an advancing clock.
 
 The stock-VM E2E suite runs under a real wall-clock `H > L` contract
-(`window=20s`, `max_ingress_age=24s`, `forward_timeout=3s`, `L=32s`, `H=36s`,
+(`window=15s`, `max_ingress_age=30s`, `forward_timeout=3s`,
+`vmstorage -maxBackfillAge=33s`, `L=42s`, `H=48s`, `-inmemoryDataFlushInterval=1s`,
 no clock override). It verifies fail-closed rejection of
 `lateness_enforced=false`, Snappy and Zstd writes admitted within `L`, a
-late-but-permitted write into Window 0 before `L`, rejection of late/boundary/mixed
-batches and import/backfill/protocol/header/traversal bypasses before reaching
-`vminsert`, queued-retry expiry (`503` -> `409 Conflict`), natural Hot flush
-visibility without `force_flush` before archival, blocking of `/delete/*`,
-`delSeries`, `/admin/*`, and `/internal/*` at HAProxy (`403`) and `vmselect`
-(`401` via `-deleteAuthKey`), Hot reconstruction without archived data, and
-exact differential query and metadata comparisons through HAProxy. Hosted CI
-runs the two-replica suite and packages `ci-ingress-replicated` into
-`e2e-evidence.tar.gz`. See the [deployment guide](bounded-lateness.md) and
+near-cutoff late-but-permitted write into Window 0 before `L`, rejection of
+late/boundary/mixed batches and import/backfill/protocol/header/traversal
+bypasses before reaching `vminsert`, private `-metrics-listen` isolation,
+disabled `vmstorage` `/insert/*` ingestion, storage-layer `-maxBackfillAge`
+dropping of a simulated stale `vminsert` flush, queued-retry expiry
+(`503` -> `409 Conflict`), natural Hot flush visibility without `force_flush`
+before archival, blocking of `GET`/`POST` `/delete/*`, `delSeries`, `/admin/*`,
+`/internal/*`, `/metrics`, and `/flags` at HAProxy (`403`) and direct deletes at
+`vmselect` (`401` via `-deleteAuthKey`), Hot reconstruction with `vmtier serve`
+stopped to avoid archiver races, and exact differential query and metadata
+comparisons through HAProxy. Hosted CI runs the two-replica suite and packages
+`ci-ingress-replicated` into `e2e-evidence.tar.gz`. See the
+[deployment guide](bounded-lateness.md) and
 [measured validation report](bounded-lateness-validation.md).
 
 ## Workload and catalog qualification
