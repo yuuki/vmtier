@@ -23,7 +23,8 @@ Archive sources must be Hot-only stock vmselect endpoints covering all Hot shard
 Keep tenant IDs, source IDs/URLs, and shard topology stable; tenants and sources
 can only be added, with [`catalog-add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
 bound on every ingestion path, measured until the sample is searchable in Hot
-([time contract](design.md#data-and-time-contract)), before setting `lateness_enforced=true`. Block
+([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)),
+before setting `lateness_enforced=true`. Block
 mutation APIs at the query frontend. Validate the [time and coverage contract](limits.md)
 and run [preflight](preflight.md) before initializing a catalog.
 

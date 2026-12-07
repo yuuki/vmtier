@@ -1,0 +1,908 @@
+{
+  "status": "passed",
+  "replicas": 1,
+  "architecture": "Operator lateness-gate + hardened private VM (-maxBackfillAge) + HAProxy read-only query boundary + vmtier serve (SQLite)",
+  "started_at_utc": "2026-12-07T15:54:21.889672+00:00",
+  "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7",
+  "dedup_interval": "1ms",
+  "vm_result_cache": "disabled",
+  "vmstorage_inmemory_flush_interval": "1s (non-default; stock default is 5s)",
+  "vmstorage_initial_max_backfill_age": "33s",
+  "query_frontend_latency_offset": "1s",
+  "archiver_source_latency_offset": "30s (stock default)",
+  "timing_budget": {
+    "window_ms": 15000,
+    "max_ingress_age_ms": 30000,
+    "forward_timeout_ms": 3000,
+    "vmstorage_max_backfill_age_ms": 33000,
+    "flush_and_skew_margin_ms": 9000,
+    "lateness_ms": 42000,
+    "archive_age_ms": 48000,
+    "age_minus_lateness_ms": 6000,
+    "safety_margin_ms": 10000,
+    "hot_retention_ms": 864000000
+  },
+  "comparison": "exact timestamps, labels and numeric strings; no tolerance",
+  "checks": [
+    "lateness_enforced_false_rejected_fail_closed",
+    "window0_admitted_snappy_and_zstd_438_samples",
+    "late_boundary_bypass_paths_and_vmstorage_max_backfill_age_verified",
+    "queued_retry_rejected_409_after_expiry_without_reaching_vminsert",
+    "window1_admitted_446_samples",
+    "near_edge_late_but_permitted_window0_write_admitted",
+    "window2_admitted_476_samples",
+    "window0_naturally_searchable_and_archived_without_force_flush",
+    "late_write_targeting_published_window_rejected_409",
+    "window1_naturally_searchable_and_archived_under_H_gt_L",
+    "mutation_and_admin_apis_blocked_get_and_post_at_haproxy_and_vmselect",
+    "hot_reconstructed_recent_only_and_verified_empty_before_boundary",
+    "300_exact_query_comparisons_through_haproxy_matched",
+    "zero_bypass_sentinels_and_near_edge_late_permitted_write_archived_in_cold",
+    "exact_metadata_comparisons_through_haproxy_matched"
+  ],
+  "query_timings_ms": {
+    "cold": {
+      "count": 50,
+      "median": 3.2224689998656686,
+      "p95": 5.6888950002758065
+    },
+    "boundary": {
+      "count": 50,
+      "median": 2.893268999287102,
+      "p95": 4.94665000042005
+    },
+    "hot": {
+      "count": 50,
+      "median": 2.8684345002147893,
+      "p95": 5.601359000138473
+    }
+  },
+  "runtime": {
+    "outer_GOMAXPROCS": null,
+    "selected_GOMAXPROCS": "2",
+    "selection": "default",
+    "policy": "CLI --gomaxprocs > outer GOMAXPROCS > 2; applied to all workload children",
+    "processes": [
+      {
+        "name": "ref-storage-0-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:43179",
+          "-vminsertAddr=127.0.0.1:45235",
+          "-vmselectAddr=127.0.0.1:33487",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/ref-storage-0-initial",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-enableIngestionAPI=false",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39308
+      },
+      {
+        "name": "ref-insert-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:45751",
+          "-storageNode=127.0.0.1:45235",
+          "-replicationFactor=1",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39315
+      },
+      {
+        "name": "ref-select-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:43889",
+          "-storageNode=127.0.0.1:33487",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/ref-select-initial",
+          "-search.latencyOffset=1s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39322
+      },
+      {
+        "name": "hot-storage-0-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:52729",
+          "-vminsertAddr=127.0.0.1:34167",
+          "-vmselectAddr=127.0.0.1:45885",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/hot-storage-0-initial",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-enableIngestionAPI=false",
+          "-memory.allowedBytes=128MiB",
+          "-maxBackfillAge=33s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39330
+      },
+      {
+        "name": "hot-insert-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:45939",
+          "-storageNode=127.0.0.1:34167",
+          "-replicationFactor=1",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39337
+      },
+      {
+        "name": "hot-select-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:55017",
+          "-storageNode=127.0.0.1:45885",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/hot-select-initial"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39344
+      },
+      {
+        "name": "lateness-gate",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/lateness-gate",
+          "-listen=127.0.0.1:34327",
+          "-metrics-listen=127.0.0.1:55773",
+          "-upstream=http://127.0.0.1:43763",
+          "-tenants=1:2,7:9",
+          "-max-ingress-age=30000ms",
+          "-forward-timeout=3000ms",
+          "-max-future-skew=5m"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39352
+      },
+      {
+        "name": "unasserted-init",
+        "kind": "one-shot",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "catalog-init",
+          "-backend",
+          "sqlite",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/unasserted.json",
+          "-path",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/catalog-unasserted",
+          "-id",
+          "ingress-e2e-001"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 1
+      },
+      {
+        "name": "catalog-init",
+        "kind": "one-shot",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "catalog-init",
+          "-backend",
+          "sqlite",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/serve.json",
+          "-path",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/catalog-sqlite",
+          "-id",
+          "ingress-e2e-001"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0
+      },
+      {
+        "name": "vmtier-serve-initial",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/serve.json",
+          "-listen",
+          "127.0.0.1:51829",
+          "-http",
+          "127.0.0.1:52671"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39378
+      },
+      {
+        "name": "cold-select",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:36561",
+          "-storageNode=127.0.0.1:51829",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/cold-select",
+          "-search.latencyOffset=1s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39385
+      },
+      {
+        "name": "tiered-select",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:59731",
+          "-storageNode=127.0.0.1:45885,127.0.0.1:51829",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/tiered-select",
+          "-deleteAuthKey=vmtier-test-delete-auth-key",
+          "-search.latencyOffset=1s",
+          "-search.maxLabelsAPIDuration=30s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39393
+      },
+      {
+        "name": "haproxy-check",
+        "kind": "one-shot",
+        "command": [
+          "/usr/sbin/haproxy",
+          "-c",
+          "-f",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/haproxy.cfg"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0
+      },
+      {
+        "name": "haproxy-query",
+        "kind": "managed",
+        "command": [
+          "/usr/sbin/haproxy",
+          "-db",
+          "-f",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/haproxy.cfg"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39405
+      },
+      {
+        "name": "hot-storage-0-recent-only",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:52729",
+          "-vminsertAddr=127.0.0.1:34167",
+          "-vmselectAddr=127.0.0.1:45885",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/hot-storage-0-recent-only",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-enableIngestionAPI=false",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39669
+      },
+      {
+        "name": "hot-insert-recent-only",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:45939",
+          "-storageNode=127.0.0.1:34167",
+          "-replicationFactor=1",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39676
+      },
+      {
+        "name": "hot-select-recent-only",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:55017",
+          "-storageNode=127.0.0.1:45885",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-enableMultitenancyViaHeaders=false",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/hot-select-recent-only"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39683
+      },
+      {
+        "name": "vmtier-serve-post-rebuild",
+        "kind": "managed",
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/final3-ingress-local/serve.json",
+          "-listen",
+          "127.0.0.1:51829",
+          "-http",
+          "127.0.0.1:52671"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "pid": 39693
+      }
+    ]
+  },
+  "limitations": [
+    "loopback single-host fixture; no real network firewall, TLS, or client authentication",
+    "vmstorage runs with -inmemoryDataFlushInterval=1s (stock default is 5s) so short 15s windows flush promptly",
+    "queued-retry expiry is simulated by a Python client replaying a held remote_write payload, not a live vmagent binary",
+    "Hot absence after archival is proved by reconstructing Hot with recent samples (without -maxBackfillAge during replay), not natural 30-day retention expiry",
+    "atomic batch rejection: one late sample rejects the entire WriteRequest batch with HTTP 409"
+  ],
+  "provenance": {
+    "executor_hostname": "devbox",
+    "binary_sha256": {
+      "vmtier": "a17209de2a52d2f2f46ac247ff76d462ece855bcf2863729ca4d2327b103c034",
+      "vmstorage": "c2dffcdd66eb3ec7c58eef116a795926e76b70e3daace0793f9636e57e52eb5e",
+      "vminsert": "360c9c4934b67ff4a6e819b649b539d0b9f75c2c4c4cdb315d4be2ce1e5993b5",
+      "vmselect": "db1d54d25914b536d0da4e1586084c6f5a271a664738447b7a4d0d4e2ed80064",
+      "lateness-gate": "248e2fc42915402ffd56cea1805a271b9338a7e764583eef529d2cc38de5b662"
+    },
+    "harness_sha256": {
+      "e2e_ingress.py": "ae77818c6d91f72aade5890c942960c50fb70cbd6340c9f60ab643e017f2fda2",
+      "e2e_common.py": "ac1d96b76fc39dab89fac111b7ae9edf2fde17f0988b61e650581d4f8b9dfe32",
+      "e2e_serve.py": "348fe33ce3d335b9ab1db0de113c137c898b3e8bdd7d5118bbd3fb802bb4e065"
+    },
+    "go_source_tree_sha256": "c0cefc38a7c4bdb9f225df02d1c0bd4199612e3bf2591a67676660d54f169153",
+    "go_source_tree_hash_scope": "sorted cmd/**/*.go, internal/**/*.go, go.mod and go.sum; path NUL bytes NUL",
+    "example_sha256": {
+      "examples/ingress/haproxy.cfg": "04c2007740c87a7ec03f4d880904f33c48a9798801695b8c824135f828fdcac4",
+      "examples/ingress/config.json": "6d3d363a02cfe8ae6107a48d7c4a9e03fec5c3e91f2ab8c5917fd648fce3e036",
+      "examples/ingress/lateness-gate/gate.go": "b61b931ec32e77883cc02cf34a237a708391651c92d8107efa1eac4ca495fd20",
+      "examples/ingress/lateness-gate/main.go": "895e0022c1be819ebe99bb20e43701a50d97c94310c7dd15e2c2c6ede7d8eb4d"
+    }
+  },
+  "environment": {
+    "os": "Ubuntu 24.04.5 LTS",
+    "machine": "x86_64",
+    "python": "3.12.16",
+    "linux_kernel": "6.18.65",
+    "logical_cpus_available": 2,
+    "haproxy": "HAProxy version 2.8.30-0ubuntu0.24.04.2 2026/10/27 - https://haproxy.org/",
+    "measurement_scope": "single host loopback; real wall clock; no real S3 service",
+    "go": "go version go1.27.4 linux/amd64"
+  },
+  "windows": {
+    "start_ms": 1796658855000,
+    "window0_end_ms": 1796658870000,
+    "boundary_ms": 1796658885000,
+    "end_ms": 1796658900000,
+    "window0_eligible_at_ms": 1796658918000,
+    "window1_eligible_at_ms": 1796658933000,
+    "window2_eligible_at_ms": 1796658948000
+  },
+  "rejection_checks": {
+    "late_beyond_cutoff": {
+      "status": 409,
+      "body": "rejected 1 late sample(s): oldest timestamp 1796658838680 ms is below cutoff 1796658840680 ms (now=1796658870680 ms, max_ingress_age=30s)"
+    },
+    "late_tight_boundary": {
+      "status": 409,
+      "body": "rejected 1 late sample(s): oldest timestamp 1796658840430 ms is below cutoff 1796658840682 ms (now=1796658870682 ms, max_ingress_age=30s)"
+    },
+    "mixed_batch_atomic": {
+      "status": 409,
+      "body": "rejected 1 late sample(s): oldest timestamp 1796658838680 ms is below cutoff 1796658840683 ms (now=1796658870683 ms, max_ingress_age=30s)"
+    },
+    "zero_timestamp": {
+      "status": 409,
+      "body": "rejected 1 late sample(s): oldest timestamp 0 ms is below cutoff 1796658840683 ms (now=1796658870683 ms, max_ingress_age=30s)"
+    },
+    "future_skew": {
+      "status": 409,
+      "body": "rejected 1 future sample(s): newest timestamp 1796659470680 ms exceeds limit 1796659170684 ms (now=1796658870684 ms, max_future_skew=5m0s)"
+    },
+    "metrics_hidden_on_write_listener": {
+      "status": 405,
+      "body": "only POST is allowed on ingestion endpoints"
+    },
+    "health_hidden_on_write_listener": {
+      "status": 405,
+      "body": "only POST is allowed on ingestion endpoints"
+    },
+    "import_jsonl": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "import_prometheus": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "import_csv": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "import_native": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "influx_write": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "otlp_write": {
+      "status": 403,
+      "body": "only /insert/<tenant>/prometheus/api/v1/write is allowed"
+    },
+    "multitenant_path": {
+      "status": 403,
+      "body": "tenant is not in the configured allowlist"
+    },
+    "unconfigured_tenant": {
+      "status": 403,
+      "body": "tenant is not in the configured allowlist"
+    },
+    "path_traversal": {
+      "status": 403,
+      "body": "unnormalized or disallowed ingestion path"
+    },
+    "query_param": {
+      "status": 400,
+      "body": "query parameters are not allowed on ingestion requests"
+    },
+    "header_smuggling": {
+      "status": 400,
+      "body": "multitenancy headers are disallowed"
+    },
+    "unsupported_gzip": {
+      "status": 415,
+      "body": "require single Content-Encoding header of snappy or zstd"
+    },
+    "zstd_as_snappy": {
+      "status": 400,
+      "body": "cannot decompress snappy payload: snappy: corrupt input"
+    },
+    "vmstorage_direct_insert_write_disabled": {
+      "status": 400,
+      "body": "unsupported path requested: \"/insert/1:2/prometheus/api/v1/write\""
+    },
+    "vmstorage_direct_insert_prom_disabled": {
+      "status": 400,
+      "body": "unsupported path requested: \"/insert/1:2/prometheus\""
+    },
+    "vminsert_header_multitenancy_disabled": {
+      "status": 400,
+      "body": "auth error: cannot parse authToken \"prometheus\": cannot parse accountID from \"prometheus\": strconv.ParseUint: parsing \"prometheus\": invalid syntax"
+    },
+    "vmstorage_max_backfill_age_dropped": {
+      "stale_timestamp_ms": 1796658832703,
+      "too_small_rows_before": 0.0,
+      "too_small_rows_after": 1.0
+    }
+  },
+  "queued_retry": {
+    "sample_timestamp_ms": 1796658847723,
+    "initial_outage_response": {
+      "status": 503,
+      "body": "vminsert temporarily unavailable"
+    },
+    "expired_replay_response": {
+      "status": 409,
+      "body": "rejected 1 late sample(s): oldest timestamp 1796658847723 ms is below cutoff 1796658848724 ms (now=1796658878724 ms, max_ingress_age=30s)"
+    },
+    "post_retry_fresh_timestamp_ms": 1796658878225
+  },
+  "late_permitted_write": {
+    "timestamp_ms": 1796658860000,
+    "admitted_at_ms": 1796658887010,
+    "age_at_admission_ms": 27010,
+    "margin_to_max_ingress_age_ms": 2990,
+    "window_end_ms": 1796658870000
+  },
+  "published_window_late_write_rejected": {
+    "status": 409,
+    "body": "rejected 1 late sample(s): oldest timestamp 1796658860000 ms is below cutoff 1796658888475 ms (now=1796658918475 ms, max_ingress_age=30s)"
+  },
+  "catalog_snapshot": {
+    "generation": 4,
+    "windows": 4,
+    "packs": 4,
+    "coverage": [
+      {
+        "tenant": "1:2",
+        "source_id": "hot",
+        "end_ms": 1796658885000,
+        "start_ms": 1796658855000,
+        "committed_packs": 2,
+        "committed_data_bytes": 1187,
+        "committed_index_bytes": 10107
+      },
+      {
+        "tenant": "7:9",
+        "source_id": "hot",
+        "end_ms": 1796658885000,
+        "start_ms": 1796658855000,
+        "committed_packs": 2,
+        "committed_data_bytes": 1188,
+        "committed_index_bytes": 10107
+      }
+    ]
+  },
+  "mutation_blocks": {
+    "haproxy_post_delete_series": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_delete_hot_only": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_graphite_del": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_admin_reset": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_internal_reset": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_unconfigured_tenant": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_post_traversal": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_admin_tenants": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_metrics": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_flags": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_unconfigured_tenant": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_encoded_slash": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "haproxy_get_double_slash": {
+      "status": 403,
+      "body": "<html><body><h1>403 Forbidden</h1>\nRequest forbidden by administrative rules.\n</body></html>"
+    },
+    "vmselect_direct_delete_series_401": {
+      "status": 401,
+      "body": "Expected to receive non-empty authKey when -deleteAuthKey is set"
+    },
+    "vmselect_direct_graphite_del_401": {
+      "status": 401,
+      "body": "Expected to receive non-empty authKey when -deleteAuthKey is set"
+    }
+  },
+  "frontend_reconnect_after_restart": {
+    "elapsed_seconds": 0.00794792599936045,
+    "retries": 0
+  },
+  "exact_query_comparisons": 300,
+  "metadata_measurements": [
+    {
+      "tenant": "1:2",
+      "path": "labels",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 3.3029569995051133,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "1:2",
+      "path": "label/cold_label/values",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 3.250194000429474,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "1:2",
+      "path": "label/__name__/values",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 3.0435489998126286,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "1:2",
+      "path": "series",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 3.179262000230665,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "7:9",
+      "path": "labels",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 2.535962999900221,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "7:9",
+      "path": "label/cold_label/values",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 4.222542000206886,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "7:9",
+      "path": "label/__name__/values",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 4.039909000312036,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    },
+    {
+      "tenant": "7:9",
+      "path": "series",
+      "phase": "through_haproxy",
+      "cache_bytes": 33554432,
+      "vm_result_cache": "disabled",
+      "status": "passed",
+      "latency_ms": 4.66710700038675,
+      "get_requests": 0.0,
+      "range_requests": 0.0,
+      "download_bytes": 0.0
+    }
+  ],
+  "gate_metrics": {
+    "vmtier_ingress_gate_max_ingress_age_seconds": 30.0,
+    "vmtier_ingress_gate_forward_timeout_seconds": 3.0,
+    "vmtier_ingress_gate_max_concurrent_requests": 64.0,
+    "vmtier_ingress_gate_inflight_requests": 0.0,
+    "vmtier_ingress_gate_samples_checked_total": 1373.0,
+    "vmtier_ingress_gate_rejected_late_samples_total": 6.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"allowed\",reason=\"ok\"}": 10.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"method\"}": 2.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"path\"}": 7.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"tenant\"}": 2.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"query\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"headers\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"encoding\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"overloaded\"}": 0.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"too_large\"}": 0.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"read_error\"}": 0.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"decode\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"too_old\"}": 6.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"rejected\",reason=\"too_new\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"client_canceled\",reason=\"canceled\"}": 0.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"upstream_error\",reason=\"upstream_status\"}": 1.0,
+    "vmtier_ingress_gate_requests_total{outcome=\"upstream_error\",reason=\"upstream_error\"}": 0.0
+  },
+  "service_metrics": {
+    "vmtier_query_requests_total": 325.0,
+    "vmtier_query_errors_total": 0.0,
+    "vmtier_blocks_total": 999.0,
+    "vmtier_cache_hits_total": 1526.0,
+    "vmtier_cache_misses_total": 62.0,
+    "vmtier_archive_passes_total": 2.0,
+    "vmtier_archive_failed_passes_total": 0.0,
+    "vmtier_archive_committed_windows_total": 0.0,
+    "vmtier_archive_samples_total": 0.0,
+    "vmtier_archive_bytes_total": 0.0,
+    "vmtier_archive_last_commit_timestamp_seconds": 0.0,
+    "vmtier_archive_leader": 1.0,
+    "vmtier_object_get_requests_total": 4.0,
+    "vmtier_object_range_requests_total": 46.0,
+    "vmtier_object_download_bytes_total": 22589.0,
+    "vmtier_object_put_requests_total": 0.0,
+    "vmtier_object_delete_requests_total": 0.0,
+    "vmtier_query_memory_limit_bytes": 268435456.0,
+    "vmtier_query_work_bytes": 134217728.0,
+    "vmtier_query_memory_reserved_bytes": 0.0,
+    "vmtier_cache_used_bytes": 50527.0,
+    "vmtier_cache_limit_bytes": 33554432.0,
+    "vmtier_cache_entries": 62.0,
+    "vmtier_cache_inflight_reads": 0.0,
+    "vmtier_cache_evictions_total": 0.0,
+    "vmtier_query_read_bytes_total": 3017603.0,
+    "vmtier_query_decoded_bytes_total": 444512.0,
+    "vmtier_query_result_estimate_bytes_total": 611118.0,
+    "vmtier_query_index_estimate_peak_bytes": 13427.0,
+    "vmtier_query_work_peak_bytes": 53996.0,
+    "vmtier_go_heap_objects_bytes": 1367352.0,
+    "vmtier_go_heap_alloc_bytes_total": 39716264.0,
+    "vmtier_go_memory_total_bytes": 13998344.0,
+    "vmtier_go_heap_released_bytes": 2785280.0,
+    "vmtier_build_info{version=\"v0.1.0-rc.4.0.20261207135822-7d350b636aae+dirty\",commit=\"7d350b636aaef4c008ad3db72f285cb0a42cba7f\",go_version=\"go1.27.4\",vm_version=\"v1.156.0-cluster\"}": 1.0,
+    "vmtier_query_limit_refusals_total{reason=\"memory_admission\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"shared_reads\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"read_bytes\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"decoded_bytes\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"catalog_plan\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"blocks\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"series\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"response_bytes\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"error\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"timeout\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"canceled\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"error\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"timeout\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"canceled\"}": 0.0,
+    "vmtier_orphan_gc_enabled": 0.0,
+    "vmtier_orphan_gc_passes_total": 0.0,
+    "vmtier_orphan_gc_failed_passes_total": 0.0,
+    "vmtier_orphan_gc_claimed_objects_total": 0.0,
+    "vmtier_orphan_gc_deleted_objects_total": 0.0,
+    "vmtier_orphan_gc_last_success_timestamp_seconds": 0.0,
+    "vmtier_cold_retired_windows_total": 0.0,
+    "vmtier_cold_retention_seconds": 0.0,
+    "vmtier_archive_verifier_bytes": 0.0,
+    "vmtier_archive_verifier_peak_bytes": 0.0,
+    "vmtier_archive_pack_bytes": 0.0,
+    "vmtier_archive_pack_peak_bytes": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"retired\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"retired\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"retired\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_capacity_available": 1.0,
+    "vmtier_catalog_file_bytes{file=\"database\"}": 49152.0,
+    "vmtier_catalog_file_bytes{file=\"wal\"}": 0.0,
+    "vmtier_catalog_file_bytes{file=\"shared_memory\"}": 32768.0,
+    "vmtier_catalog_committed_object_bytes{kind=\"data\"}": 2375.0,
+    "vmtier_catalog_committed_object_bytes{kind=\"index\"}": 20214.0,
+    "vmtier_catalog_windows": 4.0,
+    "vmtier_catalog_packs": 4.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"data\"}": 1187.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"index\"}": 10107.0,
+    "vmtier_stream_windows{tenant=\"1:2\",source=\"hot\"}": 2.0,
+    "vmtier_stream_packs{tenant=\"1:2\",source=\"hot\"}": 2.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"7:9\",source=\"hot\",kind=\"data\"}": 1188.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"7:9\",source=\"hot\",kind=\"index\"}": 10107.0,
+    "vmtier_stream_windows{tenant=\"7:9\",source=\"hot\"}": 2.0,
+    "vmtier_stream_packs{tenant=\"7:9\",source=\"hot\"}": 2.0,
+    "vmtier_stream_coverage_end_ms{tenant=\"1:2\",source=\"hot\"}": 1796658885000.0,
+    "vmtier_stream_archive_lag_seconds{tenant=\"1:2\",source=\"hot\"}": 0.0,
+    "vmtier_stream_retention_headroom_seconds{tenant=\"1:2\",source=\"hot\"}": 863945.711,
+    "vmtier_stream_coverage_end_ms{tenant=\"7:9\",source=\"hot\"}": 1796658885000.0,
+    "vmtier_stream_archive_lag_seconds{tenant=\"7:9\",source=\"hot\"}": 0.0,
+    "vmtier_stream_retention_headroom_seconds{tenant=\"7:9\",source=\"hot\"}": 863945.711,
+    "vmtier_catalog_retired_windows": 0.0,
+    "vmtier_stream_coverage_start_ms{tenant=\"1:2\",source=\"hot\"}": 1796658855000.0,
+    "vmtier_stream_coverage_start_ms{tenant=\"7:9\",source=\"hot\"}": 1796658855000.0,
+    "vmtier_coverage_end_ms{tenant=\"1:2\"}": 1796658885000.0,
+    "vmtier_archive_lag_seconds{tenant=\"1:2\"}": 0.0,
+    "vmtier_retention_headroom_seconds{tenant=\"1:2\"}": 863945.711,
+    "vmtier_coverage_end_ms{tenant=\"7:9\"}": 1796658885000.0,
+    "vmtier_archive_lag_seconds{tenant=\"7:9\"}": 0.0,
+    "vmtier_retention_headroom_seconds{tenant=\"7:9\"}": 863945.711,
+    "vmtier_catalog_generation": 4.0,
+    "vmtier_ready": 1.0
+  },
+  "finished_at_utc": "2026-12-07T15:55:39.290294+00:00"
+}

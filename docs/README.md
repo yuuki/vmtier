@@ -15,6 +15,7 @@ tests; older VM revisions do not qualify the current dependency set.
 | Choose a configuration template and supply deployment values | [Configuration examples](../examples/README.md) |
 | Understand scheduling, ownership, request limits, and health | [SQLite service](serve.md) or [PostgreSQL service](postgres-catalog.md) |
 | Deploy multiple gateways and a fenced archiver | [HA deployment](ha-deployment.md) |
+| Enforce bounded ingestion lateness and block mutations | [Bounded-lateness deployment](bounded-lateness.md) |
 | Move an existing SQLite catalog to PostgreSQL | [Stopped-writer migration](postgres-migration.md) |
 | Monitor, handle failures, and plan recovery | [Operations](operations.md) |
 | Initialize, inspect, import, back up, or restore state | [SQLite catalog](sqlite-catalog.md), [PostgreSQL catalog](postgres-catalog.md) |

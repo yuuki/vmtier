@@ -22,6 +22,7 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [workload-validation.md](workload-validation.md) | Workload and combined memory measurements |
 | [catalog-capacity-validation.md](catalog-capacity-validation.md) | Historical catalog scale; capacity observation cost before and after stream totals |
 | [recovery-validation.md](recovery-validation.md) | Offline recovery and JSON v2 cutover |
+| [bounded-lateness-validation.md](bounded-lateness-validation.md) | Externally enforced bounded-lateness ingress gate, queued-retry expiry, mutation blocking, and exact H > L differential queries |
 | [foundation-validation.md](foundation-validation.md) | Foundation checks |
 | [ci-evidence-validation.md](ci-evidence-validation.md) | CI evidence packaging |
 | [release-validation.md](release-validation.md) | Hosted and cross-environment reproducible release builds, release workflow without a tag, systemd deployment example |

@@ -28,12 +28,14 @@ GOLANGCI_LINT ?= GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run github.com/golangci/golan
 # uvx or pipx (preinstalled on GitHub-hosted runners) runs the pinned zizmor.
 ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),pipx run zizmor==$(ZIZMOR_VERSION))
 export GOMAXPROCS GOCACHE
-.PHONY: bootstrap build test race vet stock e2e e2e-s3 vulncheck release-snapshot
+.PHONY: bootstrap build ingress-gate test race vet stock e2e e2e-s3 vulncheck release-snapshot
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
 build:
 	$(GO) build -mod=vendor -p $(GOMAXPROCS) -o .bin/vmtier ./cmd/vmtier
+ingress-gate:
+	$(GO) build -mod=vendor -p $(GOMAXPROCS) -o .bin/lateness-gate ./examples/ingress/lateness-gate
 test:
 	$(GO) test -mod=vendor -p $(GOMAXPROCS) ./...
 race:
