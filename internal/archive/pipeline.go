@@ -56,63 +56,113 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "VictoriaMetrics/native") {
 		return stats, 0, errors.New("unexpected native export content type")
 	}
-	samples := map[string][]sample{}
-	names := map[string]string{}
-	var verifierBytes int64
+	verifier := newWindowVerifier(cfg, start, end)
 	defer cfg.Memory.setVerifier(0)
 	stats, err = pack.BuildPacksMeasured(contextReader{ctx, resp.Body}, tenant, start, end, cfg.PackLimits, catalog.SQLiteMaxPacksPerWindow, cfg.MaxSamples, func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for si, series := range idx.Series {
-			keyBytes, _ := json.Marshal(series.Labels)
-			key := string(keyBytes)
-			if previous, ok := names[key]; ok && previous != string(series.NativeName) {
-				return errors.New("inconsistent native name ordering across packs")
-			}
-			if _, exists := names[key]; !exists {
-				// Each map can retain its own equal key across pack boundaries.
-				// Charge both, the native name and map/slice header allowances.
-				// Values use actual slice capacity below.
-				verifierBytes += int64(2*len(key)+len(series.NativeName)) + 256
-				names[key] = string(series.NativeName)
-				cfg.Memory.setVerifier(verifierBytes)
-			}
-			for bi, block := range series.Blocks {
-				mb, err := pack.LoadBlock(idx, si, bi, data[block.Offset:block.Offset+block.Length])
-				if err != nil {
-					return err
-				}
-				if mb == nil {
-					continue
-				}
-				if err := mb.Block.UnmarshalData(); err != nil {
-					return err
-				}
-				ts, vs := mb.Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: start, MaxTimestamp: end - 1})
-				rows := samples[key]
-				previousCapacity := cap(rows)
-				for i, timestamp := range ts {
-					if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
-						return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
-					}
-					rows = append(rows, sample{timestamp, vs[i]})
-				}
-				samples[key] = rows
-				verifierBytes += int64(cap(rows)-previousCapacity) * 16
-				cfg.Memory.setVerifier(verifierBytes)
-			}
+		if err := verifier.addPack(idx, data); err != nil {
+			return err
 		}
 		return emit(idx, data)
 	})
 	if err != nil {
 		return stats, 0, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
-	// The pinned VM deduplicator must see every physical sample for a series,
-	// including conflicts and stale markers separated by pack boundaries.
-	for key, rows := range samples {
+	verifier.deduplicate()
+	total, err := verifySamples(ctx, cfg, source, tenant, start, end, verifier.samples)
+	if err != nil {
+		return stats, 0, err
+	}
+	return stats, total, nil
+}
+
+// windowVerifier collects the samples that the packs of one window hold, as
+// the expected result of the independent checks against the source. It
+// reports the memory that it retains to cfg.Memory.
+type windowVerifier struct {
+	cfg        Config
+	start, end int64
+	samples    map[string][]sample
+	names      map[string]string
+	bytes      int64
+}
+
+func newWindowVerifier(cfg Config, start, end int64) *windowVerifier {
+	return &windowVerifier{cfg: cfg, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
+}
+
+// addPack adds the samples of every block of one pack.
+func (v *windowVerifier) addPack(idx *pack.Index, data []byte) error {
+	for si, series := range idx.Series {
+		key, err := v.addSeries(series)
+		if err != nil {
+			return err
+		}
+		for bi, block := range series.Blocks {
+			if err := v.addBlock(idx, si, bi, key, data[block.Offset:block.Offset+block.Length]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// addSeries returns the sample key of a series, and records the native name
+// of a series that no earlier pack held.
+func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
+	keyBytes, _ := json.Marshal(series.Labels)
+	key := string(keyBytes)
+	previous, exists := v.names[key]
+	if exists && previous != string(series.NativeName) {
+		return "", errors.New("inconsistent native name ordering across packs")
+	}
+	if !exists {
+		// Each map can retain its own equal key across pack boundaries.
+		// Charge both, the native name and map/slice header allowances.
+		// Values use actual slice capacity in addBlock.
+		v.bytes += int64(2*len(key)+len(series.NativeName)) + 256
+		v.names[key] = string(series.NativeName)
+		v.cfg.Memory.setVerifier(v.bytes)
+	}
+	return key, nil
+}
+
+// addBlock adds the samples of one block that are inside the window.
+func (v *windowVerifier) addBlock(idx *pack.Index, si, bi int, key string, data []byte) error {
+	mb, err := pack.LoadBlock(idx, si, bi, data)
+	if err != nil {
+		return err
+	}
+	if mb == nil {
+		return nil
+	}
+	if err := mb.Block.UnmarshalData(); err != nil {
+		return err
+	}
+	ts, vs := mb.Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: v.start, MaxTimestamp: v.end - 1})
+	rows := v.samples[key]
+	previousCapacity := cap(rows)
+	for i, timestamp := range ts {
+		if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
+			return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
+		}
+		rows = append(rows, sample{timestamp, vs[i]})
+	}
+	v.samples[key] = rows
+	v.bytes += int64(cap(rows)-previousCapacity) * 16
+	v.cfg.Memory.setVerifier(v.bytes)
+	return nil
+}
+
+// deduplicate applies the pinned VM deduplicator to each series. It must see
+// every physical sample for a series, including conflicts and stale markers
+// separated by pack boundaries.
+func (v *windowVerifier) deduplicate() {
+	for key, rows := range v.samples {
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].timestamp < rows[j].timestamp })
-		cfg.Memory.setVerifier(verifierBytes + int64(len(rows))*16)
+		v.cfg.Memory.setVerifier(v.bytes + int64(len(rows))*16)
 		ts, vs := make([]int64, len(rows)), make([]float64, len(rows))
 		for i, row := range rows {
 			ts[i], vs[i] = row.timestamp, row.value
@@ -122,24 +172,30 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 		for i := range rows {
 			rows[i] = sample{ts[i], vs[i]}
 		}
-		samples[key] = rows
-		cfg.Memory.setVerifier(verifierBytes)
+		v.samples[key] = rows
+		v.cfg.Memory.setVerifier(v.bytes)
 	}
+}
+
+// verifySamples runs the independent completeness checks of one window
+// against the source, and returns the number of samples that they confirmed.
+// Both publication backends use the same checks.
+func verifySamples(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, samples map[string][]sample) (uint64, error) {
 	counts := countsOf(samples)
 	if err := verifyRaw(ctx, cfg, source, tenant, start, end, samples); err != nil {
-		return stats, 0, fmt.Errorf("raw verification tenant %s source %s: %w", tenant.String(), source.ID, err)
+		return 0, fmt.Errorf("raw verification tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
 	if err := verifyCounts(ctx, cfg, source, tenant, start, end, counts); err != nil {
-		return stats, 0, fmt.Errorf("verify tenant %s source %s: %w", tenant.String(), source.ID, err)
+		return 0, fmt.Errorf("verify tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
 	if err := hook(cfg, "exported"); err != nil {
-		return stats, 0, err
+		return 0, err
 	}
 	var total uint64
 	for _, count := range counts {
 		total += uint64(count.normal + count.stale)
 	}
-	return stats, total, nil
+	return total, nil
 }
 
 // Check the attempt deadline even when net/http still has buffered input.
@@ -155,7 +211,7 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// Both publication backends use the same independent completeness checks.
+// verifiedExport exports one window as a single pack and verifies it.
 func verifiedExport(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64) (*pack.Index, []byte, uint64, error) {
 	idx, data, err := export(ctx, cfg, source, tenant, start, end)
 	if err != nil {
@@ -165,19 +221,9 @@ func verifiedExport(ctx context.Context, cfg Config, source Source, tenant pack.
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	counts := countsOf(samples)
-	if err = verifyRaw(ctx, cfg, source, tenant, start, end, samples); err != nil {
-		return nil, nil, 0, fmt.Errorf("raw verification tenant %s source %s: %w", tenant.String(), source.ID, err)
-	}
-	if err = verifyCounts(ctx, cfg, source, tenant, start, end, counts); err != nil {
-		return nil, nil, 0, fmt.Errorf("verify tenant %s source %s: %w", tenant.String(), source.ID, err)
-	}
-	if err = hook(cfg, "exported"); err != nil {
+	total, err := verifySamples(ctx, cfg, source, tenant, start, end, samples)
+	if err != nil {
 		return nil, nil, 0, err
-	}
-	var total uint64
-	for _, count := range counts {
-		total += uint64(count.normal + count.stale)
 	}
 	return idx, data, total, nil
 }
