@@ -419,5 +419,7 @@ until validation completes; do not run both archivers concurrently.
 After restoring an older SQLite backup under a new ID, `serve` attempts the missing
 suffix from Hot. This succeeds only while that source history is still queryable
 outside the safety margin. Source expiry requires an external complete recovery
-copy. Restoring metadata alone is not lossless disaster recovery. No real-provider
-or natural-retention recovery claim follows from the local tests.
+copy. Restoring metadata alone is not lossless disaster recovery. See
+[natural Hot retention validation](retention-validation.md) for the opt-in
+real `-retentionPeriod=24h` transition checks; no real-provider or multi-week
+production retention claim follows from the local tests.

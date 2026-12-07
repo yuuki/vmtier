@@ -11,6 +11,7 @@ current checkout.
 | PostgreSQL repository, redundant gateways, migration, and database faults | [PostgreSQL repository and HA suites](#postgresql-repository-and-ha-suites) |
 | Retained JSON v2 runtime | [Legacy JSON v2 suite](#legacy-json-v2-suite) |
 | Stopped JSON-to-SQLite cutover, backup, restore, and process recovery | [Offline recovery and cutover](#offline-recovery-and-cutover) |
+| Opt-in natural Hot retention transition (`-retentionPeriod=24h`) | [Natural Hot retention transition](#natural-hot-retention-transition) |
 | Workload and SQLite catalog smoke fixtures | [Workload and catalog qualification](#workload-and-catalog-qualification) |
 | Recorded results and limitations | [Evidence index](evidence.md) |
 
@@ -370,6 +371,41 @@ it does **not** establish natural VM retention expiry. See the
 Hosted CI runs the local recovery suite and includes its complete `ci-recovery-local`
 work directory in the existing byte-preserving evidence archive, including on
 failure. This is additional process recovery coverage, not a power-loss test.
+
+## Natural Hot retention transition
+
+The fast CI suites (`e2e.py`, `e2e_serve.py`, `e2e_recovery.py`, and
+`e2e_postgres.py`) recreate Hot in a fresh directory with recent samples only;
+they prove Hot absence quickly but do not wait for stock VictoriaMetrics
+retention to expire data naturally. To exercise a real stock VM retention
+transition (`-retentionPeriod=24h`) on one persistent Hot storage directory
+without Hot replacement or any production clock override, run the opt-in
+retention harness sequentially with fresh work directories:
+
+```sh
+export GOMAXPROCS=3
+make bootstrap build stock
+python3 scripts/e2e_retention.py --backend local --replicas 1 --workdir .cache/retention-local-fresh
+MOTO_SERVER="$PWD/.venv-e2e/bin/moto_server" python3 scripts/e2e_retention.py \
+  --backend s3 --replicas 2 --workdir .cache/retention-s3-fresh
+```
+
+Each run waits in real wall-clock time (~3.5–4.5 minutes local, ~6–8 minutes
+uncached Moto S3) for stock VM's real `24h` retention to expire chronologically
+flushed old windows from the unchanged Hot storage directory while preserving a
+`30d` reference VM. It verifies pre-expiry parity, a bounded archive outage that
+recovers within remaining headroom, 0-byte post-expiry Hot raw exports alongside
+retained recent Hot data, 480 exact instant/range comparisons plus metadata
+checks across expired Cold, the natural retention boundary, the live coverage
+boundary, and Hot-only intervals, zero re-exports of completed windows after
+restart, and an exhausted-headroom outage past real VM expiry that refuses to
+claim completeness before issuing source requests.
+
+`results.json` records provenance, Hot storage directory path/inode/PID
+identity before and after expiry, `H`/`L`/`R`/`w`/`s` policy, elapsed timings,
+coverage/publication snapshots, outage/headroom evidence, and S3 proxy counters.
+See [natural Hot retention validation](retention-validation.md) for recorded
+results, CLI flags, and scope limits.
 
 ## Workload and catalog qualification
 

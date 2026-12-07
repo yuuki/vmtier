@@ -477,9 +477,13 @@ reader mechanisms in step 4. Implementation completion does not complete every
 acceptance criterion: stock-VM comparisons are recorded separately, and the
 [metadata measurements](metadata-validation.md) establish five-second deadline
 success only for the retained small fixture. The [workload/memory](workload-validation.md)
-and [catalog](catalog-capacity-validation.md) reports qualify a scoped local envelope for #11/#14. Remaining evidence includes
-real Sakura (#15), natural retention (#16), enforced ingress lateness (#17),
-and a tagged release run with published artifacts (#19). The
+and [catalog](catalog-capacity-validation.md) reports qualify a scoped local envelope for #11/#14.
+The opt-in [natural Hot retention suite](retention-validation.md) exercises #16
+against real stock VM `-retentionPeriod=24h` on one unchanged Hot storage
+directory, including bounded-outage recovery and exhausted-headroom refusal,
+separately from the fast reconstructed-Hot suites. Remaining evidence includes
+real Sakura (#15), enforced ingress lateness (#17),
+and a final non-prerelease qualification run (#19). The
 [release tooling](releasing.md) is implemented. Hosted CI builds, a tagless run
 of the release workflow, and a rebuild outside GitHub produced byte-identical
 artifacts ([release validation](release-validation.md)); attestation and
@@ -528,8 +532,10 @@ Before claiming Sakura support, test a dedicated standard-plan bucket with actua
 credentials: TLS/SigV4, Content-MD5, normal PUT/read-back, Range semantics, ordinary
 retries, and quota-compatible mixed traffic. Simulate 429/5xx locally instead of
 overloading the service to provoke them. Demonstrate the deployment's ingress
-lateness rule and a real Hot retention transition separately from the current
-recent-only Hot reconstruction. These checks remain unexecuted today.
+lateness rule (#17); these checks remain unexecuted today. Real Hot retention
+transitions on a persistent `-retentionPeriod=24h` directory are exercised
+separately from the fast recent-only Hot reconstruction by the opt-in
+[natural retention suite](retention-validation.md) (#16).
 
 ## Explicitly deferred
 

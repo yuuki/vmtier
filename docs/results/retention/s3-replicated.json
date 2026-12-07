@@ -1,0 +1,1068 @@
+{
+  "architecture": "SQLite catalog with persistent stock vmstorage -retentionPeriod and complete 30d reference VM",
+  "backend": "s3",
+  "bounded_outage": {
+    "headroom_during_outage_seconds": {
+      "1:2": 146.992,
+      "7:9": 146.992
+    },
+    "lag_during_outage_seconds": {
+      "1:2": 60.0,
+      "7:9": 60.0
+    },
+    "outage_after_eligibility_seconds": 15.169,
+    "outage_started_at_ms": 1796652126171,
+    "readiness_error": {
+      "body": "archive coverage for 1:2 ends at 1796565900000; required 1796565960000\n",
+      "http_status": 503
+    },
+    "recovered_coverage": [
+      {
+        "committed_data_bytes": 2416,
+        "committed_index_bytes": 20919,
+        "committed_packs": 3,
+        "end_ms": 1796565960000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "1:2"
+      },
+      {
+        "committed_data_bytes": 2412,
+        "committed_index_bytes": 20919,
+        "committed_packs": 3,
+        "end_ms": 1796565960000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "7:9"
+      }
+    ],
+    "recovered_generation": 6,
+    "recovered_ready_at_ms": 1796652166753,
+    "recovery_seconds": 0.6214784399999189,
+    "remaining_headroom_before_safety_at_restore_seconds": 113.868,
+    "source_restored_at_ms": 1796652166132,
+    "uncovered_window_error": {
+      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:42123: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:42123\\\": Cold search: unarchived required interval [1796565900000,1796565960000)\"}",
+      "http_status": 422
+    },
+    "window_eligible_at_ms": 1796652150963,
+    "window_end_ms": 1796565960000,
+    "window_start_ms": 1796565900000
+  },
+  "checks": [
+    "same Hot vmstorage (-retentionPeriod=24h) and 30d reference VM hold identical pre-expiry old-range exports",
+    "initial SQLite archival publishes [start, expired_end) for main tenants and window 0 for exhausted-headroom tenant before retention advances",
+    "bounded archive outage fails readiness and uncovered-window queries while preserving covered Cold reads, then catches up within remaining headroom",
+    "real stock VM -retentionPeriod naturally expired [start, expired_end) from the unchanged Hot storage directory (0-byte export) while retaining recent data and preserving the 30d reference",
+    "post-expiry Cold-only queries serve the naturally expired interval and exclude unarchived Hot samples",
+    "480 exact instant/range comparisons and metadata checks match the 30d reference across expired Cold, natural retention boundary, coverage boundary, and Hot-only periods",
+    "restart after natural Hot expiry preserves catalog coverage and never re-exports completed windows",
+    "exhausted-headroom outage across real VM 24h expiry refuses catch-up before source requests, never commits an empty window, fails uncovered queries, and preserves archived Window 0 reads",
+    "S3 traffic passes conditional-request rejection and ETag removal; every PUT carries valid Content-MD5",
+    "clean shutdown and offline payload verification succeed"
+  ],
+  "comparison": "exact timestamps, labels and numeric strings; no tolerance",
+  "dedup_interval": "1ms",
+  "differential_checks": {
+    "cold_only_hits": 2,
+    "hot_only_hits": 2,
+    "offset_2h_expired_cold_hits": 2,
+    "periods": {
+      "coverage_boundary": {
+        "at_ms": 1796566200000,
+        "end_ms": 1796566275000,
+        "start_ms": 1796566155000
+      },
+      "expired_cold": {
+        "at_ms": 1796565890000,
+        "end_ms": 1796565890000,
+        "start_ms": 1796565800000
+      },
+      "hot_recent": {
+        "at_ms": 1796565900000,
+        "end_ms": 1796573070000,
+        "start_ms": 1796573010000
+      },
+      "retention_boundary": {
+        "at_ms": 1796565900000,
+        "end_ms": 1796565975000,
+        "start_ms": 1796565855000
+      }
+    },
+    "total": 480
+  },
+  "environment": {
+    "go": "go version go1.27.4 linux/amd64",
+    "linux_kernel": "6.18.65",
+    "logical_cpus_available": 2,
+    "machine": "x86_64",
+    "measurement_scope": "single host loopback; real stock VM retention with no clock override or Hot recreation",
+    "moto": "5.2.6",
+    "os": "Ubuntu 24.04.5 LTS",
+    "python": "3.12.16"
+  },
+  "exhausted_headroom": {
+    "archived_window0": [
+      1796565780000,
+      1796565840000
+    ],
+    "coverage_unchanged": true,
+    "generation_after": 1,
+    "generation_before": 1,
+    "hot_window1_raw_export_bytes": 0,
+    "missed_window1": [
+      1796565840000,
+      1796565900000
+    ],
+    "missing_window1_cold_error": {
+      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55503: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55503\\\": Cold search: unarchived required interval [1796565840000,1796566260000)\"}",
+      "http_status": 422
+    },
+    "missing_window1_tiered_error": {
+      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55503: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55503\\\": Cold search: unarchived required interval [1796565840000,1796566260000)\"}",
+      "http_status": 422
+    },
+    "observed_at_ms": 1796652536422,
+    "preserved_window0_matches_reference": true,
+    "readiness_error": {
+      "body": "archive coverage for 55:8 ends at 1796565840000; required 1796566260000\n",
+      "http_status": 503
+    },
+    "reference_window1_raw_export_bytes": 2818,
+    "refusal_marker": "archive start is expired or inside the Hot retention safety margin",
+    "retention_headroom_seconds": -296.137,
+    "safety_deadline_ms": 1796652220000,
+    "source_requests_after_restore": 0,
+    "tenant": "55:8",
+    "vm_expiry_at_ms": 1796652300000
+  },
+  "final_metrics": {
+    "vmtier_archive_bytes_total": 0.0,
+    "vmtier_archive_committed_windows_total": 0.0,
+    "vmtier_archive_failed_passes_total": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"canceled\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"error\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"timeout\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"canceled\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"error\"}": 0.0,
+    "vmtier_archive_failed_windows_total{tenant=\"7:9\",source=\"hot\",reason=\"timeout\"}": 0.0,
+    "vmtier_archive_lag_seconds{tenant=\"1:2\"}": 0.0,
+    "vmtier_archive_lag_seconds{tenant=\"7:9\"}": 0.0,
+    "vmtier_archive_last_commit_timestamp_seconds": 0.0,
+    "vmtier_archive_leader": 1.0,
+    "vmtier_archive_pack_bytes": 0.0,
+    "vmtier_archive_pack_peak_bytes": 0.0,
+    "vmtier_archive_passes_total": 3.0,
+    "vmtier_archive_samples_total": 0.0,
+    "vmtier_archive_verifier_bytes": 0.0,
+    "vmtier_archive_verifier_peak_bytes": 0.0,
+    "vmtier_blocks_total": 4.0,
+    "vmtier_build_info{version=\"v0.1.0-rc.4.0.20261207124259-7e21c4013caf\",commit=\"7e21c4013cafc54bcdc70ee925c8790b431a4f0e\",go_version=\"go1.27.4\",vm_version=\"v1.156.0-cluster\"}": 1.0,
+    "vmtier_cache_entries": 0.0,
+    "vmtier_cache_evictions_total": 0.0,
+    "vmtier_cache_hits_total": 0.0,
+    "vmtier_cache_inflight_reads": 0.0,
+    "vmtier_cache_limit_bytes": 0.0,
+    "vmtier_cache_misses_total": 6.0,
+    "vmtier_cache_used_bytes": 0.0,
+    "vmtier_catalog_capacity_available": 1.0,
+    "vmtier_catalog_committed_object_bytes{kind=\"data\"}": 204920.0,
+    "vmtier_catalog_committed_object_bytes{kind=\"index\"}": 119858.0,
+    "vmtier_catalog_file_bytes{file=\"database\"}": 57344.0,
+    "vmtier_catalog_file_bytes{file=\"shared_memory\"}": 32768.0,
+    "vmtier_catalog_file_bytes{file=\"wal\"}": 0.0,
+    "vmtier_catalog_generation": 18.0,
+    "vmtier_catalog_packs": 18.0,
+    "vmtier_catalog_retired_windows": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_object_bytes{state=\"retired\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_objects_unsized{state=\"retired\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"deleting\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"foreign\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"pending\"}": 0.0,
+    "vmtier_catalog_unpublished_objects{state=\"retired\"}": 0.0,
+    "vmtier_catalog_windows": 18.0,
+    "vmtier_cold_retention_seconds": 0.0,
+    "vmtier_cold_retired_windows_total": 0.0,
+    "vmtier_coverage_end_ms{tenant=\"1:2\"}": 1796566320000.0,
+    "vmtier_coverage_end_ms{tenant=\"7:9\"}": 1796566320000.0,
+    "vmtier_go_heap_alloc_bytes_total": 712848.0,
+    "vmtier_go_heap_objects_bytes": 712848.0,
+    "vmtier_go_heap_released_bytes": 4538368.0,
+    "vmtier_go_memory_total_bytes": 12278024.0,
+    "vmtier_object_delete_requests_total": 0.0,
+    "vmtier_object_download_bytes_total": 14229.0,
+    "vmtier_object_get_requests_total": 2.0,
+    "vmtier_object_put_requests_total": 0.0,
+    "vmtier_object_range_requests_total": 4.0,
+    "vmtier_orphan_gc_claimed_objects_total": 0.0,
+    "vmtier_orphan_gc_deleted_objects_total": 0.0,
+    "vmtier_orphan_gc_enabled": 0.0,
+    "vmtier_orphan_gc_failed_passes_total": 0.0,
+    "vmtier_orphan_gc_last_success_timestamp_seconds": 0.0,
+    "vmtier_orphan_gc_passes_total": 0.0,
+    "vmtier_query_decoded_bytes_total": 768.0,
+    "vmtier_query_errors_total": 0.0,
+    "vmtier_query_index_estimate_peak_bytes": 15540.0,
+    "vmtier_query_limit_refusals_total{reason=\"blocks\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"catalog_plan\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"decoded_bytes\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"memory_admission\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"read_bytes\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"response_bytes\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"series\"}": 0.0,
+    "vmtier_query_limit_refusals_total{reason=\"shared_reads\"}": 0.0,
+    "vmtier_query_memory_limit_bytes": 268435456.0,
+    "vmtier_query_memory_reserved_bytes": 0.0,
+    "vmtier_query_read_bytes_total": 14229.0,
+    "vmtier_query_requests_total": 1.0,
+    "vmtier_query_result_estimate_bytes_total": 2376.0,
+    "vmtier_query_work_bytes": 134217728.0,
+    "vmtier_query_work_peak_bytes": 32913.0,
+    "vmtier_ready": 1.0,
+    "vmtier_retention_headroom_seconds{tenant=\"1:2\"}": 185.38,
+    "vmtier_retention_headroom_seconds{tenant=\"7:9\"}": 185.38,
+    "vmtier_s3_attempts_total": 6.0,
+    "vmtier_s3_canceled_requests_total": 0.0,
+    "vmtier_s3_in_flight_requests": 0.0,
+    "vmtier_s3_queued_requests": 0.0,
+    "vmtier_s3_rejected_requests_total": 0.0,
+    "vmtier_s3_wait_seconds_total": 0.005318716,
+    "vmtier_s3_waited_requests_total": 1.0,
+    "vmtier_stream_archive_lag_seconds{tenant=\"1:2\",source=\"hot\"}": 0.0,
+    "vmtier_stream_archive_lag_seconds{tenant=\"7:9\",source=\"hot\"}": 0.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"data\"}": 102456.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"index\"}": 59929.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"7:9\",source=\"hot\",kind=\"data\"}": 102464.0,
+    "vmtier_stream_committed_object_bytes{tenant=\"7:9\",source=\"hot\",kind=\"index\"}": 59929.0,
+    "vmtier_stream_coverage_end_ms{tenant=\"1:2\",source=\"hot\"}": 1796566320000.0,
+    "vmtier_stream_coverage_end_ms{tenant=\"7:9\",source=\"hot\"}": 1796566320000.0,
+    "vmtier_stream_coverage_start_ms{tenant=\"1:2\",source=\"hot\"}": 1796565780000.0,
+    "vmtier_stream_coverage_start_ms{tenant=\"7:9\",source=\"hot\"}": 1796565780000.0,
+    "vmtier_stream_packs{tenant=\"1:2\",source=\"hot\"}": 9.0,
+    "vmtier_stream_packs{tenant=\"7:9\",source=\"hot\"}": 9.0,
+    "vmtier_stream_retention_headroom_seconds{tenant=\"1:2\",source=\"hot\"}": 185.38,
+    "vmtier_stream_retention_headroom_seconds{tenant=\"7:9\",source=\"hot\"}": 185.38,
+    "vmtier_stream_windows{tenant=\"1:2\",source=\"hot\"}": 9.0,
+    "vmtier_stream_windows{tenant=\"7:9\",source=\"hot\"}": 9.0
+  },
+  "finished_at_utc": "2026-12-07T14:08:59.963572+00:00",
+  "fixture": {
+    "archivable_headroom_ms": 129037,
+    "archive_age_ms": 86190963,
+    "chronological_flushed_batches": 4,
+    "created_at_ms": 1796652105963,
+    "end_ms": 1796573880000,
+    "exhausted_archive_age_ms": 86255963,
+    "exhausted_headroom_ms": 64037,
+    "exhausted_safety_deadline_ms": 1796652220000,
+    "exhausted_tenant": "55:8",
+    "exhausted_vm_expiry_at_ms": 1796652300000,
+    "exhausted_window1_eligible_at_ms": 1796652155963,
+    "expired_end_ms": 1796565900000,
+    "hot_only_start_ms": 1796572980000,
+    "input_samples_total": 33687,
+    "lateness_ms": 1800000,
+    "max_pack_blocks": 100000,
+    "natural_expiry_at_ms": 1796652300000,
+    "outage_eligible_at_ms": 1796652150963,
+    "outage_ms": 15000,
+    "outage_safety_deadline_ms": 1796652280000,
+    "outage_window_end_ms": 1796565960000,
+    "outage_window_start_ms": 1796565900000,
+    "pre_expiry_exports": {
+      "1:2": {
+        "hot_old_bytes": 4149,
+        "reference_old_bytes": 4149
+      },
+      "55:8": {
+        "hot_old_bytes": 4155,
+        "hot_window1_bytes": 2818,
+        "reference_old_bytes": 4155
+      },
+      "7:9": {
+        "hot_old_bytes": 4148,
+        "reference_old_bytes": 4148
+      }
+    },
+    "retention_ms": 86400000,
+    "safety_ms": 20000,
+    "scrape_interval_ms": 10000,
+    "series_per_tenant": 16,
+    "start_ms": 1796565780000,
+    "tenants": [
+      "1:2",
+      "7:9"
+    ],
+    "window1_start_ms": 1796565840000,
+    "window_ms": 60000
+  },
+  "initial_publication": {
+    "elapsed_seconds": 22.43020551799964,
+    "exhausted_coverage": [
+      {
+        "committed_data_bytes": 812,
+        "committed_index_bytes": 6844,
+        "committed_packs": 1,
+        "end_ms": 1796565840000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "55:8"
+      }
+    ],
+    "exhausted_generation": 1,
+    "main_coverage": [
+      {
+        "committed_data_bytes": 1618,
+        "committed_index_bytes": 14133,
+        "committed_packs": 2,
+        "end_ms": 1796565900000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "1:2"
+      },
+      {
+        "committed_data_bytes": 1616,
+        "committed_index_bytes": 14133,
+        "committed_packs": 2,
+        "end_ms": 1796565900000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "7:9"
+      }
+    ],
+    "main_generation": 4,
+    "main_packs": 4,
+    "main_windows": 4,
+    "ready_at_ms": 1796652124995
+  },
+  "limitations": [
+    "loopback single-host test with disposable stock VM and local/Moto object store; no real cloud provider",
+    "uses minimum stock VM retention (24h default) with chronologically flushed fixture batches aged near the retention edge; does not measure multi-week background compaction or sustained production ingestion load",
+    "lateness_enforced=true is a test assumption; external ingress lateness enforcement is separate (#17)"
+  ],
+  "metadata_measurements": [
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162385.0,
+      "get_requests": 9.0,
+      "latency_ms": 873.5399130000587,
+      "path": "labels",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "1:2",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162385.0,
+      "get_requests": 9.0,
+      "latency_ms": 919.8876290001863,
+      "path": "label/cold_label/values",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "1:2",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162385.0,
+      "get_requests": 9.0,
+      "latency_ms": 920.0225990007311,
+      "path": "label/__name__/values",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "1:2",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162385.0,
+      "get_requests": 9.0,
+      "latency_ms": 922.3186389999682,
+      "path": "series",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "1:2",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162393.0,
+      "get_requests": 9.0,
+      "latency_ms": 906.663915999161,
+      "path": "labels",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "7:9",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162393.0,
+      "get_requests": 9.0,
+      "latency_ms": 902.6494870004171,
+      "path": "label/cold_label/values",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "7:9",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162393.0,
+      "get_requests": 9.0,
+      "latency_ms": 923.6165480006093,
+      "path": "label/__name__/values",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "7:9",
+      "vm_result_cache": "disabled"
+    },
+    {
+      "cache_bytes": 0,
+      "download_bytes": 162393.0,
+      "get_requests": 9.0,
+      "latency_ms": 911.1159000003681,
+      "path": "series",
+      "phase": "uncached",
+      "range_requests": 9.0,
+      "status": "passed",
+      "tenant": "7:9",
+      "vm_result_cache": "disabled"
+    }
+  ],
+  "natural_expiry": {
+    "coverage_end_ms": 1796566080000,
+    "elapsed_from_fixture_creation_seconds": 197.271,
+    "elapsed_from_start_seconds": 199.57538912699965,
+    "expected_vm_expiry_at_ms": 1796652300000,
+    "exports": {
+      "1:2": {
+        "hot_old_bytes": 0,
+        "hot_recent_bytes": 171851,
+        "reference_old_bytes": 4149
+      },
+      "55:8": {
+        "hot_old_bytes": 0,
+        "reference_old_bytes": 4155
+      },
+      "7:9": {
+        "hot_old_bytes": 0,
+        "hot_recent_bytes": 172183,
+        "reference_old_bytes": 4148
+      }
+    },
+    "observed_at_ms": 1796652303234,
+    "query_window_next_eligible_at_ms": 1796652330963
+  },
+  "policy": {
+    "archivable_headroom_R_minus_H_s_w_ms": 129037,
+    "archive_age_H_ms": 86190963,
+    "exhausted_archive_age_H_ms": 86255963,
+    "exhausted_headroom_ms": 64037,
+    "hot_retention_R_ms": 86400000,
+    "lateness_L_ms": 1800000,
+    "lateness_enforced": true,
+    "safety_margin_s_ms": 20000,
+    "window_w_ms": 60000
+  },
+  "provenance": {
+    "binary_sha256": {
+      "vminsert": "360c9c4934b67ff4a6e819b649b539d0b9f75c2c4c4cdb315d4be2ce1e5993b5",
+      "vmselect": "db1d54d25914b536d0da4e1586084c6f5a271a664738447b7a4d0d4e2ed80064",
+      "vmstorage": "c2dffcdd66eb3ec7c58eef116a795926e76b70e3daace0793f9636e57e52eb5e",
+      "vmtier": "065474b38422c3ea009ab7003e8cd8d11d9cba7b407fd7d604b3c64dbe41d6e9"
+    },
+    "executor_hostname": "devbox",
+    "go_source_tree_hash_scope": "sorted cmd/**/*.go, internal/**/*.go, go.mod and go.sum; path NUL bytes NUL",
+    "go_source_tree_sha256": "c0cefc38a7c4bdb9f225df02d1c0bd4199612e3bf2591a67676660d54f169153",
+    "harness_sha256": {
+      "e2e_common.py": "bc8f860588b812a3351b1a3bff359b6f4d1491612b5b1b302e712bce5c1a250e",
+      "e2e_recovery.py": "5cc535d6e02520158e46c095c76818ba7911fc11dd080dc829aa2aeccfbbba96",
+      "e2e_retention.py": "aae3aeda1cdb8e4b99f440fdd8d43326330e75dc4ea09e016c8e0e3685575818",
+      "e2e_serve.py": "348fe33ce3d335b9ab1db0de113c137c898b3e8bdd7d5118bbd3fb802bb4e065",
+      "s3_compat_proxy.py": "36c2fe5ca563d25227df6acb8c0a553c5407d109053e89cd7a3a932f8c4b13ef"
+    }
+  },
+  "publication": {
+    "coverage": [
+      {
+        "committed_data_bytes": 102456,
+        "committed_index_bytes": 59929,
+        "committed_packs": 9,
+        "end_ms": 1796566320000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "1:2"
+      },
+      {
+        "committed_data_bytes": 102464,
+        "committed_index_bytes": 59929,
+        "committed_packs": 9,
+        "end_ms": 1796566320000,
+        "source_id": "hot",
+        "start_ms": 1796565780000,
+        "tenant": "7:9"
+      }
+    ],
+    "exports_after_restart_of_completed_windows": 0,
+    "generation": 18,
+    "new_window_exports_after_restart": 0,
+    "object_bytes": {
+      "index": 119858,
+      "pack": 204920
+    },
+    "packs": 18,
+    "post_restart_reconnect_retries": 0,
+    "post_restart_reconnect_seconds": 0.269152922000103,
+    "schema_version": 3,
+    "windows": 18
+  },
+  "query_timings_ms": {
+    "coverage_boundary_reference": {
+      "count": 60,
+      "median": 2.0435665001059533,
+      "p95": 2.9336829993553692
+    },
+    "coverage_boundary_tiered": {
+      "count": 60,
+      "median": 1030.8019459998832,
+      "p95": 1217.9004099998565
+    },
+    "expired_cold_reference": {
+      "count": 60,
+      "median": 2.3320155000874365,
+      "p95": 3.562306000276294
+    },
+    "expired_cold_tiered": {
+      "count": 60,
+      "median": 298.0371164999269,
+      "p95": 597.6049610007976
+    },
+    "hot_recent_reference": {
+      "count": 60,
+      "median": 1.7864814999484224,
+      "p95": 2.914247999797226
+    },
+    "hot_recent_tiered": {
+      "count": 60,
+      "median": 2.566191499681736,
+      "p95": 264.6917829997619
+    },
+    "retention_boundary_reference": {
+      "count": 60,
+      "median": 2.2891829999025504,
+      "p95": 3.6162899996270426
+    },
+    "retention_boundary_tiered": {
+      "count": 60,
+      "median": 598.1155469999067,
+      "p95": 891.2870459998885
+    }
+  },
+  "replicas": 2,
+  "retention": {
+    "configured_hot_retention": "24h",
+    "hot_initial_disk_parts": [
+      [
+        {
+          "max_ms": 1796565832000,
+          "min_ms": 1796565780000,
+          "part": "2026_12/18EEFD922DC9FEF1",
+          "rows": 219
+        },
+        {
+          "max_ms": 1796565899999,
+          "min_ms": 1796565840000,
+          "part": "2026_12/18EEFD922DC9FEF2",
+          "rows": 228
+        },
+        {
+          "max_ms": 1796565959999,
+          "min_ms": 1796565900000,
+          "part": "2026_12/18EEFD922DC9FEF3",
+          "rows": 219
+        },
+        {
+          "max_ms": 1796573880000,
+          "min_ms": 1796565960000,
+          "part": "2026_12/18EEFD922DC9FEF4",
+          "rows": 27885
+        }
+      ],
+      [
+        {
+          "max_ms": 1796565832000,
+          "min_ms": 1796565780000,
+          "part": "2026_12/18EEFD9234109D95",
+          "rows": 219
+        },
+        {
+          "max_ms": 1796565899999,
+          "min_ms": 1796565840000,
+          "part": "2026_12/18EEFD9234109D96",
+          "rows": 228
+        },
+        {
+          "max_ms": 1796565959999,
+          "min_ms": 1796565900000,
+          "part": "2026_12/18EEFD9234109D97",
+          "rows": 219
+        },
+        {
+          "max_ms": 1796573880000,
+          "min_ms": 1796565960000,
+          "part": "2026_12/18EEFD9234109D98",
+          "rows": 27885
+        }
+      ]
+    ],
+    "hot_storage_identity_after": [
+      {
+        "inode": 12182,
+        "path": "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-0-natural",
+        "pid": 22865,
+        "replica": 0,
+        "retention_period": "24h"
+      },
+      {
+        "inode": 12194,
+        "path": "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-1-natural",
+        "pid": 22874,
+        "replica": 1,
+        "retention_period": "24h"
+      }
+    ],
+    "hot_storage_identity_before": [
+      {
+        "inode": 12182,
+        "path": "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-0-natural",
+        "pid": 22865,
+        "replica": 0,
+        "retention_period": "24h"
+      },
+      {
+        "inode": 12194,
+        "path": "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-1-natural",
+        "pid": 22874,
+        "replica": 1,
+        "retention_period": "24h"
+      }
+    ],
+    "same_hot_storage_verified": true,
+    "stock_hot_retention": "24h",
+    "stock_reference_retention": "30d"
+  },
+  "runtime": {
+    "outer_GOMAXPROCS": "3",
+    "policy": "CLI --gomaxprocs > outer GOMAXPROCS > 2; applied to all workload children",
+    "processes": [
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.venv-e2e/bin/moto_server",
+          "-H",
+          "127.0.0.1",
+          "-p",
+          "56245"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "moto-s3",
+        "pid": 22828
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:53169",
+          "-vminsertAddr=127.0.0.1:40001",
+          "-vmselectAddr=127.0.0.1:52893",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/reference-storage-0-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-storage-0-full",
+        "pid": 22832
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:54505",
+          "-vminsertAddr=127.0.0.1:36023",
+          "-vmselectAddr=127.0.0.1:49691",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/reference-storage-1-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-storage-1-full",
+        "pid": 22840
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:45063",
+          "-storageNode=127.0.0.1:40001,127.0.0.1:36023",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-insert-full",
+        "pid": 22849
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:46575",
+          "-storageNode=127.0.0.1:52893,127.0.0.1:49691",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/reference-select-full"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-select-full",
+        "pid": 22857
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:38959",
+          "-vminsertAddr=127.0.0.1:58929",
+          "-vmselectAddr=127.0.0.1:34933",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-0-natural",
+          "-retentionPeriod=24h",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-0-natural",
+        "pid": 22865
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:43009",
+          "-vminsertAddr=127.0.0.1:44643",
+          "-vmselectAddr=127.0.0.1:58349",
+          "-storageDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-storage-1-natural",
+          "-retentionPeriod=24h",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-1-natural",
+        "pid": 22874
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:54591",
+          "-storageNode=127.0.0.1:58929,127.0.0.1:44643",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-insert-natural",
+        "pid": 22882
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:39645",
+          "-storageNode=127.0.0.1:34933,127.0.0.1:58349",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/hot-select-natural"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-select-natural",
+        "pid": 22890
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "catalog-init",
+          "-backend",
+          "sqlite",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-main.json",
+          "-path",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/catalog-main",
+          "-id",
+          "retention-main"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "catalog-init-main"
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "catalog-init",
+          "-backend",
+          "sqlite",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-exhausted.json",
+          "-path",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/catalog-exhausted",
+          "-id",
+          "retention-exhausted"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "catalog-init-exhausted"
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-main.json",
+          "-listen",
+          "127.0.0.1:42123",
+          "-http",
+          "127.0.0.1:38033"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-retention",
+        "pid": 22958
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-exhausted.json",
+          "-listen",
+          "127.0.0.1:55503",
+          "-http",
+          "127.0.0.1:52591"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-exhausted",
+        "pid": 23000
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:43469",
+          "-storageNode=127.0.0.1:42123",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/cold-only-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "cold-only-select",
+        "pid": 23017
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:46831",
+          "-storageNode=127.0.0.1:34933,127.0.0.1:58349,127.0.0.1:42123",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/tiered-select",
+          "-search.maxLabelsAPIDuration=30s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "tiered-select",
+        "pid": 23026
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:48877",
+          "-storageNode=127.0.0.1:55503",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/exhausted-cold-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "exhausted-cold-select",
+        "pid": 23034
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:59799",
+          "-storageNode=127.0.0.1:34933,127.0.0.1:58349,127.0.0.1:55503",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/exhausted-tiered-select",
+          "-search.maxLabelsAPIDuration=30s"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "exhausted-tiered-select",
+        "pid": 23042
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-main.json",
+          "-listen",
+          "127.0.0.1:42123",
+          "-http",
+          "127.0.0.1:38033"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-retention-restarted",
+        "pid": 28171
+      },
+      {
+        "command": [
+          "/home/antigravity/yuuki/vmtier/.bin/vmtier",
+          "verify",
+          "-config",
+          "/home/antigravity/yuuki/vmtier/.cache/retention-s3-final/config-main.json"
+        ],
+        "environment": {
+          "GOMAXPROCS": "3"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "verify-main"
+      }
+    ],
+    "selected_GOMAXPROCS": "3",
+    "selection": "environment"
+  },
+  "s3_compatibility_proxy": {
+    "bad_content_md5": 0,
+    "conditional_requests_rejected": 0,
+    "etag_headers_removed": 4768,
+    "put_content_md5": 38,
+    "put_requests": 38,
+    "range_requests": 2900,
+    "requests": 4769,
+    "unavailable_get_requests": 0,
+    "unavailable_requests": 0
+  },
+  "started_at_utc": "2026-12-07T14:01:43.694000+00:00",
+  "status": "passed",
+  "suite": "natural-hot-retention-transition",
+  "tiered_vm_labels_api_max_duration": "30s",
+  "total_elapsed_seconds": 436.26948250199985,
+  "vm_result_cache": "disabled",
+  "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7"
+}

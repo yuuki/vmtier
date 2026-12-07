@@ -21,10 +21,10 @@ checksums. Each release's notes must state the support scope below.
 | Platform | Linux on x86-64 (`GOAMD64=v1`), statically linked against musl; no glibc version requirement |
 | VictoriaMetrics | OSS `v1.156.0-cluster`, commit `02bcbd7e56a1d341b31dfb74d96d631e8df323f7` only ([compatibility](compatibility.md)) |
 | Runtime | `vmtier serve` with one SQLite owner, or with a PostgreSQL catalog, multiple Cold read gateways, and one leased archiver ([limits](limits.md), [HA deployment](ha-deployment.md)) |
-| Evidence | Local differential, recovery, workload, catalog, and PostgreSQL HA reports in the [evidence index](evidence.md), hosted CI and reproducibility runs in [release validation](release-validation.md), plus the release run's `release-e2e-evidence` artifact |
+| Evidence | Local differential, recovery, natural Hot retention, workload, catalog, and PostgreSQL HA reports in the [evidence index](evidence.md), hosted CI and reproducibility runs in [release validation](release-validation.md), plus the release run's `release-e2e-evidence` artifact |
 
-The following remain unqualified: real Sakura Object Storage (#15), natural Hot
-retention expiry (#16), and enforced ingress lateness (#17). Until those issues
+The following remain unqualified: real Sakura Object Storage (#15) and enforced
+ingress lateness (#17). Until those issues
 close with recorded evidence, tag releases as pre-releases (`v0.1.0-rc.1`) and do
 not describe them as production-supported.
 
@@ -187,7 +187,7 @@ not published, because `main` then gained garbage collection, Cold retention, an
 adding streams (#50) with a catalog schema change. `v0.1.0-rc.3` passed every
 gate and was published as the first pre-release
 ([release validation](release-validation.md#tag-v010-rc3)). Do not reuse the
-`rc.1`, `rc.2` or `rc.3` names. Until #15, #16, and #17 close with recorded
+`rc.1`, `rc.2` or `rc.3` names. Until #15 and #17 close with recorded
 evidence, use only tags with a hyphen: the workflow then creates a GitHub
 pre-release, and its notes say that it is not production-supported. For each
 new candidate:

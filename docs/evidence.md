@@ -22,6 +22,7 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [workload-validation.md](workload-validation.md) | Workload and combined memory measurements |
 | [catalog-capacity-validation.md](catalog-capacity-validation.md) | Historical catalog scale; capacity observation cost before and after stream totals |
 | [recovery-validation.md](recovery-validation.md) | Offline recovery and JSON v2 cutover |
+| [retention-validation.md](retention-validation.md) | Opt-in natural Hot retention transition (`-retentionPeriod=24h`), bounded outage recovery, and exhausted-headroom refusal |
 | [foundation-validation.md](foundation-validation.md) | Foundation checks |
 | [ci-evidence-validation.md](ci-evidence-validation.md) | CI evidence packaging |
 | [release-validation.md](release-validation.md) | Hosted and cross-environment reproducible release builds, release workflow without a tag, systemd deployment example |
@@ -31,7 +32,9 @@ The [all-S3 v1 reports](results/legacy-v1/README.md) belong to a superseded
 architecture and are excluded from qualification of either current service backend.
 
 Local Moto/proxy checks exercise selected API constraints; they do not certify
-real-provider authentication, quotas, durability, or performance. Reconstructing
-Hot with recent data proves absence for the fixture, not natural retention expiry.
-Logical memory accounting is not a process RSS ceiling. The
+real-provider authentication, quotas, durability, or performance. The fast CI
+suites reconstruct Hot with recent data to prove absence quickly, whereas
+[natural Hot retention validation](retention-validation.md) records the opt-in
+real `-retentionPeriod=24h` expiry transition on one unchanged Hot storage
+directory. Logical memory accounting is not a process RSS ceiling. The
 [first-release design](design.md) tracks remaining qualification and acceptance.
