@@ -10,6 +10,7 @@ linters:
   enable:
     - bodyclose
     - errorlint
+    - gocyclo
     - gosec
     - misspell
     - nolintlint
@@ -24,6 +25,8 @@ linters:
         - (*database/sql.Tx).Rollback
         # Deferred removal of a temporary file that the success path renames.
         - (*os.Root).Remove
+    gocyclo:
+      min-complexity: 18
     gosec:
       excludes:
         # Unhandled errors: duplicates errcheck, which applies the
@@ -58,7 +61,7 @@ linters:
       - \.deps/
     rules:
       - path: _test\.go
-        linters: [gosec, errcheck, noctx]
+        linters: [gocyclo, gosec, errcheck, noctx]
       # Table names are fixed identifiers qualified by a schema quoted once with
       # pq.QuoteIdentifier; every value is a bind parameter.
       - path: internal/catalog/postgres.*\.go

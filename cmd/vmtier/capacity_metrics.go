@@ -94,11 +94,14 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 		memory := stats.archiveMemory.Snapshot()
 		fmt.Fprintf(w, "vmtier_archive_verifier_bytes %d\nvmtier_archive_verifier_peak_bytes %d\nvmtier_archive_pack_bytes %d\nvmtier_archive_pack_peak_bytes %d\n", memory.VerifierBytes, memory.VerifierPeakBytes, memory.PackBytes, memory.PackPeakBytes)
 	}
-	if reader.Repository == nil {
-		return
+	if reader.Repository != nil {
+		writeRepositoryCapacityMetrics(ctx, w, reader.Repository)
 	}
+}
+
+func writeRepositoryCapacityMetrics(ctx context.Context, w io.Writer, repo catalog.Repository) {
 	// Omit unknown gauges rather than presenting false zeroes.
-	if unpublished, err := reader.Repository.UnpublishedObjects(ctx); err == nil {
+	if unpublished, err := repo.UnpublishedObjects(ctx); err == nil {
 		writeLedgerStates(w, "vmtier_catalog_unpublished_objects", catalog.LedgerStateValues{Pending: unpublished.Pending, Retired: unpublished.Retired, Deleting: unpublished.Deleting, Foreign: unpublished.Foreign})
 		// Keys recorded before the ledger kept sizes have none: while any are
 		// counted as unsized, the byte sum of their state is a lower bound.
@@ -107,7 +110,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	}
 	// Capacity is an optional capability of the service backends, not a
 	// requirement on the publication repository; the JSON v2 path omits it.
-	capacityReader, ok := reader.Repository.(catalog.CapacityReader)
+	capacityReader, ok := repo.(catalog.CapacityReader)
 	if !ok {
 		fmt.Fprintln(w, "vmtier_catalog_capacity_available 0")
 		return

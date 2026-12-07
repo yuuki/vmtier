@@ -13,42 +13,34 @@ import (
 	"github.com/yuuki/vmtier/internal/config"
 )
 
-func runPostgresImport(args []string) error {
+type postgresImportOptions struct {
+	file, from, sourceID string
+	timeout              time.Duration
+}
+
+func parsePostgresImportOptions(args []string) (postgresImportOptions, error) {
+	var opt postgresImportOptions
 	if len(args) == 0 {
-		return errors.New("catalog-import-postgres requires command arguments")
+		return opt, errors.New("catalog-import-postgres requires command arguments")
 	}
 	fs := flag.NewFlagSet("catalog-import-postgres", flag.ContinueOnError)
-	file := fs.String("config", "", "PostgreSQL configuration with a new catalog ID")
-	from := fs.String("from", "", "stopped SQLite catalog directory")
-	sourceID := fs.String("source-id", "", "expected SQLite catalog ID")
-	timeout := fs.Duration("timeout", 30*time.Minute, "maximum metadata import duration (positive, at most 24h)")
+	fs.StringVar(&opt.file, "config", "", "PostgreSQL configuration with a new catalog ID")
+	fs.StringVar(&opt.from, "from", "", "stopped SQLite catalog directory")
+	fs.StringVar(&opt.sourceID, "source-id", "", "expected SQLite catalog ID")
+	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "maximum metadata import duration (positive, at most 24h)")
 	if err := fs.Parse(args[1:]); err != nil {
-		return err
+		return opt, err
 	}
-	if fs.NArg() != 0 || *file == "" || *from == "" || *sourceID == "" {
-		return errors.New("catalog-import-postgres requires -config FILE -from SQLITE_DIRECTORY -source-id ID, with no positional arguments")
+	if fs.NArg() != 0 || opt.file == "" || opt.from == "" || opt.sourceID == "" {
+		return opt, errors.New("catalog-import-postgres requires -config FILE -from SQLITE_DIRECTORY -source-id ID, with no positional arguments")
 	}
-	if *timeout <= 0 || *timeout > 24*time.Hour {
-		return errors.New("catalog-import-postgres timeout must be positive and at most 24h")
+	if opt.timeout <= 0 || opt.timeout > 24*time.Hour {
+		return opt, errors.New("catalog-import-postgres timeout must be positive and at most 24h")
 	}
-	c, err := config.Read(*file)
-	if err != nil {
-		return err
-	}
-	if c.Catalog.Type != "postgres" {
-		return errors.New("catalog-import-postgres requires catalog.type=postgres")
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
-	// Opening the source takes the same lifetime lock as serve. The source
-	// remains owned until validation, metadata commit, and inspection finish.
-	source, err := catalog.OpenSQLite(ctx, *from, *sourceID)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
+	return opt, nil
+}
+
+func validatePostgresImportSource(ctx context.Context, source *catalog.SQLite, c *config.Config) error {
 	state, err := source.Status(ctx)
 	if err != nil {
 		return err
@@ -62,6 +54,35 @@ func runPostgresImport(args []string) error {
 	}
 	if state.Blob != blob {
 		return errors.New("SQLite source blob locator differs from configured PostgreSQL blob locator; refusing import")
+	}
+	return nil
+}
+
+func runPostgresImport(args []string) error {
+	opt, err := parsePostgresImportOptions(args)
+	if err != nil {
+		return err
+	}
+	c, err := config.Read(opt.file)
+	if err != nil {
+		return err
+	}
+	if c.Catalog.Type != "postgres" {
+		return errors.New("catalog-import-postgres requires catalog.type=postgres")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, opt.timeout)
+	defer cancel()
+	// Opening the source takes the same lifetime lock as serve. The source
+	// remains owned until validation, metadata commit, and inspection finish.
+	source, err := catalog.OpenSQLite(ctx, opt.from, opt.sourceID)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err = validatePostgresImportSource(ctx, source, c); err != nil {
+		return err
 	}
 	dsn, err := c.PostgresDSN()
 	if err != nil {

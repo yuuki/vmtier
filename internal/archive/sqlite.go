@@ -47,7 +47,6 @@ func (a *Archiver) RunPass(ctx context.Context, now time.Time) (*Result, error) 
 	if err != nil {
 		return out, err
 	}
-	w := cfg.Window.Milliseconds()
 	state, err := a.Catalog.Status(ctx)
 	if err != nil {
 		return out, err
@@ -57,10 +56,42 @@ func (a *Archiver) RunPass(ctx context.Context, now time.Time) (*Result, error) 
 	if !catalog.ContractCovers(state.Contract, archiveContract(cfg)) {
 		return out, errors.New("catalog contract differs from archive configuration")
 	}
+	w := cfg.Window.Milliseconds()
 	eligibleEnd := (now.Add(-cfg.Age).UnixMilli() / w) * w
 	if eligibleEnd <= cfg.CoverageStart {
 		return out, nil
 	}
+	pass := a.newArchivePass(cfg, state.Generation, eligibleEnd, clock, out)
+	for _, stream := range oldestStreamsFirst(state.Coverage) {
+		if err := ctx.Err(); err != nil {
+			return out, errors.Join(append(pass.failures, err)...)
+		}
+		stop, err := pass.runStream(ctx, stream)
+		if err != nil {
+			return out, err
+		}
+		if stop {
+			break
+		}
+	}
+	return out, errors.Join(pass.failures...)
+}
+
+type archivePass struct {
+	archiver      *Archiver
+	cfg           Config
+	retryInterval time.Duration
+	windowTimeout time.Duration
+	sources       map[string]Source
+	tenants       map[string]bool
+	eligibleEnd   int64
+	generation    uint64
+	clock         func() time.Time
+	out           *Result
+	failures      []error
+}
+
+func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int64, clock func() time.Time, out *Result) *archivePass {
 	retryInterval := a.RetryInterval
 	if retryInterval == 0 {
 		retryInterval = 30 * time.Second
@@ -80,55 +111,57 @@ func (a *Archiver) RunPass(ctx context.Context, now time.Time) (*Result, error) 
 	for _, tenant := range cfg.Tenants {
 		tenants[tenant] = true
 	}
-	streams := oldestStreamsFirst(state.Coverage)
-	generation := state.Generation
-	var failures []error
-	for _, stream := range streams {
-		if err := ctx.Err(); err != nil {
-			return out, errors.Join(append(failures, err)...)
-		}
-		key := stream.Tenant + "\x00" + stream.SourceID
-		current := clock()
-		if _, known := sources[stream.SourceID]; !known || !tenants[stream.Tenant] {
-			continue
-		}
-		if stream.End >= eligibleEnd || current.Before(a.retryAfter[key]) {
-			continue
-		}
-		start, end := stream.End, stream.End+w
-		if end < start {
-			return out, errors.New("archive window overflows timestamp range")
-		}
-		fail := func(err error) {
-			if a.OnWindowFailure != nil {
-				a.OnWindowFailure(stream.Tenant, stream.SourceID, err)
-			}
-			a.retryAfter[key] = clock().Add(retryInterval)
-			failures = append(failures, fmt.Errorf("archive tenant %s source %s window [%d,%d): %w", stream.Tenant, stream.SourceID, start, end, err))
-			slog.Error("archive stream failed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "error", err)
-		}
-		// A timeout belongs to one stream, so a stalled source cannot repeatedly
-		// cancel the pass before unrelated streams get a chance to progress.
-		windowCtx, cancel := context.WithTimeout(ctx, windowTimeout)
-		next, result, err := a.publishStream(windowCtx, cfg, sources[stream.SourceID], stream, generation, clock)
-		cancel()
-		if result.CommittedWindows > 0 {
-			generation = next
-			delete(a.retryAfter, key)
-			out.CommittedWindows += result.CommittedWindows
-			out.Entries += result.Entries
-			out.Samples += result.Samples
-			out.Bytes += result.Bytes
-			slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", generation)
-		}
-		if err != nil {
-			fail(err)
-			if errors.Is(err, catalog.ErrLeaseLost) {
-				return out, errors.Join(failures...)
-			}
-		}
+	return &archivePass{
+		archiver: a, cfg: cfg, retryInterval: retryInterval, windowTimeout: windowTimeout,
+		sources: sources, tenants: tenants, eligibleEnd: eligibleEnd,
+		generation: generation, clock: clock, out: out,
 	}
-	return out, errors.Join(failures...)
+}
+
+// runStream attempts one eligible stream. Per-stream failures are recorded in
+// p.failures; stop is true when the pass must stop (ErrLeaseLost), while a
+// non-nil fatalErr aborts the pass immediately without joining p.failures.
+func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCoverage) (stop bool, fatalErr error) {
+	source, known := p.sources[stream.SourceID]
+	if !known || !p.tenants[stream.Tenant] {
+		return false, nil
+	}
+	key := stream.Tenant + "\x00" + stream.SourceID
+	if stream.End >= p.eligibleEnd || p.clock().Before(p.archiver.retryAfter[key]) {
+		return false, nil
+	}
+	start, end := stream.End, stream.End+p.cfg.Window.Milliseconds()
+	if end < start {
+		return false, errors.New("archive window overflows timestamp range")
+	}
+	// A timeout belongs to one stream, so a stalled source cannot repeatedly
+	// cancel the pass before unrelated streams get a chance to progress.
+	windowCtx, cancel := context.WithTimeout(ctx, p.windowTimeout)
+	next, result, err := p.archiver.publishStream(windowCtx, p.cfg, source, stream, p.generation, p.clock)
+	cancel()
+	if result.CommittedWindows > 0 {
+		p.generation = next
+		delete(p.archiver.retryAfter, key)
+		p.out.CommittedWindows += result.CommittedWindows
+		p.out.Entries += result.Entries
+		p.out.Samples += result.Samples
+		p.out.Bytes += result.Bytes
+		slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", p.generation)
+	}
+	if err != nil {
+		p.recordFailure(stream, key, start, end, err)
+		return errors.Is(err, catalog.ErrLeaseLost), nil
+	}
+	return false, nil
+}
+
+func (p *archivePass) recordFailure(stream catalog.StreamCoverage, key string, start, end int64, err error) {
+	if p.archiver.OnWindowFailure != nil {
+		p.archiver.OnWindowFailure(stream.Tenant, stream.SourceID, err)
+	}
+	p.archiver.retryAfter[key] = p.clock().Add(p.retryInterval)
+	p.failures = append(p.failures, fmt.Errorf("archive tenant %s source %s window [%d,%d): %w", stream.Tenant, stream.SourceID, start, end, err))
+	slog.Error("archive stream failed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "error", err)
 }
 
 // passConfig validates the archiver and its configuration for one pass and

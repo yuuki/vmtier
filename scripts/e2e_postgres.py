@@ -9,9 +9,9 @@ L4 load balancer; this test does not qualify that load balancer's own redundancy
 import argparse
 import concurrent.futures
 import csv
-import io
 import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -23,15 +23,32 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
-from e2e import (ROOT, HTTP, Cluster, Processes, api, assert_stream_totals, check_metadata, compare,
-                 coverage_ranges, fixture, fixture_horizon, free_port, metrics, positive_int, remote_write,
-                 request)
-from e2e_serve import ControlledSource, expressions, provenance, snapshot, start_tiered_select, wait_ready
-from s3_compat_proxy import S3CompatibilityProxy
 from blob_outage import assert_running_blob_failure
+from e2e_common import (
+    ROOT,
+    Cluster,
+    Processes,
+    api,
+    assert_stream_totals,
+    check_metadata,
+    compare,
+    coverage_ranges,
+    expressions,
+    fixture,
+    fixture_horizon,
+    free_port,
+    metrics,
+    moto_version,
+    positive_int,
+    provenance,
+    rebuild_hot_recent,
+    remote_write,
+    start_moto_bucket,
+)
+from e2e_serve import ControlledSource, snapshot, start_tiered_select, wait_ready
+from s3_compat_proxy import S3CompatibilityProxy
 
 
 class ObservedS3Proxy(S3CompatibilityProxy):
@@ -177,348 +194,401 @@ def assert_fixture_layout(windows, total_packs, start, boundary, window_ms,
             'pack_counts': counts, 'forced_multiple_packs': require_multiple}
 
 
-def run(work, args):
-    procs = Processes(work, args.gomaxprocs)
-    source = proxy = None
-    schema = 'vmtier_ha_' + uuid.uuid4().hex
-    created = False
-    report = {'architecture': 'PostgreSQL catalog; two fenced serve candidates; two HAProxy gateways behind a stable L4 fixture',
-              'started_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              'comparison': 'exact timestamps, labels and numeric strings; no tolerance or partial results',
-              'tiered_vm_labels_api_max_duration': args.labels_api_duration,
-              'cache_bytes': 0,
-              'proxy_health_check': {'interval_seconds': 1, 'timeout_seconds': 3, 'fall': 2, 'rise': 1},
-              'limitations': ['single PostgreSQL server, no DB promotion in this harness',
-                              'outer L4 fixture is single; production needs a redundant managed LB or fenced VIP',
-                              'loopback Moto; no real Sakura/provider qualification',
-                              'functional streaming/multipack parity; source fixture buffers export bodies and does not qualify streaming memory bounds'],
-              'migrated_sqlite': args.migrate_sqlite, 'checks': [], 'runtime': procs.runtime}
-    env = {'AWS_ACCESS_KEY_ID': 'vmtier-test', 'AWS_SECRET_ACCESS_KEY': 'vmtier-test-secret'}
-    try:
-        dsn = os.environ.get('VMTIER_TEST_POSTGRES_DSN', '')
-        parsed = urllib.parse.urlsplit(dsn)
+class _PostgresE2ERunner:
+    def __init__(self, work, args):
+        self.work = work
+        self.args = args
+        self.procs = Processes(work, args.gomaxprocs)
+        self.binary = ROOT / '.bin/vmtier'
+        self.source = None
+        self.proxy = None
+        self.schema = 'vmtier_ha_' + uuid.uuid4().hex
+        self.created = False
+        self.env = {'AWS_ACCESS_KEY_ID': 'vmtier-test', 'AWS_SECRET_ACCESS_KEY': 'vmtier-test-secret'}
+        self.report = {
+            'architecture': 'PostgreSQL catalog; two fenced serve candidates; two HAProxy gateways behind a stable L4 fixture',
+            'started_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'comparison': 'exact timestamps, labels and numeric strings; no tolerance or partial results',
+            'tiered_vm_labels_api_max_duration': args.labels_api_duration,
+            'cache_bytes': 0,
+            'proxy_health_check': {'interval_seconds': 1, 'timeout_seconds': 3, 'fall': 2, 'rise': 1},
+            'limitations': ['single PostgreSQL server, no DB promotion in this harness',
+                            'outer L4 fixture is single; production needs a redundant managed LB or fenced VIP',
+                            'loopback Moto; no real Sakura/provider qualification',
+                            'functional streaming/multipack parity; source fixture buffers export bodies and does not qualify streaming memory bounds'],
+            'migrated_sqlite': args.migrate_sqlite, 'checks': [], 'runtime': self.procs.runtime,
+        }
+
+    def sql(self, statement, isolated_schema=True):
+        result = subprocess.run(
+            [self.psql, '-XAt', '-v', 'ON_ERROR_STOP=1', '-d', self.isolated if isolated_schema else self.dsn, '-c', statement],
+            capture_output=True, text=True, timeout=15)
+        if result.returncode:
+            raise AssertionError('PostgreSQL fixture operation failed: ' + result.stderr[-3000:])
+        return result.stdout.strip()
+
+    def start_service(self, i, suffix=''):
+        return self.procs.start(
+            f'serve-{i}{suffix}',
+            [self.binary, 'serve', '-config', self.config, '-listen',
+             f'127.0.0.1:{self.rpc_ports[i]}', '-http', f'127.0.0.1:{self.http_ports[i]}'],
+            f'http://127.0.0.1:{self.http_ports[i]}/health', self.env)
+
+    def leader(self):
+        active = [i for i, process in enumerate(self.services) if process.poll() is None and
+                  metrics(self.http_ports[i]).get('vmtier_archive_leader') == 1]
+        return active[0] + 1 if len(active) == 1 else False
+
+    def state(self):
+        return json.loads(self.sql(
+            "SELECT json_build_object('generation',(SELECT generation FROM catalog_state),"
+            "'coverage',(SELECT json_agg(c ORDER BY tenant,source_id) FROM coverage c),"
+            "'window_layout',(SELECT json_agg(w ORDER BY generation) FROM windows w),"
+            "'pack_sizes',(SELECT json_agg(json_build_object('window_id',window_id,"
+            "'data_bytes',data_bytes,'index_bytes',index_bytes)) FROM packs),"
+            "'windows',(SELECT count(*) FROM windows),'packs',(SELECT count(*) FROM packs))"))
+
+    def _init_postgres_and_s3(self):
+        self.dsn = os.environ.get('VMTIER_TEST_POSTGRES_DSN', '')
+        parsed = urllib.parse.urlsplit(self.dsn)
         if parsed.scheme not in ('postgres', 'postgresql') or parsed.hostname not in ('127.0.0.1', 'localhost', '::1'):
             raise RuntimeError('VMTIER_TEST_POSTGRES_DSN must be an explicit disposable loopback PostgreSQL URI')
-        psql = executable('psql', 'PSQL', '/workspace/tools/postgres17/root/usr/lib/postgresql/17/bin/psql')
-        haproxy = executable('haproxy', 'HAPROXY', '/workspace/tools/haproxy/root/usr/sbin/haproxy')
+        self.psql = executable('psql', 'PSQL', '/workspace/tools/postgres17/root/usr/lib/postgresql/17/bin/psql')
+        self.haproxy = executable('haproxy', 'HAPROXY', '/workspace/tools/haproxy/root/usr/sbin/haproxy')
         moto = executable('moto_server', 'MOTO_SERVER', '/workspace/tools/moto-venv/bin/moto_server')
         query = urllib.parse.parse_qs(parsed.query)
-        query['options'] = [('-csearch_path=' + schema)]
+        query['options'] = [('-csearch_path=' + self.schema)]
         # search_path is accepted by lib/pq but not libpq/psql as a URI keyword.
         query.pop('search_path', None)
-        isolated = urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(query, doseq=True)))
-        env['VMTIER_POSTGRES_DSN'] = isolated
-
-        def sql(statement, isolated_schema=True):
-            result = subprocess.run([psql, '-XAt', '-v', 'ON_ERROR_STOP=1', '-d', isolated if isolated_schema else dsn,
-                                     '-c', statement], capture_output=True, text=True, timeout=15)
-            if result.returncode:
-                raise AssertionError('PostgreSQL fixture operation failed: ' + result.stderr[-3000:])
-            return result.stdout.strip()
-
-        sql('CREATE SCHEMA ' + schema, False)
-        created = True
-        binary = ROOT / '.bin/vmtier'
-        report['provenance'] = provenance()
-        report['provenance']['harness_sha256']['e2e_postgres.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-        report['environment'] = {'python': platform.python_version(), 'moto': None}
-        moto_python = Path(moto).resolve().parent / 'python'
-        if moto_python.is_file():
-            report['environment']['moto'] = subprocess.check_output(
-                [moto_python, '-c', 'from importlib.metadata import version; print(version("moto"))'], text=True).strip()
-        report['haproxy_version'] = subprocess.check_output([haproxy, '-v'], text=True).splitlines()[0]
-        endpoint = f'http://127.0.0.1:{free_port()}'
-        procs.start('moto-s3', [moto, '-H', '127.0.0.1', '-p', endpoint.rsplit(':', 1)[1]], endpoint, env)
+        self.isolated = urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(query, doseq=True)))
+        self.env['VMTIER_POSTGRES_DSN'] = self.isolated
+        self.sql('CREATE SCHEMA ' + self.schema, False)
+        self.created = True
+        self.report['provenance'] = provenance()
+        self.report['provenance']['harness_sha256']['e2e_postgres.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        self.report['environment'] = {'python': platform.python_version(), 'moto': moto_version(moto)}
+        self.report['haproxy_version'] = subprocess.check_output([self.haproxy, '-v'], text=True).splitlines()[0]
         bucket = 'vmtier-ha-test'
-        with HTTP.open(urllib.request.Request(endpoint + '/' + bucket, method='PUT', data=b'')) as response:
-            response.read()
-        proxy = ObservedS3Proxy(endpoint)
-        store = {'type': 's3', 'endpoint': proxy.url, 'region': 'us-east-1', 'bucket': bucket,
-                 'prefix': 'ha', 'requests_per_second': 80, 'max_concurrent_requests': 8, 'max_queued_requests': 64}
-        ref, hot = Cluster(procs, 'reference', args.replicas), Cluster(procs, 'hot', args.replicas)
-        ref.start('full')
-        hot.start('full')
-        horizon = fixture_horizon(int(time.time() * 1000))
-        start, boundary, end = (horizon[key] for key in ('start_ms', 'boundary_ms', 'end_ms'))
-        tenants = ['1:2', '7:9']
-        for i, tenant in enumerate(tenants):
-            data = fixture(start, boundary, end, i)
-            if args.migrate_sqlite and i == 0:
+        endpoint = start_moto_bucket(self.procs, moto, bucket, self.env)
+        self.proxy = ObservedS3Proxy(endpoint)
+        self.store = {
+            'type': 's3', 'endpoint': self.proxy.url, 'region': 'us-east-1', 'bucket': bucket,
+            'prefix': 'ha', 'requests_per_second': 80, 'max_concurrent_requests': 8, 'max_queued_requests': 64,
+        }
+
+    def _seed_clusters_and_catalog(self):
+        self.ref = Cluster(self.procs, 'reference', self.args.replicas)
+        self.hot = Cluster(self.procs, 'hot', self.args.replicas)
+        self.ref.start('full')
+        self.hot.start('full')
+        self.horizon = fixture_horizon(int(time.time() * 1000))
+        self.start, self.boundary, self.end = (self.horizon[key] for key in ('start_ms', 'boundary_ms', 'end_ms'))
+        self.tenants = ['1:2', '7:9']
+        for i, tenant in enumerate(self.tenants):
+            data = fixture(self.start, self.boundary, self.end, i)
+            if self.args.migrate_sqlite and i == 0:
                 # A real source-verified empty window must survive migration.
                 data = [(labels, [(stamp, value) for stamp, value in samples
-                                  if stamp >= start + horizon['window_ms']]) for labels, samples in data]
-            remote_write(ref.insert, tenant, data)
-            remote_write(hot.insert, tenant, data)
-        ref.flush()
-        hot.flush()
-        report['fixture'] = dict(horizon, tenants=tenants, vm_storage_replicas=args.replicas)
-        report['fixture']['max_pack_blocks'] = args.pack_max_blocks or 100000
-        empty_tenant = tenants[0] if args.migrate_sqlite else None
-        source = ControlledSource(hot.select)
-        cfg = {'store': store, 'catalog': {'type': 'postgres', 'dsn_env': 'VMTIER_POSTGRES_DSN', 'id': 'ha-e2e'},
-               'tenants': tenants, 'sources': [{'id': 'hot', 'url': source.url}],
-               'archive_age': f'{horizon["archive_age_ms"]}ms', 'hot_retention': '240h', 'lateness': '30m',
-               'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True, 'coverage_start_ms': start, 'cache_bytes': 0,
-               'service': {'archive_interval': '100ms', 'archive_lease_ttl': '3s', 'max_replicas': 2}}
-        if args.pack_max_blocks:
-            cfg['max_pack_blocks'] = args.pack_max_blocks
-        config = work / 'config.json'
-        config.write_text(json.dumps(cfg, indent=2) + '\n')
-        imported = source_snapshot = None
-        if args.migrate_sqlite:
-            sqlite_dir = work / 'sqlite-source'
-            sqlite_config = work / 'sqlite-source.json'
-            sqlite_cfg = json.loads(json.dumps(cfg))
-            sqlite_cfg['catalog'] = {'type': 'sqlite', 'path': str(sqlite_dir), 'id': 'ha-sqlite-source'}
-            sqlite_cfg['service'] = {'archive_interval': '100ms'}
-            sqlite_config.write_text(json.dumps(sqlite_cfg, indent=2) + '\n')
-            procs.command_stats([binary, 'catalog-init', '-backend', 'sqlite', '-config', sqlite_config,
-                                 '-path', sqlite_dir, '-id', 'ha-sqlite-source'], work / 'sqlite-init.log', env)
-            sqlite_rpc, sqlite_http = free_port(), free_port()
-            source.unavailable_tenants = {tenants[1]}
-            source.unavailable = False
-            sqlite_owner = procs.start('sqlite-source', [binary, 'serve', '-config', sqlite_config,
-                                        '-listen', f'127.0.0.1:{sqlite_rpc}', '-http', f'127.0.0.1:{sqlite_http}'],
-                                        f'http://127.0.0.1:{sqlite_http}/health', env)
-            wait_until(lambda: snapshot(sqlite_dir / 'catalog.db')['state']['generation'] == 3,
-                       'SQLite partial-prefix publication')
-            procs.stop(sqlite_owner)
-            assert sqlite_owner.returncode == 0
-            source_snapshot = snapshot(sqlite_dir / 'catalog.db')
-            source.unavailable = True
-            puts_before = proxy.snapshot()['put_requests']
-            procs.command_stats([binary, 'catalog-import-postgres', '-config', config, '-from', sqlite_dir,
-                                 '-source-id', 'ha-sqlite-source'], work / 'sqlite-to-postgres-import.log', env)
-            imported = json.loads(sql("SELECT json_build_object('state',(SELECT row_to_json(s) FROM catalog_state s),"
-                                      "'coverage',(SELECT json_agg(c) FROM coverage c),"
-                                      "'windows',(SELECT json_agg(w) FROM windows w),"
-                                      "'packs',(SELECT json_agg(p) FROM packs p))"))
-            compare(normalized_catalog(source_snapshot), normalized_catalog(imported), 'SQLite import portable metadata')
-            assert imported['state']['catalog_id'] == 'ha-e2e' != source_snapshot['state']['catalog_id']
-            layout = assert_fixture_layout(imported['windows'], len(imported['packs']), start, boundary,
-                                           horizon['window_ms'], tenants[:1], empty_tenant, bool(args.pack_max_blocks))
-            assert int(sql('SELECT count(*) FROM object_keys')) == 2 * len(imported['packs'])
-            procs.command_stats([binary, 'verify', '-config', config], work / 'verify-imported-payloads.log', env)
-            assert proxy.snapshot()['put_requests'] == puts_before
-            assert snapshot(sqlite_dir / 'catalog.db') == source_snapshot
-            report['migration'] = {'source_id': 'ha-sqlite-source', 'destination_id': 'ha-e2e',
-                                   'preserved_generation': 3, 'preserved_windows': 3, 'preserved_packs': layout['packs'],
-                                   'preserved_empty_windows': layout['empty_windows'], 'additional_blob_puts': 0,
-                                   'pack_layout': layout,
-                                   'portable_metadata_equal': True, 'payload_verification': 'passed'}
-            report['checks'].append('stopped SQLite owner imports into a new PostgreSQL identity with identical contract, locator, coverage, digests and refs; verified empty window and payloads preserved without blob PUTs')
+                                  if stamp >= self.start + self.horizon['window_ms']]) for labels, samples in data]
+            remote_write(self.ref.insert, tenant, data)
+            remote_write(self.hot.insert, tenant, data)
+        self.ref.flush()
+        self.hot.flush()
+        self.report['fixture'] = dict(self.horizon, tenants=self.tenants, vm_storage_replicas=self.args.replicas)
+        self.report['fixture']['max_pack_blocks'] = self.args.pack_max_blocks or 100000
+        self.empty_tenant = self.tenants[0] if self.args.migrate_sqlite else None
+        self.source = ControlledSource(self.hot.select)
+        self.cfg = {
+            'store': self.store, 'catalog': {'type': 'postgres', 'dsn_env': 'VMTIER_POSTGRES_DSN', 'id': 'ha-e2e'},
+            'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': self.source.url}],
+            'archive_age': f'{self.horizon["archive_age_ms"]}ms', 'hot_retention': '240h', 'lateness': '30m',
+            'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True, 'coverage_start_ms': self.start,
+            'cache_bytes': 0, 'service': {'archive_interval': '100ms', 'archive_lease_ttl': '3s', 'max_replicas': 2},
+        }
+        if self.args.pack_max_blocks:
+            self.cfg['max_pack_blocks'] = self.args.pack_max_blocks
+        self.config = self.work / 'config.json'
+        self.config.write_text(json.dumps(self.cfg, indent=2) + '\n')
+        self.source_snapshot = None
+        if self.args.migrate_sqlite:
+            self._import_sqlite_catalog()
         else:
-            procs.command_stats([binary, 'catalog-init', '-backend', 'postgres', '-config', config, '-id', 'ha-e2e'],
-                                work / 'catalog-init.log', env)
-        rpc_ports, http_ports = [free_port(), free_port()], [free_port(), free_port()]
-        services = []
+            self.procs.command_stats([self.binary, 'catalog-init', '-backend', 'postgres', '-config', self.config, '-id', 'ha-e2e'],
+                                     self.work / 'catalog-init.log', self.env)
 
-        def start_service(i, suffix=''):
-            return procs.start(f'serve-{i}{suffix}', [binary, 'serve', '-config', config, '-listen',
-                               f'127.0.0.1:{rpc_ports[i]}', '-http', f'127.0.0.1:{http_ports[i]}'],
-                               f'http://127.0.0.1:{http_ports[i]}/health', env)
+    def _import_sqlite_catalog(self):
+        self.sqlite_dir = self.work / 'sqlite-source'
+        sqlite_config = self.work / 'sqlite-source.json'
+        sqlite_cfg = json.loads(json.dumps(self.cfg))
+        sqlite_cfg['catalog'] = {'type': 'sqlite', 'path': str(self.sqlite_dir), 'id': 'ha-sqlite-source'}
+        sqlite_cfg['service'] = {'archive_interval': '100ms'}
+        sqlite_config.write_text(json.dumps(sqlite_cfg, indent=2) + '\n')
+        self.procs.command_stats([self.binary, 'catalog-init', '-backend', 'sqlite', '-config', sqlite_config,
+                                  '-path', self.sqlite_dir, '-id', 'ha-sqlite-source'],
+                                 self.work / 'sqlite-init.log', self.env)
+        sqlite_rpc, sqlite_http = free_port(), free_port()
+        self.source.unavailable_tenants = {self.tenants[1]}
+        self.source.unavailable = False
+        sqlite_owner = self.procs.start(
+            'sqlite-source',
+            [self.binary, 'serve', '-config', sqlite_config,
+             '-listen', f'127.0.0.1:{sqlite_rpc}', '-http', f'127.0.0.1:{sqlite_http}'],
+            f'http://127.0.0.1:{sqlite_http}/health', self.env)
+        wait_until(lambda: snapshot(self.sqlite_dir / 'catalog.db')['state']['generation'] == 3,
+                   'SQLite partial-prefix publication')
+        self.procs.stop(sqlite_owner)
+        assert sqlite_owner.returncode == 0
+        self.source_snapshot = snapshot(self.sqlite_dir / 'catalog.db')
+        self.source.unavailable = True
+        puts_before = self.proxy.snapshot()['put_requests']
+        self.procs.command_stats([self.binary, 'catalog-import-postgres', '-config', self.config,
+                                  '-from', self.sqlite_dir, '-source-id', 'ha-sqlite-source'],
+                                 self.work / 'sqlite-to-postgres-import.log', self.env)
+        imported = json.loads(self.sql(
+            "SELECT json_build_object('state',(SELECT row_to_json(s) FROM catalog_state s),"
+            "'coverage',(SELECT json_agg(c) FROM coverage c),"
+            "'windows',(SELECT json_agg(w) FROM windows w),"
+            "'packs',(SELECT json_agg(p) FROM packs p))"))
+        compare(normalized_catalog(self.source_snapshot), normalized_catalog(imported), 'SQLite import portable metadata')
+        assert imported['state']['catalog_id'] == 'ha-e2e' != self.source_snapshot['state']['catalog_id']
+        layout = assert_fixture_layout(imported['windows'], len(imported['packs']), self.start, self.boundary,
+                                       self.horizon['window_ms'], self.tenants[:1], self.empty_tenant,
+                                       bool(self.args.pack_max_blocks))
+        assert int(self.sql('SELECT count(*) FROM object_keys')) == 2 * len(imported['packs'])
+        self.procs.command_stats([self.binary, 'verify', '-config', self.config],
+                                 self.work / 'verify-imported-payloads.log', self.env)
+        assert self.proxy.snapshot()['put_requests'] == puts_before
+        assert snapshot(self.sqlite_dir / 'catalog.db') == self.source_snapshot
+        self.report['migration'] = {
+            'source_id': 'ha-sqlite-source', 'destination_id': 'ha-e2e',
+            'preserved_generation': 3, 'preserved_windows': 3, 'preserved_packs': layout['packs'],
+            'preserved_empty_windows': layout['empty_windows'], 'additional_blob_puts': 0,
+            'pack_layout': layout,
+            'portable_metadata_equal': True, 'payload_verification': 'passed',
+        }
+        self.report['checks'].append('stopped SQLite owner imports into a new PostgreSQL identity with identical contract, locator, coverage, digests and refs; verified empty window and payloads preserved without blob PUTs')
 
-        def leader():
-            active = [i for i, process in enumerate(services) if process.poll() is None and
-                      metrics(http_ports[i]).get('vmtier_archive_leader') == 1]
-            return active[0] + 1 if len(active) == 1 else False
-
-        def state():
-            return json.loads(sql("SELECT json_build_object('generation',(SELECT generation FROM catalog_state),"
-                                  "'coverage',(SELECT json_agg(c ORDER BY tenant,source_id) FROM coverage c),"
-                                  "'window_layout',(SELECT json_agg(w ORDER BY generation) FROM windows w),"
-                                  "'pack_sizes',(SELECT json_agg(json_build_object('window_id',window_id,"
-                                  "'data_bytes',data_bytes,'index_bytes',index_bytes)) FROM packs),"
-                                  "'windows',(SELECT count(*) FROM windows),'packs',(SELECT count(*) FROM packs))"))
-
-        services.extend(start_service(i) for i in range(2))
-        active = wait_until(leader, 'one archiver lease holder') - 1
-        source.unavailable_tenants = {tenants[1]}
-        source.unavailable = False
-        wait_until(lambda: state()['generation'] == 3, 'healthy tenant coverage while other source is unavailable')
-        before = state()
-        initial_token = int(sql('SELECT token FROM archive_lease'))
+    def _verify_archiver_failover(self):
+        self.rpc_ports, self.http_ports = [free_port(), free_port()], [free_port(), free_port()]
+        self.services = [self.start_service(i) for i in range(2)]
+        active = wait_until(self.leader, 'one archiver lease holder') - 1
+        self.source.unavailable_tenants = {self.tenants[1]}
+        self.source.unavailable = False
+        wait_until(lambda: self.state()['generation'] == 3, 'healthy tenant coverage while other source is unavailable')
+        before = self.state()
+        initial_token = int(self.sql('SELECT token FROM archive_lease'))
         assert before['windows'] == 3
-        assert_fixture_layout(before['window_layout'], before['packs'], start, boundary,
-                              horizon['window_ms'], tenants[:1], empty_tenant, bool(args.pack_max_blocks))
+        assert_fixture_layout(before['window_layout'], before['packs'], self.start, self.boundary,
+                              self.horizon['window_ms'], self.tenants[:1], self.empty_tenant,
+                              bool(self.args.pack_max_blocks))
         # No Cold retention is configured, so every stream starts at the coverage origin.
-        compare([{'tenant': tenant, 'source_id': 'hot', 'start_ms': start, 'end_ms': boundary if i == 0 else start}
-                 for i, tenant in enumerate(tenants)], coverage_ranges(before['coverage']), 'partial stream coverage')
+        compare([{'tenant': tenant, 'source_id': 'hot', 'start_ms': self.start, 'end_ms': self.boundary if i == 0 else self.start}
+                 for i, tenant in enumerate(self.tenants)], coverage_ranges(before['coverage']), 'partial stream coverage')
         assert_stream_totals(before['coverage'], before['window_layout'], before['pack_sizes'])
         began = time.monotonic()
-        services[active].kill()
-        services[active].wait(timeout=5)
-        source.unavailable_tenants.clear()
-        successor = wait_until(leader, 'lease expiry and successor acquisition', 15) - 1
+        self.services[active].kill()
+        self.services[active].wait(timeout=5)
+        self.source.unavailable_tenants.clear()
+        successor = wait_until(self.leader, 'lease expiry and successor acquisition', 15) - 1
         assert successor != active
-        successor_token = int(sql('SELECT token FROM archive_lease'))
+        successor_token = int(self.sql('SELECT token FROM archive_lease'))
         assert successor_token > initial_token
-        wait_ready(services[successor], http_ports[successor], work)
-        assert state()['generation'] == 6
-        report['archiver_takeover'] = {'seconds_to_complete_remaining_windows': time.monotonic() - began,
-                                       'generation_before': 3, 'generation_after': 6, 'lease_ttl_seconds': 3,
-                                       'fencing_token_before': initial_token, 'fencing_token_after': successor_token}
-        report['checks'].append('SIGKILL lease holder during partial coverage; standby acquires expired lease and commits remaining windows exactly once')
-        services[active] = start_service(active, '-restarted')
+        wait_ready(self.services[successor], self.http_ports[successor], self.work)
+        assert self.state()['generation'] == 6
+        self.report['archiver_takeover'] = {
+            'seconds_to_complete_remaining_windows': time.monotonic() - began,
+            'generation_before': 3, 'generation_after': 6, 'lease_ttl_seconds': 3,
+            'fencing_token_before': initial_token, 'fencing_token_after': successor_token,
+        }
+        self.report['checks'].append('SIGKILL lease holder during partial coverage; standby acquires expired lease and commits remaining windows exactly once')
+        self.services[active] = self.start_service(active, '-restarted')
         for i in range(2):
-            wait_ready(services[i], http_ports[i], work)
-        stable = state()
-        assert stable['windows'] == 6
-        report['pack_layout'] = assert_fixture_layout(stable['window_layout'], stable['packs'], start, boundary,
-                                                      horizon['window_ms'], tenants, empty_tenant, bool(args.pack_max_blocks))
-        compare([{'tenant': tenant, 'source_id': 'hot', 'start_ms': start, 'end_ms': boundary} for tenant in tenants],
-                coverage_ranges(stable['coverage']), 'complete stream coverage')
+            wait_ready(self.services[i], self.http_ports[i], self.work)
+        self.stable = self.state()
+        assert self.stable['windows'] == 6
+        self.report['pack_layout'] = assert_fixture_layout(
+            self.stable['window_layout'], self.stable['packs'], self.start, self.boundary,
+            self.horizon['window_ms'], self.tenants, self.empty_tenant, bool(self.args.pack_max_blocks))
+        compare([{'tenant': tenant, 'source_id': 'hot', 'start_ms': self.start, 'end_ms': self.boundary} for tenant in self.tenants],
+                coverage_ranges(self.stable['coverage']), 'complete stream coverage')
         # Totals kept across the failover and the second archiver equal the packs.
-        assert_stream_totals(stable['coverage'], stable['window_layout'], stable['pack_sizes'])
+        assert_stream_totals(self.stable['coverage'], self.stable['window_layout'], self.stable['pack_sizes'])
 
+    def _verify_gateway_and_proxy_failover(self):
         # Separate HAProxy processes give one logical Cold node to vmselect.
         edge_ports, edge_processes, edge_stats = [free_port(), free_port()], [], []
         for i, port in enumerate(edge_ports):
-            path = work / f'haproxy-edge-{i}.cfg'
-            edge_stats.append(write_proxy(path, port, rpc_ports, http_ports))
-            edge_processes.append(procs.start(f'haproxy-edge-{i}', [haproxy, '-db', '-f', path]))
-        endpoint_port = free_port()
-        front = work / 'haproxy-l4-fixture.cfg'
-        front_stats = write_proxy(front, endpoint_port, edge_ports)
-        procs.start('haproxy-l4-fixture', [haproxy, '-db', '-f', front])
+            path = self.work / f'haproxy-edge-{i}.cfg'
+            edge_stats.append(write_proxy(path, port, self.rpc_ports, self.http_ports))
+            edge_processes.append(self.procs.start(f'haproxy-edge-{i}', [self.haproxy, '-db', '-f', path]))
+        self.endpoint_port = free_port()
+        front = self.work / 'haproxy-l4-fixture.cfg'
+        front_stats = write_proxy(front, self.endpoint_port, edge_ports)
+        self.procs.start('haproxy-l4-fixture', [self.haproxy, '-db', '-f', front])
         wait_until(lambda: proxy_stats(front_stats)['node0']['status'] == 'UP' and
                    proxy_stats(edge_stats[0])['node0']['status'] == 'UP', 'preferred proxy and gateway health')
         cold_select = free_port()
-        start_tiered_select(procs, 'cold-only-select', cold_select, [endpoint_port], args.labels_api_duration)
-        baseline_query = {'query': 'cold_only', 'time': (boundary - 600000) / 1000, 'timeout': '3s'}
-        expected = api(ref.select, tenants[0], 'query', baseline_query)
-        recover_query(expected, lambda: api(cold_select, tenants[0], 'query', baseline_query), 'initial stable endpoint')
+        start_tiered_select(self.procs, 'cold-only-select', cold_select, [self.endpoint_port], self.args.labels_api_duration)
+        self.baseline_query = {'query': 'cold_only', 'time': (self.boundary - 600000) / 1000, 'timeout': '3s'}
+        self.expected = api(self.ref.select, self.tenants[0], 'query', self.baseline_query)
+        recover_query(self.expected, lambda: api(cold_select, self.tenants[0], 'query', self.baseline_query), 'initial stable endpoint')
         # Prove both gateway processes can serve the same committed catalog.
-        direct_selects = []
-        for i, rpc in enumerate(rpc_ports):
+        self.direct_selects = []
+        for i, rpc in enumerate(self.rpc_ports):
             port = free_port()
-            start_tiered_select(procs, f'direct-select-{i}', port, [rpc], args.labels_api_duration)
-            direct_selects.append(port)
-            compare(expected, api(port, tenants[0], 'query', baseline_query), f'direct gateway {i}')
-        report['checks'].append('both read gateways return exact Cold results from the same catalog through independent RPC connections')
+            start_tiered_select(self.procs, f'direct-select-{i}', port, [rpc], self.args.labels_api_duration)
+            self.direct_selects.append(port)
+            compare(self.expected, api(port, self.tenants[0], 'query', self.baseline_query), f'direct gateway {i}')
+        self.report['checks'].append('both read gateways return exact Cold results from the same catalog through independent RPC connections')
 
         # Read failover is independent of leader election: HAProxy initially
         # prefers node0. Kill that gateway while stock-vmselect has live pools.
-        before_gateway_requests = metrics(http_ports[0]).get('vmtier_query_requests_total', 0)
-        compare(expected, api(cold_select, tenants[0], 'query', baseline_query), 'preferred gateway before failure')
-        assert metrics(http_ports[0]).get('vmtier_query_requests_total', 0) > before_gateway_requests
-        services[0].kill()
-        services[0].wait(timeout=5)
-        report['gateway_failover'] = recover_query(expected, lambda: api(cold_select, tenants[0], 'query', baseline_query), 'gateway loss')
-        wait_until(lambda: leader() == 2, 'surviving gateway holds archive lease', 15)
-        assert state() == stable
-        report['checks'].append('stock-vmselect reconnects to the surviving gateway at the unchanged Cold endpoint; coverage is unchanged')
+        before_gateway_requests = metrics(self.http_ports[0]).get('vmtier_query_requests_total', 0)
+        compare(self.expected, api(cold_select, self.tenants[0], 'query', self.baseline_query), 'preferred gateway before failure')
+        assert metrics(self.http_ports[0]).get('vmtier_query_requests_total', 0) > before_gateway_requests
+        self.services[0].kill()
+        self.services[0].wait(timeout=5)
+        self.report['gateway_failover'] = recover_query(
+            self.expected, lambda: api(cold_select, self.tenants[0], 'query', self.baseline_query), 'gateway loss')
+        wait_until(lambda: self.leader() == 2, 'surviving gateway holds archive lease', 15)
+        assert self.state() == self.stable
+        self.report['checks'].append('stock-vmselect reconnects to the surviving gateway at the unchanged Cold endpoint; coverage is unchanged')
         assert int(proxy_stats(front_stats)['node0']['scur']) > 0, 'proxy failure must interrupt a live client path'
         edge_processes[0].kill()
         edge_processes[0].wait(timeout=5)
-        report['proxy_failover'] = recover_query(expected, lambda: api(cold_select, tenants[0], 'query', baseline_query), 'HAProxy instance loss')
-        report['checks'].append('loss of one HAProxy instance recovers through the second proxy behind the stable L4 fixture')
-        services[0] = start_service(0, '-reader-returned')
-        wait_ready(services[0], http_ports[0], work)
+        self.report['proxy_failover'] = recover_query(
+            self.expected, lambda: api(cold_select, self.tenants[0], 'query', self.baseline_query), 'HAProxy instance loss')
+        self.report['checks'].append('loss of one HAProxy instance recovers through the second proxy behind the stable L4 fixture')
+        self.services[0] = self.start_service(0, '-reader-returned')
+        wait_ready(self.services[0], self.http_ports[0], self.work)
 
-        hot.stop()
-        hot.start('recent-only')
-        for i, tenant in enumerate(tenants):
-            remote_write(hot.insert, tenant, fixture(start, boundary, end, i), start=boundary)
-        hot.flush()
+    def _verify_differential_and_metadata(self):
+        rebuild_hot_recent(self.hot, self.tenants, self.start, self.boundary, self.end, verify_empty=False)
         top = free_port()
-        start_tiered_select(procs, 'tiered-select', top, hot.storage_read + [endpoint_port], args.labels_api_duration)
+        start_tiered_select(self.procs, 'tiered-select', top,
+                            self.hot.storage_read + [self.endpoint_port], self.args.labels_api_duration)
         count = 0
-        for tenant in tenants:
-            for label, (lo, hi) in {'cold': (start + 600000, boundary - 600000), 'hot': (boundary + 600000, end),
-                                    'boundary': (boundary - 900000, boundary + 900000)}.items():
-                for expression in expressions(boundary):
+        for tenant in self.tenants:
+            for label, (lo, hi) in {'cold': (self.start + 600000, self.boundary - 600000),
+                                    'hot': (self.boundary + 600000, self.end),
+                                    'boundary': (self.boundary - 900000, self.boundary + 900000)}.items():
+                for expression in expressions(self.boundary):
                     for method, params in [('query_range', {'query': expression, 'start': lo / 1000, 'end': hi / 1000, 'step': '60s'}),
                                            ('query', {'query': expression, 'time': hi / 1000})]:
-                        compare(api(ref.select, tenant, method, params), api(top, tenant, method, params),
+                        compare(api(self.ref.select, tenant, method, params), api(top, tenant, method, params),
                                 f'{tenant} {label} {method} {expression}')
                         count += 1
         assert count == 360
-        report['differential_checks'] = count
+        self.diff_count = count
+        self.report['differential_checks'] = count
         # A dedicated tiered client pins the gateway whose counters are sampled;
         # the public endpoint can retain pools to either healthy gateway.
         metadata_select = free_port()
-        start_tiered_select(procs, 'metadata-select', metadata_select, hot.storage_read + [rpc_ports[1]], args.labels_api_duration)
-        report['metadata_measurements'] = []
-        check_metadata(ref.select, metadata_select, http_ports[1], tenants, start, end,
-                       'uncached', cfg['cache_bytes'], report['metadata_measurements'])
-        for tenant in tenants:
+        start_tiered_select(self.procs, 'metadata-select', metadata_select,
+                            self.hot.storage_read + [self.rpc_ports[1]], self.args.labels_api_duration)
+        self.report['metadata_measurements'] = []
+        check_metadata(self.ref.select, metadata_select, self.http_ports[1], self.tenants, self.start, self.end,
+                       'uncached', self.cfg['cache_bytes'], self.report['metadata_measurements'])
+        for tenant in self.tenants:
             for path in ('labels', 'label/cold_label/values', 'label/__name__/values', 'series'):
-                params = {'start': start / 1000, 'end': end / 1000, 'match[]': '{__name__!=""}'}
-                expected_meta, actual = api(ref.select, tenant, path, params), api(top, tenant, path, params)
+                params = {'start': self.start / 1000, 'end': self.end / 1000, 'match[]': '{__name__!=""}'}
+                expected_meta, actual = api(self.ref.select, tenant, path, params), api(top, tenant, path, params)
                 if expected_meta and isinstance(expected_meta[0], str):
                     expected_meta, actual = sorted(expected_meta), sorted(actual)
                 compare(expected_meta, actual, f'{tenant} stable endpoint metadata {path}')
-        report['checks'].append('360 exact Cold/Hot/boundary queries and both tenants metadata match full-data reference after gateway/proxy failover')
+        self.report['checks'].append('360 exact Cold/Hot/boundary queries and both tenants metadata match full-data reference after gateway/proxy failover')
 
-        for port in direct_selects:
-            recover_query(expected, lambda port=port: api(port, tenants[0], 'query', baseline_query), 'direct RPC pool after restart')
-        before_attempts = [metrics(port).get('vmtier_s3_attempts_total', 0) for port in http_ports]
-        before_proxy = proxy.snapshot()
-        proxy.unavailable.set()
+    def _verify_s3_budget_and_finalize(self):
+        for port in self.direct_selects:
+            recover_query(self.expected, lambda port=port: api(port, self.tenants[0], 'query', self.baseline_query),
+                          'direct RPC pool after restart')
+        before_attempts = [metrics(port).get('vmtier_s3_attempts_total', 0) for port in self.http_ports]
+        before_proxy = self.proxy.snapshot()
+        self.proxy.unavailable.set()
         try:
             def failing_query(i):
                 return assert_running_blob_failure(
-                    lambda: api(direct_selects[i], tenants[0], 'query', dict(baseline_query, timeout='8s')),
-                    services[i], lambda: metrics(http_ports[i]), 'VMTierInjectedBlobOutage')
+                    lambda: api(self.direct_selects[i], self.tenants[0], 'query', dict(self.baseline_query, timeout='8s')),
+                    self.services[i], lambda: metrics(self.http_ports[i]), 'VMTierInjectedBlobOutage')
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 outage_evidence = list(pool.map(failing_query, range(2)))
         finally:
-            proxy.unavailable.clear()
-        attempted = [metrics(port).get('vmtier_s3_attempts_total', 0) - before_attempts[i] for i, port in enumerate(http_ports)]
-        failed_gets = proxy.snapshot()['unavailable_get_requests'] - before_proxy['unavailable_get_requests']
+            self.proxy.unavailable.clear()
+        attempted = [metrics(port).get('vmtier_s3_attempts_total', 0) - before_attempts[i]
+                     for i, port in enumerate(self.http_ports)]
+        failed_gets = self.proxy.snapshot()['unavailable_get_requests'] - before_proxy['unavailable_get_requests']
         assert all(value >= 2 for value in attempted), f'SDK retries not observed for both clients: {attempted}'
         assert sum(attempted) == failed_gets, (attempted, failed_gets)
-        for port in direct_selects:
-            compare(expected, api(port, tenants[0], 'query', baseline_query), 'S3 recovery')
-        observation = proxy.admission_measurement()
+        for port in self.direct_selects:
+            compare(self.expected, api(port, self.tenants[0], 'query', self.baseline_query), 'S3 recovery')
+        observation = self.proxy.admission_measurement()
         # Proxy handler completion can trail body delivery very briefly. Allow
         # two handlers of measurement skew. These are observed workload bounds;
         # config unit tests independently verify static per-process division.
-        assert observation['peak_proxy_inflight'] <= store['max_concurrent_requests'] + 2, observation
-        assert observation['max_attempts_in_sliding_second'] <= store['requests_per_second'] + store['max_concurrent_requests'] + 2, observation
-        report['s3_budget'] = {'cluster': {k: store[k] for k in ('requests_per_second', 'max_concurrent_requests', 'max_queued_requests')},
-                               'max_replicas': 2, 'per_process': {'requests_per_second': 40, 'max_concurrent_requests': 4, 'max_queued_requests': 32},
-                               'outage_attempts_per_process_including_retries': attempted, 'proxy_failed_gets': failed_gets,
-                               'outage_queries': outage_evidence,
-                               'scope': 'observed workload bounds, not a saturation proof; static allocation is also covered by config tests',
-                               'measurement_tolerance': '2 handler completions for concurrency; concurrency+2 arrivals for one-second transport jitter', **observation}
-        report['checks'].append('both candidates S3 retries pass transport admission; summed admitted attempts equal observed failed GETs and aggregate observed rate/concurrency stay within stated bounds')
-        assert state() == stable
-        if args.migrate_sqlite:
-            assert snapshot(sqlite_dir / 'catalog.db') == source_snapshot
-            report['migration']['source_unchanged_after_postgres_advance'] = True
-            report['migration']['post_cutover_differential_checks'] = count
-            report['checks'].append('PostgreSQL catch-up and exact queries succeed after Hot old data removal; stopped SQLite source remains unchanged')
-        report['catalog'] = stable
-        report['s3_compatibility_proxy'] = proxy.snapshot()
-        assert report['s3_compatibility_proxy']['conditional_requests_rejected'] == 0
-        assert report['s3_compatibility_proxy']['bad_content_md5'] == 0
-        assert int(time.time() * 1000) < horizon['next_eligible_at_ms']
-        report['status'] = 'passed'
-    except Exception as error:
-        report['status'], report['failure'] = 'failed', str(error)
-        if isinstance(error, urllib.error.HTTPError):
-            report['failure_http'] = {'status': error.code, 'url': error.url,
-                                      'body': error.read().decode(errors='replace')}
-        raise
-    finally:
-        procs.close()
-        if source:
-            source.close()
-        if proxy:
-            proxy.close()
-        if created:
-            try:
-                sql('DROP SCHEMA ' + schema + ' CASCADE', False)
-            except Exception as error:
-                report['cleanup_failure'] = str(error)
-                report['status'] = 'failed'
-        report['recorded_at_utc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        (work / 'results.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
-        print(json.dumps({k: v for k, v in report.items() if k not in ('runtime', 'provenance')}, indent=2))
-        if 'cleanup_failure' in report and 'failure' not in report:
-            raise RuntimeError('Test schema cleanup failed; see results.json')
+        assert observation['peak_proxy_inflight'] <= self.store['max_concurrent_requests'] + 2, observation
+        assert observation['max_attempts_in_sliding_second'] <= (
+            self.store['requests_per_second'] + self.store['max_concurrent_requests'] + 2), observation
+        self.report['s3_budget'] = {
+            'cluster': {k: self.store[k] for k in ('requests_per_second', 'max_concurrent_requests', 'max_queued_requests')},
+            'max_replicas': 2,
+            'per_process': {'requests_per_second': 40, 'max_concurrent_requests': 4, 'max_queued_requests': 32},
+            'outage_attempts_per_process_including_retries': attempted, 'proxy_failed_gets': failed_gets,
+            'outage_queries': outage_evidence,
+            'scope': 'observed workload bounds, not a saturation proof; static allocation is also covered by config tests',
+            'measurement_tolerance': '2 handler completions for concurrency; concurrency+2 arrivals for one-second transport jitter',
+            **observation,
+        }
+        self.report['checks'].append('both candidates S3 retries pass transport admission; summed admitted attempts equal observed failed GETs and aggregate observed rate/concurrency stay within stated bounds')
+        assert self.state() == self.stable
+        if self.args.migrate_sqlite:
+            assert snapshot(self.sqlite_dir / 'catalog.db') == self.source_snapshot
+            self.report['migration']['source_unchanged_after_postgres_advance'] = True
+            self.report['migration']['post_cutover_differential_checks'] = self.diff_count
+            self.report['checks'].append('PostgreSQL catch-up and exact queries succeed after Hot old data removal; stopped SQLite source remains unchanged')
+        self.report['catalog'] = self.stable
+        self.report['s3_compatibility_proxy'] = self.proxy.snapshot()
+        assert self.report['s3_compatibility_proxy']['conditional_requests_rejected'] == 0
+        assert self.report['s3_compatibility_proxy']['bad_content_md5'] == 0
+        assert int(time.time() * 1000) < self.horizon['next_eligible_at_ms']
+        self.report['status'] = 'passed'
+
+    def run(self):
+        try:
+            self._init_postgres_and_s3()
+            self._seed_clusters_and_catalog()
+            self._verify_archiver_failover()
+            self._verify_gateway_and_proxy_failover()
+            self._verify_differential_and_metadata()
+            self._verify_s3_budget_and_finalize()
+        except Exception as error:
+            self.report['status'], self.report['failure'] = 'failed', str(error)
+            if isinstance(error, urllib.error.HTTPError):
+                self.report['failure_http'] = {
+                    'status': error.code, 'url': error.url,
+                    'body': error.read().decode(errors='replace'),
+                }
+            raise
+        finally:
+            self.procs.close()
+            if self.source:
+                self.source.close()
+            if self.proxy:
+                self.proxy.close()
+            if self.created:
+                try:
+                    self.sql('DROP SCHEMA ' + self.schema + ' CASCADE', False)
+                except Exception as error:
+                    self.report['cleanup_failure'] = str(error)
+                    self.report['status'] = 'failed'
+            self.report['recorded_at_utc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            (self.work / 'results.json').write_text(json.dumps(self.report, indent=2, sort_keys=True) + '\n')
+            print(json.dumps({k: v for k, v in self.report.items() if k not in ('runtime', 'provenance')}, indent=2))
+            if 'cleanup_failure' in self.report and 'failure' not in self.report:
+                raise RuntimeError('Test schema cleanup failed; see results.json')
+
+
+def run(work, args):
+    _PostgresE2ERunner(work, args).run()
 
 
 def main():

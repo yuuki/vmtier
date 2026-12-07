@@ -50,7 +50,7 @@ func (r *Reader) RequiredEnd(now time.Time) int64 {
 	return (now.Add(-r.Age).UnixMilli() / w) * w
 }
 func (r *Reader) expectedContract() (catalog.Contract, error) {
-	if r.Store == nil || (r.CatalogStore == nil) == (r.Repository == nil) || r.Window.Milliseconds() <= 0 || r.Window%time.Millisecond != 0 || r.Age <= 0 || r.Age%time.Millisecond != 0 || r.LatenessMS < 0 || r.Age.Milliseconds() <= r.LatenessMS || len(r.Sources) == 0 || len(r.Tenants) == 0 || len(r.SourceFingerprints) != len(r.Sources) || r.CoverageStart < 0 || r.DedupMS <= 0 || r.MaxQueryBytes < 0 || r.CacheBytes < 0 {
+	if !r.validConfig() {
 		return catalog.Contract{}, errors.New("invalid Cold reader configuration")
 	}
 	want := catalog.Contract{CoverageStart: r.CoverageStart, WindowMS: r.Window.Milliseconds(), DedupMS: r.DedupMS, AgeMS: r.Age.Milliseconds(), LatenessMS: r.LatenessMS}
@@ -69,6 +69,19 @@ func (r *Reader) expectedContract() (catalog.Contract, error) {
 		want.Sources = append(want.Sources, catalog.Source{ID: source, Fingerprint: r.SourceFingerprints[source]})
 	}
 	return want, nil
+}
+
+func (r *Reader) validConfig() bool {
+	if r.Store == nil || (r.CatalogStore == nil) == (r.Repository == nil) {
+		return false
+	}
+	if r.Window.Milliseconds() <= 0 || r.Window%time.Millisecond != 0 || r.Age <= 0 || r.Age%time.Millisecond != 0 || r.LatenessMS < 0 || r.Age.Milliseconds() <= r.LatenessMS {
+		return false
+	}
+	if len(r.Sources) == 0 || len(r.Tenants) == 0 || len(r.SourceFingerprints) != len(r.Sources) {
+		return false
+	}
+	return r.CoverageStart >= 0 && r.DedupMS > 0 && r.MaxQueryBytes >= 0 && r.CacheBytes >= 0
 }
 
 func (r *Reader) Catalog(ctx context.Context) (*catalog.Manifest, error) {

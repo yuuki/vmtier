@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -58,25 +59,39 @@ func run(args []string) error {
 	}
 }
 
+type configuredOptions struct {
+	file, listen, httpAddr string
+	start, end             int64
+}
+
+func parseConfiguredOptions(args []string) (configuredOptions, error) {
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	var opt configuredOptions
+	fs.StringVar(&opt.file, "config", "", "JSON configuration")
+	fs.Int64Var(&opt.start, "start", 0, "inclusive epoch milliseconds")
+	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds")
+	fs.StringVar(&opt.listen, "listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
+	fs.StringVar(&opt.httpAddr, "http", "127.0.0.1:8490", "health and metrics listener")
+	if err := fs.Parse(args[1:]); err != nil {
+		return opt, err
+	}
+	if fs.NArg() != 0 {
+		return opt, errors.New("unexpected positional arguments")
+	}
+	return opt, nil
+}
+
 // runConfigured runs the operations configured by -config FILE. A SQLite
 // catalog supports only offline inspect and verify, and a PostgreSQL catalog
 // only online inspect and verify.
 func runConfigured(args []string) error {
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	file := fs.String("config", "", "JSON configuration")
-	start := fs.Int64("start", 0, "inclusive epoch milliseconds")
-	end := fs.Int64("end", 0, "exclusive epoch milliseconds")
-	listen := fs.String("listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
-	httpAddr := fs.String("http", "127.0.0.1:8490", "health and metrics listener")
-	if e := fs.Parse(args[1:]); e != nil {
-		return e
+	opt, err := parseConfiguredOptions(args)
+	if err != nil {
+		return err
 	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected positional arguments")
-	}
-	c, e := config.Read(*file)
-	if e != nil {
-		return e
+	c, err := config.Read(opt.file)
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -86,34 +101,38 @@ func runConfigured(args []string) error {
 	if c.Catalog.Type == "postgres" {
 		return runPostgresMaintenance(ctx, args[0], c)
 	}
-	cs, e := c.OpenCatalog()
-	if e != nil {
-		return e
+	return runJSONConfigured(ctx, args[0], c, opt)
+}
+
+func runJSONConfigured(ctx context.Context, operation string, c *config.Config, opt configuredOptions) error {
+	cs, err := c.OpenCatalog()
+	if err != nil {
+		return err
 	}
 	if closer, ok := cs.(interface{ Close() error }); ok {
 		defer closer.Close()
 	}
-	if args[0] == "inspect" {
+	if operation == "inspect" {
 		m, _, err := catalog.Load(ctx, cs)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(m)
 	}
-	s, e := c.OpenBlobs()
-	if e != nil {
-		return e
+	s, err := c.OpenBlobs()
+	if err != nil {
+		return err
 	}
 	if closer, ok := s.(interface{ Close() error }); ok {
 		defer closer.Close()
 	}
-	switch args[0] {
+	switch operation {
 	case "archive":
-		return runArchive(ctx, c, s, cs, *start, *end)
+		return runArchive(ctx, c, s, cs, opt.start, opt.end)
 	case "verify":
 		return runVerify(ctx, s, cs)
 	case "gateway":
-		return runGateway(ctx, c, s, cs, *listen, *httpAddr)
+		return runGateway(ctx, c, s, cs, opt.listen, opt.httpAddr)
 	}
 	return nil
 }
@@ -185,23 +204,29 @@ func runVerify(ctx context.Context, s objectstore.BlobStore, cs catalog.Store) e
 }
 
 func verifyEntry(ctx context.Context, s objectstore.BlobStore, entry catalog.Entry) error {
-	b, e := s.Get(ctx, entry.IndexKey)
-	if e != nil {
-		return e
+	b, err := s.Get(ctx, entry.IndexKey)
+	if err != nil {
+		return err
 	}
 	if pack.Sum(b) != entry.IndexSHA256 {
 		return errors.New("index checksum mismatch")
 	}
-	idx, e := pack.ParseIndex(b, pack.Limits{})
-	if e != nil {
-		return e
+	idx, err := pack.ParseIndex(b, pack.Limits{})
+	if err != nil {
+		return err
 	}
 	if idx.Tenant.String() != entry.Tenant || idx.Start != entry.Start || idx.End != entry.End {
 		return errors.New("index/catalog mismatch")
 	}
-	data, e := s.Get(ctx, entry.DataKey)
-	if e != nil {
-		return e
+	return verifyPackData(ctx, s, entry.DataKey, idx)
+}
+
+// verifyPackData fetches a pack payload, verifies its length and SHA-256
+// against idx, and decodes every block.
+func verifyPackData(ctx context.Context, blobs objectstore.BlobStore, dataKey string, idx *pack.Index) error {
+	data, err := blobs.Get(ctx, dataKey)
+	if err != nil {
+		return err
 	}
 	if int64(len(data)) != idx.Size || pack.Sum(data) != idx.SHA256 {
 		return errors.New("pack size/checksum mismatch")
@@ -222,12 +247,25 @@ func loadPackBlocks(idx *pack.Index, data []byte) error {
 	return nil
 }
 
+func newRPCServer(listen string, api *gateway.API) (*vmselectapi.Server, error) {
+	return vmselectapi.NewServer(listen, api, vmselectapi.Limits{
+		MaxConcurrentRequests:         8,
+		MaxQueueDuration:              0,
+		MaxQueueDurationFlagName:      "vmtier queue timeout",
+		MaxConcurrentRequestsFlagName: "vmtier concurrency",
+	}, false)
+}
+
+func writeCoreQueryMetrics(w io.Writer, reader *cold.Reader, api *gateway.API) {
+	fmt.Fprintf(w, "vmtier_query_requests_total %d\nvmtier_query_errors_total %d\nvmtier_blocks_total %d\nvmtier_cache_hits_total %d\nvmtier_cache_misses_total %d\n", api.Requests.Load(), api.Errors.Load(), api.Blocks.Load(), reader.CacheHits.Load(), reader.CacheMisses.Load())
+}
+
 // runGateway serves the vmselect RPC and the health, readiness and metrics
 // endpoints until ctx is done.
 func runGateway(ctx context.Context, c *config.Config, s objectstore.BlobStore, cs catalog.Store, listen, httpAddr string) error {
 	reader := c.Reader(s, cs)
 	api := gateway.New(reader, c.GatewayLimits())
-	srv, e := vmselectapi.NewServer(listen, api, vmselectapi.Limits{MaxConcurrentRequests: 8, MaxQueueDuration: 0, MaxQueueDurationFlagName: "vmtier queue timeout", MaxConcurrentRequestsFlagName: "vmtier concurrency"}, false)
+	srv, e := newRPCServer(listen, api)
 	if e != nil {
 		return e
 	}
@@ -276,7 +314,7 @@ func gatewayMux(c *config.Config, s objectstore.BlobStore, reader *cold.Reader, 
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		fmt.Fprintf(w, "vmtier_query_requests_total %d\nvmtier_query_errors_total %d\nvmtier_blocks_total %d\nvmtier_cache_hits_total %d\nvmtier_cache_misses_total %d\n", api.Requests.Load(), api.Errors.Load(), api.Blocks.Load(), reader.CacheHits.Load(), reader.CacheMisses.Load()) //nolint:gosec // G705: text/plain exposition of counters.
+		writeCoreQueryMetrics(w, reader, api)
 		if st, ok := s.(interface{ Stats() objectstore.Snapshot }); ok {
 			v := st.Stats()
 			fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\n", v.Gets, v.RangeGets, v.DownloadedBytes, v.Puts)
@@ -291,54 +329,73 @@ func gatewayMux(c *config.Config, s objectstore.BlobStore, reader *cold.Reader, 
 		}
 		fmt.Fprintf(w, "vmtier_ready %d\n", ready)
 		for t, end := range coverage {
-			fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds()) //nolint:gosec // G705: text/plain exposition; tenants are validated account:project IDs.
+			fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
 		}
 	})
 	return mux
 }
 
+type catalogOptions struct {
+	path, id, backend, configuration, addr string
+	narg                                   int
+}
+
+func parseCatalogOptions(args []string) (catalogOptions, error) {
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	var opt catalogOptions
+	fs.StringVar(&opt.path, "path", "", "persistent local catalog directory")
+	fs.StringVar(&opt.id, "id", "", "pinned catalog identity")
+	fs.StringVar(&opt.backend, "backend", "json", "catalog-init backend: json, sqlite or postgres")
+	fs.StringVar(&opt.configuration, "config", "", "validated policy/blob configuration for catalog initialization")
+	fs.StringVar(&opt.addr, "http", "127.0.0.1:8491", "catalog API listener (trusted network)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return opt, err
+	}
+	opt.narg = fs.NArg()
+	return opt, nil
+}
+
 // Catalog state is initialized explicitly and never recreated on service restart.
 func runCatalog(args []string) error {
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	path := fs.String("path", "", "persistent local catalog directory")
-	id := fs.String("id", "", "pinned catalog identity")
-	backend := fs.String("backend", "json", "catalog-init backend: json, sqlite or postgres")
-	configuration := fs.String("config", "", "validated policy/blob configuration for catalog initialization")
-	addr := fs.String("http", "127.0.0.1:8491", "catalog API listener (trusted network)")
-	if err := fs.Parse(args[1:]); err != nil {
+	opt, err := parseCatalogOptions(args)
+	if err != nil {
 		return err
 	}
-	if *backend == "postgres" {
-		if args[0] != "catalog-init" || fs.NArg() != 0 || *configuration == "" || *id == "" || *path != "" {
+	if opt.backend == "postgres" {
+		if args[0] != "catalog-init" || opt.narg != 0 || opt.configuration == "" || opt.id == "" || opt.path != "" {
 			return errors.New("PostgreSQL initialization requires catalog-init -backend postgres -config FILE -id ID, with no path")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return initializePostgres(ctx, *configuration, *id)
+		return initializePostgres(ctx, opt.configuration, opt.id)
 	}
-	if fs.NArg() != 0 || *path == "" || *id == "" {
+	if opt.narg != 0 || opt.path == "" || opt.id == "" {
 		return errors.New("catalog requires -path and -id, with no positional arguments")
 	}
-	if args[0] == "catalog-init" && *backend == "sqlite" {
+	if args[0] == "catalog-init" && opt.backend == "sqlite" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return initializeSQLite(ctx, *configuration, *path, *id)
+		return initializeSQLite(ctx, opt.configuration, opt.path, opt.id)
 	}
-	if *backend != "json" || *configuration != "" {
+	if opt.backend != "json" || opt.configuration != "" {
 		return errors.New("only catalog-init supports -backend sqlite -config FILE; the catalog HTTP service uses JSON v2")
 	}
-	local, err := catalog.NewLocal(*path, *id, args[0] == "catalog-init")
+	return runJSONCatalog(args[0] == "catalog-init", opt)
+}
+
+func runJSONCatalog(initialize bool, opt catalogOptions) error {
+	local, err := catalog.NewLocal(opt.path, opt.id, initialize)
 	if err != nil {
 		return err
 	}
 	defer local.Close()
-	if args[0] == "catalog-init" {
-		slog.Info("catalog initialized", "id", *id, "path", *path)
+	if initialize {
+		slog.Info("catalog initialized", "id", opt.id, "path", opt.path)
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", *addr)
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", opt.addr)
 	if err != nil {
 		return err
 	}
@@ -346,7 +403,7 @@ func runCatalog(args []string) error {
 	defer server.Close()
 	errorsCh := make(chan error, 1)
 	go func() { errorsCh <- server.Serve(ln) }()
-	slog.Info("catalog authority started", "id", *id, "http", ln.Addr().String())
+	slog.Info("catalog authority started", "id", opt.id, "http", ln.Addr().String())
 	select {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -46,14 +46,11 @@ func validateLeaseTTL(ttl time.Duration) error {
 // beginLeaseChange imposes the same lock order as publication: catalog_state
 // first, then lease metadata. No database lock is retained during archive I/O.
 func (p *Postgres) beginLeaseChange(ctx context.Context) (*sql.Tx, error) {
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err == nil {
-		_, err = p.readStatus(ctx, tx, true)
-	}
-	if err != nil {
+	if _, err = p.readStatus(ctx, tx, true); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
@@ -244,14 +241,11 @@ func UpgradePostgres(ctx context.Context, dsn, id string) (err error) {
 		return err
 	}
 	defer p.Close()
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return err
-	}
 	// ALTER TABLE needs ACCESS EXCLUSIVE locks. Taking them first, in one
 	// order, serializes concurrent upgrades instead of letting two row locks
 	// deadlock on the table lock upgrade.

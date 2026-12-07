@@ -27,27 +27,11 @@ func ImportSQLiteToPostgres(ctx context.Context, source *SQLite, dsn, newID stri
 	if !validID(newID) || newID == source.id {
 		return nil, errors.New("PostgreSQL import requires a valid new catalog ID")
 	}
-	before, err := source.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err = validateRestoredReferences(ctx, source, before); err != nil {
-		return nil, fmt.Errorf("validate SQLite import source: %w", err)
-	}
-	// The SQLite repository has one connection. Holding this transaction also
-	// prevents an accidental same-handle publication during metadata transfer.
-	snapshot, err := source.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	snapshot, state, err := openSQLiteImportSnapshot(ctx, source)
 	if err != nil {
 		return nil, err
 	}
 	defer snapshot.Rollback()
-	state, err := readSQLiteStatus(ctx, snapshot, source.id)
-	if err != nil {
-		return nil, err
-	}
-	if !reflect.DeepEqual(before, state) {
-		return nil, errors.New("SQLite source changed during validation; stop its writer before import")
-	}
 	p, err := connectPostgres(ctx, dsn, newID)
 	if err != nil {
 		return nil, err
@@ -57,52 +41,82 @@ func ImportSQLiteToPostgres(ctx context.Context, source *SQLite, dsn, newID stri
 			_ = p.Close()
 		}
 	}()
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
+	if err = p.runImportTx(ctx, snapshot, newID, state); err != nil {
 		return nil, err
+	}
+	return p, nil
+}
+
+func openSQLiteImportSnapshot(ctx context.Context, source *SQLite) (*sql.Tx, Status, error) {
+	before, err := source.Status(ctx)
+	if err != nil {
+		return nil, Status{}, err
+	}
+	if err = validateRestoredReferences(ctx, source, before); err != nil {
+		return nil, Status{}, fmt.Errorf("validate SQLite import source: %w", err)
+	}
+	// The SQLite repository has one connection. Holding this transaction also
+	// prevents an accidental same-handle publication during metadata transfer.
+	snapshot, err := source.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, Status{}, err
+	}
+	state, err := readSQLiteStatus(ctx, snapshot, source.id)
+	if err != nil {
+		_ = snapshot.Rollback()
+		return nil, Status{}, err
+	}
+	if !reflect.DeepEqual(before, state) {
+		_ = snapshot.Rollback()
+		return nil, Status{}, errors.New("SQLite source changed during validation; stop its writer before import")
+	}
+	return snapshot, state, nil
+}
+
+func (p *Postgres) runImportTx(ctx context.Context, snapshot *sql.Tx, newID string, state Status) error {
+	tx, err := p.beginWriteTx(ctx)
+	if err != nil {
+		return err
 	}
 	defer tx.Rollback()
 	if err = p.initializeImport(ctx, tx, newID, state); err != nil {
-		return nil, err
+		return err
 	}
 	imported, err := p.copySQLiteWindows(ctx, tx, snapshot, state)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// The source writer is stopped, so its pending keys belong to attempts that
 	// can no longer publish. Copying them lets the new catalog collect them.
 	if err = p.copySQLiteLedger(ctx, tx, snapshot, state, &imported); err != nil {
-		return nil, err
+		return err
 	}
 	// Stream totals are derived: compute them from the copied packs rather
 	// than copy the source's.
 	if _, err = tx.ExecContext(ctx, streamTotalsBackfillSQL(p.table("coverage"), p.table("windows"), p.table("packs"))); err != nil {
-		return nil, err
+		return err
 	}
 	want := state
 	want.ID, want.SchemaVersion = newID, PostgreSQLSchemaVersion
 	actual, err := p.readStatus(ctx, tx, false)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !reflect.DeepEqual(actual, want) {
-		return nil, errors.New("PostgreSQL import status differs from SQLite source")
+		return errors.New("PostgreSQL import status differs from SQLite source")
 	}
 	if err = verifyPostgresImport(ctx, tx, p, state.Contract, imported); err != nil {
-		return nil, err
+		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit PostgreSQL import; inspect destination identity before retrying: %w", err)
+		return fmt.Errorf("commit PostgreSQL import; inspect destination identity before retrying: %w", err)
 	}
-	return p, nil
+	return nil
 }
 
 // initializeImport creates the destination tables and copies the catalog
 // state and stream coverage of the SQLite snapshot under the new identity.
 func (p *Postgres) initializeImport(ctx context.Context, tx *sql.Tx, newID string, state Status) error {
-	if _, err := tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresSchema, p.schema)); err != nil {
 		return fmt.Errorf("initialize PostgreSQL import destination (existing tables are not overwritten): %w", err)
 	}

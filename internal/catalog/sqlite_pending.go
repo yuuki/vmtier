@@ -68,7 +68,7 @@ func (s *SQLite) ClaimUnpublishedObjects(ctx context.Context, minAge time.Durati
 	// Claimed keys order by their last claim or deferral, unclaimed keys by
 	// their record time: a key whose deletion keeps failing moves behind the
 	// keys recorded before its last attempt and cannot starve them.
-	keys, err := sqliteLedgerKeys(ctx, tx, `SELECT object_key FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
+	keys, err := scanStringRows(ctx, tx, `SELECT object_key FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
 		deletingState, pendingState, now-minAge.Milliseconds(), retiredState, now-retiredAge(minAge).Milliseconds(), limit)
 	if err != nil {
 		return nil, err
@@ -96,23 +96,6 @@ func (s *SQLite) ClaimUnpublishedObjects(ctx context.Context, minAge time.Durati
 		return nil, err
 	}
 	return keys, nil
-}
-
-func sqliteLedgerKeys(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err = rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
 }
 
 // ForgetDeletedObjects removes claimed records after their objects are deleted.
@@ -249,27 +232,32 @@ func (s *SQLite) upgrade(ctx context.Context, from int) error {
 	if err != nil {
 		return err
 	}
-	if version == 1 {
-		// The ledger is created with its schema 3 columns.
-		if _, err = tx.ExecContext(ctx, sqlitePendingSchema+sqliteRetentionUpgrade); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE coverage SET start_ms=?`, old.Contract.CoverageStart); err != nil {
-			return err
-		}
-	} else if _, err = tx.ExecContext(ctx, sqliteObjectBytesUpgrade); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, sqliteStreamTotalsUpgrade); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs")); err != nil {
+	if err = s.upgradeFrom(ctx, tx, version, old.Contract.CoverageStart); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET schema_version=? WHERE singleton=1`, SQLiteSchemaVersion); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
+	if version == 1 {
+		// The ledger is created with its schema 3 columns.
+		if _, err := tx.ExecContext(ctx, sqlitePendingSchema+sqliteRetentionUpgrade); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE coverage SET start_ms=?`, coverageStart); err != nil {
+			return err
+		}
+	} else if _, err := tx.ExecContext(ctx, sqliteObjectBytesUpgrade); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, sqliteStreamTotalsUpgrade); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs"))
+	return err
 }
 
 var _ Retainer = (*SQLite)(nil)
@@ -336,20 +324,7 @@ func (s *SQLite) RetireWindows(ctx context.Context, retention time.Duration, lim
 // sqliteRetiredWindows reads up to limit windows that start at or before last,
 // oldest first, through the start index.
 func sqliteRetiredWindows(ctx context.Context, tx *sql.Tx, last int64, limit int) ([]retiredWindow, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE start_ms<=? ORDER BY start_ms,tenant,source_id LIMIT ?`, last, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []retiredWindow
-	for rows.Next() {
-		var w retiredWindow
-		if err = rows.Scan(&w.id, &w.tenant, &w.sourceID, &w.start, &w.end); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
+	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE start_ms<=? ORDER BY start_ms,tenant,source_id LIMIT ?`, last, limit)
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack

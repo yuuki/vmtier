@@ -187,27 +187,41 @@ func (c *Config) validateCatalog() error {
 	}
 	switch c.Catalog.Type {
 	case "local", "sqlite":
-		if c.Catalog.Path == "" || c.Catalog.URL != "" || c.Catalog.DSNEnv != "" {
-			return errors.New("local/SQLite catalog requires path and no url or dsn_env")
-		}
-		if c.Store.Type == "local" && samePath(c.Catalog.Path, c.Store.Path) {
-			return errors.New("catalog and blob directories must be distinct")
-		}
+		return c.validateLocalCatalog()
 	case "http":
-		u, err := url.Parse(c.Catalog.URL)
-		if err != nil || !isHTTPBaseURL(u) || (u.Path != "" && u.Path != "/") || c.Catalog.Path != "" || c.Catalog.DSNEnv != "" {
-			return errors.New("HTTP catalog requires an origin URL without credentials/path/query/fragment and no path field")
-		}
-		c.Catalog.URL = strings.TrimRight(c.Catalog.URL, "/")
+		return c.validateHTTPCatalog()
 	case "postgres":
-		if !environmentName.MatchString(c.Catalog.DSNEnv) || c.Catalog.Path != "" || c.Catalog.URL != "" {
-			return errors.New("PostgreSQL catalog requires dsn_env naming an environment variable, with no path or url")
-		}
-		if c.Store.Type != "s3" {
-			return errors.New("PostgreSQL service requires shared S3 blob storage")
-		}
+		return c.validatePostgresCatalog()
 	default:
 		return errors.New("catalog.type must be local, http, sqlite or postgres; S3 is not a catalog authority")
+	}
+}
+
+func (c *Config) validateLocalCatalog() error {
+	if c.Catalog.Path == "" || c.Catalog.URL != "" || c.Catalog.DSNEnv != "" {
+		return errors.New("local/SQLite catalog requires path and no url or dsn_env")
+	}
+	if c.Store.Type == "local" && samePath(c.Catalog.Path, c.Store.Path) {
+		return errors.New("catalog and blob directories must be distinct")
+	}
+	return nil
+}
+
+func (c *Config) validateHTTPCatalog() error {
+	u, err := url.Parse(c.Catalog.URL)
+	if err != nil || !isHTTPBaseURL(u) || (u.Path != "" && u.Path != "/") || c.Catalog.Path != "" || c.Catalog.DSNEnv != "" {
+		return errors.New("HTTP catalog requires an origin URL without credentials/path/query/fragment and no path field")
+	}
+	c.Catalog.URL = strings.TrimRight(c.Catalog.URL, "/")
+	return nil
+}
+
+func (c *Config) validatePostgresCatalog() error {
+	if !environmentName.MatchString(c.Catalog.DSNEnv) || c.Catalog.Path != "" || c.Catalog.URL != "" {
+		return errors.New("PostgreSQL catalog requires dsn_env naming an environment variable, with no path or url")
+	}
+	if c.Store.Type != "s3" {
+		return errors.New("PostgreSQL service requires shared S3 blob storage")
 	}
 	return nil
 }

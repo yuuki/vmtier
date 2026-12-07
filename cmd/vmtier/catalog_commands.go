@@ -61,7 +61,7 @@ func runCatalogMaintenance(args []string) error {
 		if fs.NArg() != 0 || *path != "" || f.configuration == "" {
 			return errors.New("PostgreSQL maintenance requires -backend postgres -config FILE, with no path")
 		}
-		return runPostgresCatalogCommand(args[0], f.configuration, *id, f.tenant, f.start, f.end, f.maxWindows, f.maxPacks)
+		return runPostgresCatalogCommand(args[0], f.configuration, *id, f.plan)
 	}
 	if *backend != "sqlite" {
 		return errors.New("catalog maintenance backend must be sqlite or postgres")
@@ -71,35 +71,74 @@ func runCatalogMaintenance(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	switch args[0] {
+	return runSQLiteMaintenance(ctx, args[0], *path, *id, f)
+}
+
+func runSQLiteMaintenance(ctx context.Context, operation, path, id string, f maintenanceFlags) error {
+	switch operation {
 	case "catalog-upgrade":
-		return upgradeSQLite(ctx, *path, *id)
+		return upgradeSQLite(ctx, path, id)
 	case "catalog-import":
 		if f.from == "" || f.configuration == "" {
 			return errors.New("catalog-import requires -from and -config")
 		}
-		return importSQLite(ctx, f.configuration, f.from, *path, *id)
+		return importSQLite(ctx, f.configuration, f.from, path, id)
 	case "catalog-restore":
 		if f.backup == "" {
 			return errors.New("catalog-restore requires -backup and a new -id")
 		}
-		return restoreSQLite(ctx, f.backup, *path, *id)
+		return restoreSQLite(ctx, f.backup, path, id)
 	case "catalog-backup":
 		if f.out == "" {
 			return errors.New("catalog-backup requires -out")
 		}
-		return backupSQLite(ctx, *path, *id, f.out)
+		return backupSQLite(ctx, path, id, f.out)
 	}
 	// define accepts no other operation.
-	return inspectSQLite(ctx, *path, *id, f)
+	return inspectSQLite(ctx, path, id, f.plan)
+}
+
+// planQuery holds optional query-plan selection flags for catalog-inspect.
+type planQuery struct {
+	tenant               string
+	start, end           int64
+	maxWindows, maxPacks int
+}
+
+func (q planQuery) validate() error {
+	if q.tenant == "" && (q.start != 0 || q.end != 0 || q.maxWindows != 0 || q.maxPacks != 0) {
+		return errors.New("query-plan flags require -tenant, -start and -end")
+	}
+	if q.tenant != "" && (q.start <= 0 || q.end <= q.start) {
+		return errors.New("query plans require a positive -start and an exclusive -end greater than -start")
+	}
+	return nil
+}
+
+// inspectRepository prints the catalog status, or with a tenant, the bounded
+// query plan for [start,end).
+func inspectRepository(ctx context.Context, db catalog.Repository, q planQuery) error {
+	if q.tenant == "" {
+		return printCatalogStatus(ctx, db)
+	}
+	parsed, err := pack.ParseTenant(q.tenant)
+	if err != nil {
+		return err
+	}
+	plan, err := db.Select(ctx, catalog.Selection{
+		Tenant: parsed.String(), Start: q.start, End: q.end, MaxWindows: q.maxWindows, MaxPacks: q.maxPacks,
+	})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(plan)
 }
 
 // maintenanceFlags holds the catalog maintenance flags other than -backend,
 // -path and -id.
 type maintenanceFlags struct {
-	configuration, from, out, backup, tenant string
-	start, end                               int64
-	maxWindows, maxPacks                     int
+	configuration, from, out, backup string
+	plan                             planQuery
 }
 
 // define registers -config and the flags of one maintenance operation.
@@ -115,11 +154,11 @@ func (f *maintenanceFlags) define(fs *flag.FlagSet, operation string) error {
 	case "catalog-upgrade":
 		// No flags of its own.
 	case "catalog-inspect":
-		fs.StringVar(&f.tenant, "tenant", "", "optional tenant for a bounded query plan")
-		fs.Int64Var(&f.start, "start", 0, "inclusive epoch milliseconds (requires -tenant and -end)")
-		fs.Int64Var(&f.end, "end", 0, "exclusive epoch milliseconds (requires -tenant and -start)")
-		fs.IntVar(&f.maxWindows, "max-windows", 0, "query-plan window cap (zero uses the repository default)")
-		fs.IntVar(&f.maxPacks, "max-packs", 0, "query-plan pack cap (zero uses the repository default)")
+		fs.StringVar(&f.plan.tenant, "tenant", "", "optional tenant for a bounded query plan")
+		fs.Int64Var(&f.plan.start, "start", 0, "inclusive epoch milliseconds (requires -tenant and -end)")
+		fs.Int64Var(&f.plan.end, "end", 0, "exclusive epoch milliseconds (requires -tenant and -start)")
+		fs.IntVar(&f.plan.maxWindows, "max-windows", 0, "query-plan window cap (zero uses the repository default)")
+		fs.IntVar(&f.plan.maxPacks, "max-packs", 0, "query-plan pack cap (zero uses the repository default)")
 	default:
 		return errors.New("unsupported catalog maintenance operation")
 	}
@@ -156,32 +195,16 @@ func backupSQLite(ctx context.Context, dir, id, out string) error {
 
 // inspectSQLite prints the catalog status, or with -tenant, the query plan of
 // [-start,-end).
-func inspectSQLite(ctx context.Context, dir, id string, f maintenanceFlags) error {
-	if f.tenant == "" && (f.start != 0 || f.end != 0 || f.maxWindows != 0 || f.maxPacks != 0) {
-		return errors.New("query-plan flags require -tenant, -start and -end")
-	}
-	if f.tenant != "" && (f.start <= 0 || f.end <= f.start) {
-		return errors.New("query plans require a positive -start and an exclusive -end greater than -start")
+func inspectSQLite(ctx context.Context, dir, id string, q planQuery) error {
+	if err := q.validate(); err != nil {
+		return err
 	}
 	s, err := catalog.OpenSQLite(ctx, dir, id)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	if f.tenant == "" {
-		return printCatalogStatus(ctx, s)
-	}
-	parsed, err := pack.ParseTenant(f.tenant)
-	if err != nil {
-		return err
-	}
-	plan, err := s.Select(ctx, catalog.Selection{
-		Tenant: parsed.String(), Start: f.start, End: f.end, MaxWindows: f.maxWindows, MaxPacks: f.maxPacks,
-	})
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(plan)
+	return inspectRepository(ctx, s, q)
 }
 
 func importSQLite(ctx context.Context, file, from, dest, id string) error {

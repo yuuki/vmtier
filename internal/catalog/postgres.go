@@ -11,7 +11,6 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/yuuki/vmtier/internal/pack"
-	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
 const PostgreSQLSchemaVersion = 4
@@ -143,17 +142,11 @@ func CreatePostgres(ctx context.Context, dsn, id string, c Contract, blob BlobLo
 			_ = p.Close()
 		}
 	}()
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	// Do not inherit an asynchronous-commit default for authoritative metadata.
-	// Configured synchronous standbys and their failover policy remain the
-	// deployment's responsibility.
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return nil, err
-	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf(postgresSchema, p.schema)); err != nil {
 		return nil, fmt.Errorf("initialize PostgreSQL catalog (existing tables are not overwritten): %w", err)
 	}
@@ -240,6 +233,22 @@ func (p *Postgres) table(name string) string { return p.schema + "." + name }
 
 func (p *Postgres) Close() error { return p.db.Close() }
 
+// beginWriteTx starts a ReadCommitted transaction with synchronous_commit=on.
+// Do not inherit an asynchronous-commit default for authoritative metadata;
+// configured synchronous standbys and their failover policy remain the
+// deployment's responsibility.
+func (p *Postgres) beginWriteTx(ctx context.Context) (*sql.Tx, error) {
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (p *Postgres) readStatus(ctx context.Context, tx *sql.Tx, lock bool) (Status, error) {
 	out, err := p.readStatusVersion(ctx, tx, lock, PostgreSQLSchemaVersion)
 	if err == nil {
@@ -280,25 +289,8 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err != nil {
 		return out, postgresStateError(err)
 	}
-	if out.SchemaVersion != version || out.VMVersion != pack.VMVersion {
-		return out, fmt.Errorf("unsupported catalog schema %d or VM version %s; explicit catalog-upgrade or migration required", out.SchemaVersion, out.VMVersion)
-	}
-	if out.ID != p.id || !validID(out.ID) || generation < 0 || retired < 0 || retired > generation {
-		return out, errors.New("invalid catalog identity or generation")
-	}
-	out.Generation, out.RetiredWindows = uint64(generation), uint64(retired)
-	if err = strictSQLiteJSON(cb, &out.Contract); err != nil {
+	if err = populateStatusMetadata(&out, p.id, version, generation, retired, cb, bb, "explicit catalog-upgrade or migration required"); err != nil {
 		return out, err
-	}
-	if err = validateContract(out.Contract); err != nil {
-		return out, err
-	}
-	if err = strictSQLiteJSON(bb, &out.Blob); err != nil {
-		return out, err
-	}
-	normalized, err := NormalizeBlobLocator(out.Blob)
-	if err != nil || normalized != out.Blob {
-		return out, errors.New("invalid stored blob locator")
 	}
 	out.Coverage, err = p.readCoverage(ctx, tx, out.Contract, version)
 	return out, err
@@ -323,40 +315,13 @@ func (p *Postgres) readCoverage(ctx context.Context, tx *sql.Tx, contract Contra
 	if version < 3 {
 		startColumn = "-1"
 	}
-	expected := make(map[string]bool, len(contract.Tenants)*len(contract.Sources))
-	for _, tenant := range contract.Tenants {
-		for _, source := range contract.Sources {
-			expected[tenant+"\x00"+source.ID] = true
-		}
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM `+p.table("coverage")+` ORDER BY tenant,source_id LIMIT $1`, len(expected)+1)
+	limit := len(contract.Tenants)*len(contract.Sources) + 1
+	rows, err := tx.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM `+p.table("coverage")+` ORDER BY tenant,source_id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []StreamCoverage
-	for rows.Next() {
-		var c StreamCoverage
-		if err = rows.Scan(&c.Tenant, &c.SourceID, &c.End, &c.Start); err != nil {
-			return nil, err
-		}
-		if version < 3 {
-			c.Start = contract.CoverageStart
-		}
-		key := c.Tenant + "\x00" + c.SourceID
-		if !expected[key] || !validStreamCoverage(contract, c) {
-			return nil, errors.New("invalid stream coverage")
-		}
-		delete(expected, key)
-		out = append(out, c)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(expected) != 0 {
-		return nil, errors.New("missing configured stream coverage")
-	}
-	return out, nil
+	return scanCoverageRows(rows, contract, version >= 3)
 }
 
 func (p *Postgres) Status(ctx context.Context) (Status, error) {
@@ -387,14 +352,11 @@ func (p *Postgres) publishWindow(ctx context.Context, expected uint64, publicati
 		return 0, errors.New("expected generation exceeds PostgreSQL integer range")
 	}
 	publication.Packs = append([]PackRef{}, publication.Packs...)
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
-		return 0, err
-	}
 	state, err := p.readStatus(ctx, tx, true)
 	if err != nil {
 		return 0, err
@@ -406,32 +368,18 @@ func (p *Postgres) publishWindow(ctx context.Context, expected uint64, publicati
 	if err != nil {
 		return 0, err
 	}
-	var oldDigest string
-	err = tx.QueryRowContext(ctx, `SELECT digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms=$3`, publication.Tenant, publication.SourceID, publication.Start).Scan(&oldDigest)
-	if err == nil {
-		if oldDigest != digest {
-			return 0, fmt.Errorf("%w: committed window differs", ErrInvalidPublication)
-		}
+	replayed, err := p.checkPublished(ctx, tx, publication, digest)
+	if err != nil {
+		return 0, err
+	}
+	if replayed {
 		if err = p.validateLease(ctx, tx, lease); err != nil {
 			return 0, err
 		}
 		return state.Generation, tx.Commit()
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err = p.checkPublishPreconditions(ctx, tx, state, expected, publication); err != nil {
 		return 0, err
-	}
-	if state.Generation != expected {
-		return 0, ErrConflict
-	}
-	if state.Generation == math.MaxInt64 {
-		return 0, errors.New("catalog generation exhausted")
-	}
-	var end int64
-	if err = tx.QueryRowContext(ctx, `SELECT end_ms FROM `+p.table("coverage")+` WHERE tenant=$1 AND source_id=$2`, publication.Tenant, publication.SourceID).Scan(&end); err != nil {
-		return 0, err
-	}
-	if end != publication.Start {
-		return 0, fmt.Errorf("%w: window must start at stream coverage end %d", ErrInvalidPublication, end)
 	}
 	if err = p.consumePending(ctx, tx, publication); err != nil {
 		return 0, err
@@ -450,6 +398,38 @@ func (p *Postgres) publishWindow(ctx context.Context, expected uint64, publicati
 		return 0, err
 	}
 	return next, nil
+}
+
+func (p *Postgres) checkPublished(ctx context.Context, tx *sql.Tx, publication Publication, digest string) (bool, error) {
+	var oldDigest string
+	err := tx.QueryRowContext(ctx, `SELECT digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms=$3`, publication.Tenant, publication.SourceID, publication.Start).Scan(&oldDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if oldDigest != digest {
+		return false, fmt.Errorf("%w: committed window differs", ErrInvalidPublication)
+	}
+	return true, nil
+}
+
+func (p *Postgres) checkPublishPreconditions(ctx context.Context, tx *sql.Tx, state Status, expected uint64, publication Publication) error {
+	if state.Generation != expected {
+		return ErrConflict
+	}
+	if state.Generation == math.MaxInt64 {
+		return errors.New("catalog generation exhausted")
+	}
+	var end int64
+	if err := tx.QueryRowContext(ctx, `SELECT end_ms FROM `+p.table("coverage")+` WHERE tenant=$1 AND source_id=$2`, publication.Tenant, publication.SourceID).Scan(&end); err != nil {
+		return err
+	}
+	if end != publication.Start {
+		return fmt.Errorf("%w: window must start at stream coverage end %d", ErrInvalidPublication, end)
+	}
+	return nil
 }
 
 // consumePending deletes the pending record of every referenced key. A key
@@ -529,36 +509,10 @@ func (p *Postgres) Select(ctx context.Context, sel Selection) (QueryPlan, error)
 	if err != nil {
 		return out, err
 	}
-	out.ID, out.Generation = state.ID, state.Generation
-	out.CoverageEnd = tenantCoverageEnd(state.Coverage, sel.Tenant)
-	if out.CoverageEnd == math.MaxInt64 {
-		return out, errors.New("tenant is not configured")
-	}
-	lower, upper := windowStarts(sel, state.Contract)
 	plan := newPlanReader(tx, sel, state)
-	for _, source := range state.Contract.Sources {
-		if err = p.selectWindows(ctx, plan, source.ID, lower, upper); err != nil {
-			return out, err
-		}
-	}
-	for _, v := range plan.selected {
-		if err = plan.reservePacks(v.count); err != nil {
-			return out, err
-		}
-		if err = p.loadPacks(ctx, plan, &v); err != nil {
-			return out, err
-		}
-		digest, err := plan.checkPacks(v)
-		if err != nil {
-			return out, err
-		}
-		if digest != v.digest {
-			return out, errors.New("stored publication digest differs")
-		}
-		out.Windows = append(out.Windows, v.window)
-	}
-	if plan.planBytes > sel.MaxPlanBytes {
-		return out, querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
+	out, err = plan.build(ctx, p.selectWindows, p.loadPacks, true)
+	if err != nil {
+		return out, err
 	}
 	return out, tx.Commit()
 }

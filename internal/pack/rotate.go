@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-
-	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 )
 
 // BuildPacks consumes one native export and emits bounded packs synchronously.
@@ -124,17 +122,9 @@ func (p *packRotation) add(name, payload []byte) error {
 	p.physicalRows += len(pb.ts)
 	p.stats.PhysicalSamples = p.physicalRows
 	p.stats.Records++
-	var mn storage.MetricName
-	if err := mn.UnmarshalNoAccountIDProjectID(name); err != nil {
-		return fmt.Errorf("metric name: %w", err)
-	}
-	labels := map[string]string{"__name__": string(mn.MetricGroup)}
-	for _, tag := range mn.Tags {
-		key := string(tag.Key)
-		if _, exists := labels[key]; key == "" || exists {
-			return errors.New("empty or duplicate label key in native metric name")
-		}
-		labels[key] = string(tag.Value)
+	labels, err := nativeLabels(name)
+	if err != nil {
+		return err
 	}
 	lo := sort.Search(len(pb.ts), func(i int) bool { return pb.ts[i] >= p.start })
 	if lo == len(pb.ts) || pb.ts[lo] >= p.end {
