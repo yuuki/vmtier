@@ -87,9 +87,9 @@ For PostgreSQL, follow the [catalog guide](docs/postgres-catalog.md) or
 
 - Use one SQLite service owner, or PostgreSQL gateways with one leased archiver.
   Both require fixed tenants and sources and 1 ms deduplication.
-- Enforce ingestion lateness externally. Archive age, lateness, and retention must
-  satisfy the [time contract](docs/limits.md); vmtier does not delete Hot data or
-  change Hot retention.
+- Enforce ingestion lateness externally ([bounded-lateness deployment](docs/bounded-lateness.md)).
+  Archive age, lateness, and retention must satisfy the [time contract](docs/limits.md);
+  vmtier does not delete Hot data or change Hot retention.
 - Preserve the catalog as well as object data. S3 listings cannot reconstruct
   authoritative coverage. SQLite maintenance is offline; PostgreSQL requires
   database-native backups and coordinated failover.

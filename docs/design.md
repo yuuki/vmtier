@@ -478,8 +478,13 @@ acceptance criterion: stock-VM comparisons are recorded separately, and the
 [metadata measurements](metadata-validation.md) establish five-second deadline
 success only for the retained small fixture. The [workload/memory](workload-validation.md)
 and [catalog](catalog-capacity-validation.md) reports qualify a scoped local envelope for #11/#14. Remaining evidence includes
-real Sakura (#15), natural retention (#16), enforced ingress lateness (#17),
-and a tagged release run with published artifacts (#19). The
+real Sakura (#15), natural retention (#16),
+and a tagged release run with published artifacts (#19). The scoped
+[bounded-lateness deployment](bounded-lateness.md) and
+[validation report](bounded-lateness-validation.md) exercise #17 on loopback
+against stock VM, `examples/ingress/lateness-gate`, and HAProxy; production
+network firewalling, TLS, and client authentication remain operator
+responsibilities. The
 [release tooling](releasing.md) is implemented. Hosted CI builds, a tagless run
 of the release workflow, and a rebuild outside GitHub produced byte-identical
 artifacts ([release validation](release-validation.md)); attestation and

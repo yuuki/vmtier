@@ -148,7 +148,7 @@ jobs:
         with:
           python-version: '3.15.2'
       - run: python -m unittest discover -s scripts -p 'test_*.py'
-      - run: make bootstrap build test race vet stock
+      - run: make bootstrap build ingress-gate test race vet stock
       - name: Exercise workload qualification harness
         run: python scripts/qualify_workload.py --tenants 2 --series 1000 --history-hours 4 --dense-hours 2 --replicas 2 --workdir .cache/ci-workload
       - name: Exercise catalog qualification harness
@@ -160,6 +160,7 @@ jobs:
       - run: python scripts/e2e_serve.py --backend local --workdir .cache/ci-serve-local
       - run: python scripts/e2e_serve.py --backend s3 --replicas 2 --pack-max-blocks 4 --workdir .cache/ci-serve-s3
       - run: python scripts/e2e_recovery.py --workdir .cache/ci-recovery-local
+      - run: python scripts/e2e_ingress.py --replicas 2 --workdir .cache/ci-ingress-replicated
       - run: python scripts/e2e_postgres.py --replicas 2 --pack-max-blocks 4 --workdir .cache/ci-postgres-ha
       - run: python scripts/e2e_postgres.py --replicas 2 --pack-max-blocks 4 --migrate-sqlite --workdir .cache/ci-postgres-migration
       - name: Package E2E evidence
