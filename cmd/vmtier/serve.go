@@ -287,7 +287,12 @@ func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs obj
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		fmt.Fprintf(w, "vmtier_query_requests_total %d\nvmtier_query_errors_total %d\nvmtier_blocks_total %d\nvmtier_cache_hits_total %d\nvmtier_cache_misses_total %d\n", api.Requests.Load(), api.Errors.Load(), api.Blocks.Load(), reader.CacheHits.Load(), reader.CacheMisses.Load())
 		fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
-		writeObjectStoreMetrics(w, blobs, stats)
+		leader := 0
+		if stats.leader.Load() {
+			leader = 1
+		}
+		fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
+		writeObjectStoreMetrics(w, blobs)
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		writeCapacityMetrics(ctx, w, reader, api, stats)
@@ -296,14 +301,9 @@ func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs obj
 	return mux
 }
 
-// writeObjectStoreMetrics writes the archive leader flag, and the I/O and S3
-// budget counters of the object stores that keep them.
-func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore, stats *serviceStats) {
-	leader := 0
-	if stats.leader.Load() {
-		leader = 1
-	}
-	fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
+// writeObjectStoreMetrics writes the I/O counters and the S3 budget counters
+// of the object stores that keep them.
+func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
 	if ioStats, ok := blobs.(interface{ Stats() objectstore.Snapshot }); ok {
 		s := ioStats.Stats()
 		fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\n", s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes)

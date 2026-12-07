@@ -56,7 +56,7 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "VictoriaMetrics/native") {
 		return stats, 0, errors.New("unexpected native export content type")
 	}
-	verifier := newWindowVerifier(cfg, start, end)
+	verifier := newWindowVerifier(cfg.Memory, start, end)
 	defer cfg.Memory.setVerifier(0)
 	stats, err = pack.BuildPacksMeasured(contextReader{ctx, resp.Body}, tenant, start, end, cfg.PackLimits, catalog.SQLiteMaxPacksPerWindow, cfg.MaxSamples, func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {
@@ -80,17 +80,17 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 
 // windowVerifier collects the samples that the packs of one window hold, as
 // the expected result of the independent checks against the source. It
-// reports the memory that it retains to cfg.Memory.
+// reports the memory that it retains to memory.
 type windowVerifier struct {
-	cfg        Config
+	memory     *MemoryStats
 	start, end int64
 	samples    map[string][]sample
 	names      map[string]string
 	bytes      int64
 }
 
-func newWindowVerifier(cfg Config, start, end int64) *windowVerifier {
-	return &windowVerifier{cfg: cfg, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
+func newWindowVerifier(memory *MemoryStats, start, end int64) *windowVerifier {
+	return &windowVerifier{memory: memory, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
 }
 
 // addPack adds the samples of every block of one pack.
@@ -110,7 +110,7 @@ func (v *windowVerifier) addPack(idx *pack.Index, data []byte) error {
 }
 
 // addSeries returns the sample key of a series, and records the native name
-// of a series that no earlier pack held.
+// of a series whose key it has not seen before.
 func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
 	keyBytes, _ := json.Marshal(series.Labels)
 	key := string(keyBytes)
@@ -124,7 +124,7 @@ func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
 		// Values use actual slice capacity in addBlock.
 		v.bytes += int64(2*len(key)+len(series.NativeName)) + 256
 		v.names[key] = string(series.NativeName)
-		v.cfg.Memory.setVerifier(v.bytes)
+		v.memory.setVerifier(v.bytes)
 	}
 	return key, nil
 }
@@ -152,7 +152,7 @@ func (v *windowVerifier) addBlock(idx *pack.Index, si, bi int, key string, data 
 	}
 	v.samples[key] = rows
 	v.bytes += int64(cap(rows)-previousCapacity) * 16
-	v.cfg.Memory.setVerifier(v.bytes)
+	v.memory.setVerifier(v.bytes)
 	return nil
 }
 
@@ -162,7 +162,7 @@ func (v *windowVerifier) addBlock(idx *pack.Index, si, bi int, key string, data 
 func (v *windowVerifier) deduplicate() {
 	for key, rows := range v.samples {
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].timestamp < rows[j].timestamp })
-		v.cfg.Memory.setVerifier(v.bytes + int64(len(rows))*16)
+		v.memory.setVerifier(v.bytes + int64(len(rows))*16)
 		ts, vs := make([]int64, len(rows)), make([]float64, len(rows))
 		for i, row := range rows {
 			ts[i], vs[i] = row.timestamp, row.value
@@ -173,7 +173,7 @@ func (v *windowVerifier) deduplicate() {
 			rows[i] = sample{ts[i], vs[i]}
 		}
 		v.samples[key] = rows
-		v.cfg.Memory.setVerifier(v.bytes)
+		v.memory.setVerifier(v.bytes)
 	}
 }
 
