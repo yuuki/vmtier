@@ -281,6 +281,8 @@ The repository and reader support multiple packs and independent streams. The
 SQLite archiver publishes independently per tenant/source/window, rotates bounded
 packs for nonempty windows, and emits zero packs for a verified empty window.
 The service shares one S3 request budget across archival and reads. Current pack,
-oracle, cache, and range evidence is in [implementation validation](implementation-validation.md).
-Actual Sakura compatibility, natural Hot retention transitions, deployment ingress
-enforcement, and larger workload qualification remain separate requirements.
+oracle, cache, and range evidence is in [implementation validation](implementation-validation.md),
+and opt-in real `-retentionPeriod=24h` transition evidence is in
+[natural Hot retention validation](retention-validation.md). Actual Sakura
+compatibility, deployment ingress enforcement, multi-week retention compaction,
+and larger workload qualification remain separate requirements.

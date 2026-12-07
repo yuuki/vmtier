@@ -390,16 +390,17 @@ MOTO_SERVER="$PWD/.venv-e2e/bin/moto_server" python3 scripts/e2e_retention.py \
   --backend s3 --replicas 2 --workdir .cache/retention-s3-fresh
 ```
 
-Each run waits in real wall-clock time (~3.5–4.5 minutes local, ~6–8 minutes
+Each run waits in real wall-clock time (~3.5–4.5 minutes local, ~8–9 minutes
 uncached Moto S3) for stock VM's real `24h` retention to expire chronologically
 flushed old windows from the unchanged Hot storage directory while preserving a
 `30d` reference VM. It verifies pre-expiry parity, a bounded archive outage that
 recovers within remaining headroom, 0-byte post-expiry Hot raw exports alongside
-retained recent Hot data, 480 exact instant/range comparisons plus metadata
-checks across expired Cold, the natural retention boundary, the live coverage
-boundary, and Hot-only intervals, zero re-exports of completed windows after
-restart, and an exhausted-headroom outage past real VM expiry that refuses to
-claim completeness before issuing source requests.
+retained recent Hot data, Cold-only expired metadata, 480 exact instant/range
+comparisons plus 12 millisecond-boundary probes, 10 three-region span queries,
+and tiered metadata checks across expired Cold, the natural retention boundary,
+the live coverage boundary, and Hot-only intervals, zero re-exports of completed
+windows after restart, and an exhausted-headroom outage past real VM expiry that
+refuses post-restore catch-up before issuing source requests.
 
 `results.json` records provenance, Hot storage directory path/inode/PID
 identity before and after expiry, `H`/`L`/`R`/`w`/`s` policy, elapsed timings,
