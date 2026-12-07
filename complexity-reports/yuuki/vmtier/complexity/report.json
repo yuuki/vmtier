@@ -1,9 +1,9 @@
 {
   "repository": "yuuki/vmtier/complexity",
   "ref": "refs/heads/main",
-  "commit": "6d0bf6be1f07d5ba31d34a55a31265d3c4984185",
+  "commit": "7e21c4013cafc54bcdc70ee925c8790b431a4f0e",
   "base_ref": "refs/heads/main",
-  "timestamp": "2026-12-07T06:38:58.577094478Z",
+  "timestamp": "2026-12-07T12:43:17.078411895Z",
   "custom_metrics": [
     {
       "key": "code_complexity",
@@ -12,37 +12,37 @@
         {
           "key": "function_count",
           "name": "Function count",
-          "value": 550
+          "value": 631
         },
         {
           "key": "cognitive_sum",
           "name": "Cognitive: total",
-          "value": 2895
+          "value": 2842
         },
         {
           "key": "cognitive_max",
           "name": "Cognitive: max",
-          "value": 29
+          "value": 23
         },
         {
           "key": "cognitive_median",
           "name": "Cognitive: median",
-          "value": 3
+          "value": 4
         },
         {
           "key": "cognitive_p90",
           "name": "Cognitive: p90",
-          "value": 14
+          "value": 11
         },
         {
           "key": "cyclomatic_sum",
           "name": "Cyclomatic: total",
-          "value": 3172
+          "value": 3232
         },
         {
           "key": "cyclomatic_max",
           "name": "Cyclomatic: max",
-          "value": 40
+          "value": 16
         },
         {
           "key": "cyclomatic_median",
@@ -52,7 +52,7 @@
         {
           "key": "cyclomatic_p90",
           "name": "Cyclomatic: p90",
-          "value": 13
+          "value": 11
         }
       ]
     }
