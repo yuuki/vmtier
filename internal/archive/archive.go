@@ -73,6 +73,28 @@ func (c Config) validateTime(start, end int64, now time.Time) error {
 	return nil
 }
 func (c Config) validateConfig() error {
+	if err := c.validatePolicy(); err != nil {
+		return err
+	}
+	if err := c.validateRange(); err != nil {
+		return err
+	}
+	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > 100 {
+		return errors.New("require 1..100 fixed tenants and source endpoints")
+	}
+	if err := c.validateTenants(); err != nil {
+		return err
+	}
+	if err := c.validateSources(); err != nil {
+		return err
+	}
+	if c.MaxSamples < 0 || c.MaxSamples > 10000000 {
+		return errors.New("max samples must be 0 (default) or 1..10000000")
+	}
+	return nil
+}
+
+func (c Config) validatePolicy() error {
 	if !c.LatenessEnforced {
 		return errors.New("bounded lateness must be enforced at every write/backfill entry point; explicit acknowledgement required")
 	}
@@ -84,16 +106,23 @@ func (c Config) validateConfig() error {
 			return errors.New("durations must be whole milliseconds")
 		}
 	}
+	return nil
+}
+
+// validateRange checks window alignment; caller validates c.Window >= 1ms first.
+func (c Config) validateRange() error {
 	if c.StartMS < 0 || c.StartMS >= c.EndMS {
 		return errors.New("require nonnegative start_ms < end_ms")
 	}
-	if c.CoverageStart <= 0 || c.CoverageStart%c.Window.Milliseconds() != 0 || c.StartMS < c.CoverageStart || c.StartMS%c.Window.Milliseconds() != 0 || c.EndMS%c.Window.Milliseconds() != 0 {
+	w := c.Window.Milliseconds()
+	if c.CoverageStart <= 0 || c.CoverageStart%w != 0 || c.StartMS < c.CoverageStart || c.StartMS%w != 0 || c.EndMS%w != 0 {
 		return errors.New("coverage origin and archive range must be positive UTC window aligned; start must not precede origin")
 	}
-	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > 100 {
-		return errors.New("require 1..100 fixed tenants and source endpoints")
-	}
-	seen := map[string]bool{}
+	return nil
+}
+
+func (c Config) validateTenants() error {
+	seen := make(map[string]bool, len(c.Tenants))
 	for _, s := range c.Tenants {
 		t, e := pack.ParseTenant(s)
 		if e != nil {
@@ -104,8 +133,12 @@ func (c Config) validateConfig() error {
 		}
 		seen[t.String()] = true
 	}
-	seen = map[string]bool{}
-	urls := map[string]bool{}
+	return nil
+}
+
+func (c Config) validateSources() error {
+	seen := make(map[string]bool, len(c.Sources))
+	urls := make(map[string]bool, len(c.Sources))
 	for _, s := range c.Sources {
 		if s.ID == "" || len(s.ID) > 128 || strings.ContainsAny(s.ID, "/\\\x00") || seen[s.ID] {
 			return errors.New("source IDs must be unique nonempty safe strings")
@@ -120,9 +153,6 @@ func (c Config) validateConfig() error {
 			return errors.New("duplicate source endpoint")
 		}
 		urls[normalized] = true
-	}
-	if c.MaxSamples < 0 || c.MaxSamples > 10000000 {
-		return errors.New("max samples must be 0 (default) or 1..10000000")
 	}
 	return nil
 }
@@ -341,16 +371,25 @@ func request(ctx context.Context, c Config, address string) (*http.Response, err
 	}
 	return resp, nil
 }
-func export(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*pack.Index, []byte, error) {
+func openNativeExport(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*http.Response, error) {
 	q := url.Values{"match[]": {`{__name__!=""}`}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
-	resp, e := request(ctx, c, endpoint(s, t, "export/native", q))
-	if e != nil {
-		return nil, nil, e
+	resp, err := request(ctx, c, endpoint(s, t, "export/native", q))
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "VictoriaMetrics/native") {
+		resp.Body.Close()
+		return nil, errors.New("unexpected native export content type")
+	}
+	return resp, nil
+}
+
+func export(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*pack.Index, []byte, error) {
+	resp, err := openNativeExport(ctx, c, s, t, start, end)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "VictoriaMetrics/native") {
-		return nil, nil, errors.New("unexpected native export content type")
-	}
 	return pack.Build(resp.Body, t, start, end, c.PackLimits)
 }
 
@@ -361,48 +400,65 @@ type sample struct {
 	value     float64
 }
 
+func loadBlockRows(idx *pack.Index, si, bi int, data []byte, start, end int64) ([]int64, []float64, bool, error) {
+	mb, err := pack.LoadBlock(idx, si, bi, data)
+	if err != nil || mb == nil {
+		return nil, nil, false, err
+	}
+	if err := mb.Block.UnmarshalData(); err != nil {
+		return nil, nil, false, err
+	}
+	ts, vs := mb.Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: start, MaxTimestamp: end - 1})
+	return ts, vs, true, nil
+}
+
+func appendSamples(rows []sample, ts []int64, vs []float64) ([]sample, error) {
+	for i, timestamp := range ts {
+		if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
+			return nil, errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
+		}
+		rows = append(rows, sample{timestamp, vs[i]})
+	}
+	return rows, nil
+}
+
+func deduplicateSeries(rows []sample) []sample {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].timestamp < rows[j].timestamp })
+	ts, vs := make([]int64, len(rows)), make([]float64, len(rows))
+	for i, r := range rows {
+		ts[i], vs[i] = r.timestamp, r.value
+	}
+	ts, vs = storage.DeduplicateSamples(ts, vs, 1)
+	rows = rows[:len(ts)]
+	for i := range rows {
+		rows[i] = sample{ts[i], vs[i]}
+	}
+	return rows
+}
+
 func extractSamples(idx *pack.Index, data []byte, limit int) (map[string][]sample, error) {
 	out := map[string][]sample{}
 	total := 0
 	for si, s := range idx.Series {
 		var rows []sample
 		for bi, b := range s.Blocks {
-			mb, e := pack.LoadBlock(idx, si, bi, data[b.Offset:b.Offset+b.Length])
-			if e != nil {
-				return nil, e
+			ts, vs, ok, err := loadBlockRows(idx, si, bi, data[b.Offset:b.Offset+b.Length], idx.Start, idx.End)
+			if err != nil {
+				return nil, err
 			}
-			if mb == nil {
+			if !ok {
 				continue
 			}
-			if e = mb.Block.UnmarshalData(); e != nil {
-				return nil, e
-			}
-			ts, vs := mb.Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: idx.Start, MaxTimestamp: idx.End - 1})
 			total += len(ts)
 			if total > limit {
 				return nil, errors.New("archive sample verification limit exceeded; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
 			}
-			for i, t := range ts {
-				if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
-					return nil, errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
-				}
-				rows = append(rows, sample{t, vs[i]})
+			if rows, err = appendSamples(rows, ts, vs); err != nil {
+				return nil, err
 			}
 		}
-		sort.SliceStable(rows, func(i, j int) bool { return rows[i].timestamp < rows[j].timestamp })
-		ts := make([]int64, len(rows))
-		vs := make([]float64, len(rows))
-		for i, r := range rows {
-			ts[i] = r.timestamp
-			vs[i] = r.value
-		}
-		ts, vs = storage.DeduplicateSamples(ts, vs, 1)
-		rows = rows[:len(ts)]
-		for i := range rows {
-			rows[i] = sample{ts[i], vs[i]}
-		}
 		key, _ := json.Marshal(s.Labels)
-		out[string(key)] = rows
+		out[string(key)] = deduplicateSeries(rows)
 	}
 	return out, nil
 }

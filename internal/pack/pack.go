@@ -73,6 +73,14 @@ func DefaultLimits() Limits {
 }
 
 func (l Limits) normalized() (Limits, error) {
+	l = l.withDefaults()
+	if !l.inBounds() {
+		return l, errors.New("pack limits exceed safe bounds or are negative")
+	}
+	return l, nil
+}
+
+func (l Limits) withDefaults() Limits {
 	d := DefaultLimits()
 	if l.MaxPackBytes == 0 {
 		l.MaxPackBytes = d.MaxPackBytes
@@ -95,10 +103,25 @@ func (l Limits) normalized() (Limits, error) {
 	if l.MaxMetricNameBytes == 0 {
 		l.MaxMetricNameBytes = d.MaxMetricNameBytes
 	}
-	if l.MaxPackBytes < 1 || l.MaxPackBytes > 1<<30 || l.MaxIndexBytes < 1 || l.MaxIndexBytes > 64<<20 || l.MaxInputBytes < 16 || l.MaxInputBytes > 2<<30 || l.MaxSeries < 1 || l.MaxSeries > 100000 || l.MaxBlocks < 1 || l.MaxBlocks > 1000000 || l.MaxBlockBytes < 1 || l.MaxBlockBytes > 1<<20 || l.MaxMetricNameBytes < 1 || l.MaxMetricNameBytes > 1<<20 {
-		return l, errors.New("pack limits exceed safe bounds or are negative")
+	return l
+}
+
+func (l Limits) inBounds() bool {
+	checks := [...]struct{ value, min, max int64 }{
+		{l.MaxPackBytes, 1, 1 << 30},
+		{l.MaxIndexBytes, 1, 64 << 20},
+		{l.MaxInputBytes, 16, 2 << 30},
+		{int64(l.MaxSeries), 1, 100000},
+		{int64(l.MaxBlocks), 1, 1000000},
+		{l.MaxBlockBytes, 1, 1 << 20},
+		{l.MaxMetricNameBytes, 1, 1 << 20},
 	}
-	return l, nil
+	for _, c := range checks {
+		if c.value < c.min || c.value > c.max {
+			return false
+		}
+	}
+	return true
 }
 
 type Index struct {
@@ -374,15 +397,30 @@ func validSum(s string) bool {
 	return e == nil && len(b) == sha256.Size && s == strings.ToLower(s)
 }
 
+func validIndexFormat(idx *Index) bool {
+	return idx != nil && idx.Version == FormatVersion && idx.VMVersion == VMVersion && idx.VMRevision == VMRevision
+}
+
 func ValidateIndex(idx *Index, limits Limits) error {
 	l, err := limits.normalized()
 	if err != nil {
 		return err
 	}
+	if err := validateIndexHeader(idx, l); err != nil {
+		return err
+	}
+	blocks, err := collectSeriesBlocks(idx, l)
+	if err != nil {
+		return err
+	}
+	return validateBlockLayout(blocks, idx.Size)
+}
+
+func validateIndexHeader(idx *Index, l Limits) error {
 	if idx == nil {
 		return errors.New("nil pack index")
 	}
-	if idx.Version != FormatVersion || idx.VMVersion != VMVersion || idx.VMRevision != VMRevision {
+	if !validIndexFormat(idx) {
 		return errors.New("unsupported pack format or VM codec revision")
 	}
 	if idx.Start >= idx.End || idx.Size < 0 || idx.Size > l.MaxPackBytes || !validSum(idx.SHA256) {
@@ -391,33 +429,37 @@ func ValidateIndex(idx *Index, limits Limits) error {
 	if len(idx.Series) > l.MaxSeries {
 		return errors.New("index exceeds series limit")
 	}
+	return nil
+}
+
+func collectSeriesBlocks(idx *Index, l Limits) ([]BlockRef, error) {
 	seen := make(map[string]bool, len(idx.Series))
 	var blocks []BlockRef
 	var budget int64
 	for _, s := range idx.Series {
 		lb, err := validateSeries(s, idx.Tenant, l)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if seen[string(lb)] {
-			return errors.New("duplicate series dictionary entry")
+			return nil, errors.New("duplicate series dictionary entry")
 		}
 		seen[string(lb)] = true
 		budget += int64(len(lb)+len(s.NativeName)*2) + int64(len(s.Blocks))*256
 		if budget > l.MaxIndexBytes {
-			return errors.New("index exceeds memory budget")
+			return nil, errors.New("index exceeds memory budget")
 		}
 		if len(s.Blocks) == 0 || len(blocks)+len(s.Blocks) > l.MaxBlocks {
-			return errors.New("invalid block count")
+			return nil, errors.New("invalid block count")
 		}
 		for _, b := range s.Blocks {
 			if !validBlockRef(b, idx, l) {
-				return errors.New("invalid block directory entry")
+				return nil, errors.New("invalid block directory entry")
 			}
 			blocks = append(blocks, b)
 		}
 	}
-	return validateBlockLayout(blocks, idx.Size)
+	return blocks, nil
 }
 
 // validateSeries checks one series dictionary entry against its native name
@@ -486,17 +528,10 @@ func validateBlockLayout(blocks []BlockRef, size int64) error {
 // LoadBlock verifies a single Range GET and builds a VM wire-ready block.
 // It clips to committed coverage, never merely to physical payload extents.
 func LoadBlock(idx *Index, seriesIndex, blockIndex int, data []byte) (*storage.MetricBlock, error) {
-	if idx == nil || idx.Version != FormatVersion || idx.VMVersion != VMVersion || idx.VMRevision != VMRevision || idx.Start >= idx.End {
-		return nil, errors.New("unsupported or invalid index")
+	s, b, err := selectBlockRef(idx, seriesIndex, blockIndex)
+	if err != nil {
+		return nil, err
 	}
-	if seriesIndex < 0 || seriesIndex >= len(idx.Series) {
-		return nil, errors.New("series index out of range")
-	}
-	s := idx.Series[seriesIndex]
-	if blockIndex < 0 || blockIndex >= len(s.Blocks) {
-		return nil, errors.New("block index out of range")
-	}
-	b := s.Blocks[blockIndex]
 	if int64(len(data)) != b.Length || b.Length > 1<<20 || Sum(data) != b.SHA256 {
 		return nil, errors.New("block length or checksum mismatch")
 	}
@@ -522,6 +557,20 @@ func LoadBlock(idx *Index, seriesIndex, blockIndex int, data []byte) (*storage.M
 	mb.Block.Init(&storage.TSID{}, pb.ts[lo:hi], pb.values[lo:hi], pb.scale, 64)
 	mb.Block.MarshalData(0, 0)
 	return mb, nil
+}
+
+func selectBlockRef(idx *Index, seriesIndex, blockIndex int) (Series, BlockRef, error) {
+	if !validIndexFormat(idx) || idx.Start >= idx.End {
+		return Series{}, BlockRef{}, errors.New("unsupported or invalid index")
+	}
+	if seriesIndex < 0 || seriesIndex >= len(idx.Series) {
+		return Series{}, BlockRef{}, errors.New("series index out of range")
+	}
+	s := idx.Series[seriesIndex]
+	if blockIndex < 0 || blockIndex >= len(s.Blocks) {
+		return Series{}, BlockRef{}, errors.New("block index out of range")
+	}
+	return s, s.Blocks[blockIndex], nil
 }
 
 // MetricName builds a lexically ordered name for standalone fixture generation.
@@ -570,100 +619,143 @@ type portable struct {
 	scale      int16
 }
 
+type portableHeader struct {
+	min, max, first int64
+	rows            int
+	scale           int16
+	tm, vm          encoding.MarshalType
+	precision       byte
+	tdata, vdata    []byte
+}
+
 // decodePortable independently reads the small pinned portable header. Public
 // VM integer decoders do the codec work; bounded zstd expansion is performed
 // before those decoders because VM's general UnmarshalPortable has no byte cap.
 func decodePortable(data []byte) (*portable, error) {
+	h, err := parsePortableHeader(data)
+	if err != nil {
+		return nil, err
+	}
+	// Each encoded int64 delta needs at most ten bytes. Reject oversized
+	// decompression before entering upstream's unbounded decoder.
+	tdata, tm, err := expandWithLimit(h.tdata, h.tm, h.rows*10)
+	if err != nil {
+		return nil, err
+	}
+	vdata, vm, err := expandWithLimit(h.vdata, h.vm, h.rows*10)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := encoding.UnmarshalTimestamps(nil, tdata, tm, h.min, h.rows)
+	if err != nil {
+		return nil, fmt.Errorf("timestamps: %w", err)
+	}
+	vs, err := encoding.UnmarshalValues(nil, vdata, vm, h.first, h.rows)
+	if err != nil {
+		return nil, fmt.Errorf("values: %w", err)
+	}
+	if len(ts) != h.rows || len(vs) != h.rows {
+		return nil, errors.New("decoded row count mismatch")
+	}
+	if h.precision < 64 {
+		encoding.EnsureNonDecreasingSequence(ts, h.min, h.max)
+	}
+	if err := validatePortableTimestamps(ts, h.min, h.max); err != nil {
+		return nil, err
+	}
+	return &portable{ts: ts, values: vs, scale: h.scale}, nil
+}
+
+func parsePortableHeader(data []byte) (portableHeader, error) {
+	var h portableHeader
 	if len(data) > 1<<20 {
-		return nil, errors.New("portable block too large")
+		return h, errors.New("portable block too large")
 	}
 	src := data
-	readInt := func() (int64, error) {
-		v, n := encoding.UnmarshalVarInt64(src)
-		if n <= 0 {
-			return 0, errors.New("invalid portable varint")
-		}
-		src = src[n:]
-		return v, nil
+	var err error
+	if h.min, src, err = readPortableVarInt(src); err != nil {
+		return h, err
 	}
-	min, err := readInt()
-	if err != nil {
-		return nil, err
+	if h.max, src, err = readPortableVarInt(src); err != nil {
+		return h, err
 	}
-	max, err := readInt()
-	if err != nil {
-		return nil, err
-	}
-	first, err := readInt()
-	if err != nil {
-		return nil, err
+	if h.first, src, err = readPortableVarInt(src); err != nil {
+		return h, err
 	}
 	rows, n := encoding.UnmarshalVarUint64(src)
 	if n <= 0 || rows < 1 || rows > maxRows {
-		return nil, errors.New("invalid portable row count")
+		return h, errors.New("invalid portable row count")
 	}
+	h.rows = int(rows)
 	src = src[n:]
-	scale, err := readInt()
+	scale, src, err := readPortableVarInt(src)
 	if err != nil {
-		return nil, err
+		return h, err
 	}
-	if scale < math.MinInt16 || scale > math.MaxInt16 || min > max || len(src) < 3 {
-		return nil, errors.New("invalid portable header")
+	if scale < math.MinInt16 || scale > math.MaxInt16 || h.min > h.max || len(src) < 3 {
+		return h, errors.New("invalid portable header")
 	}
+	h.scale = int16(scale)
+	src, err = parsePortableEncoding(src, &h)
+	if err != nil {
+		return h, err
+	}
+	h.tdata, h.vdata, err = parsePortableFrames(src)
+	return h, err
+}
+
+func readPortableVarInt(src []byte) (int64, []byte, error) {
+	v, n := encoding.UnmarshalVarInt64(src)
+	if n <= 0 {
+		return 0, nil, errors.New("invalid portable varint")
+	}
+	return v, src[n:], nil
+}
+
+// parsePortableEncoding decodes the 3-byte encoding header; caller guarantees len(src) >= 3.
+func parsePortableEncoding(src []byte, h *portableHeader) ([]byte, error) {
 	tm, vm, precision := encoding.MarshalType(src[0]), encoding.MarshalType(src[1]), src[2]
-	src = src[3:]
 	if tm < 1 || tm > 6 || vm < 1 || vm > 6 || precision < 1 || precision > 64 {
 		return nil, errors.New("unsupported portable encoding")
 	}
-	if rows < 2 && (tm == encoding.MarshalTypeNearestDelta2 || tm == encoding.MarshalTypeZSTDNearestDelta2 || vm == encoding.MarshalTypeNearestDelta2 || vm == encoding.MarshalTypeZSTDNearestDelta2) {
+	if h.rows < 2 && (isDelta2MarshalType(tm) || isDelta2MarshalType(vm)) {
 		return nil, errors.New("delta2 encoding requires at least two rows")
 	}
+	h.tm, h.vm, h.precision = tm, vm, precision
+	return src[3:], nil
+}
+
+func isDelta2MarshalType(mt encoding.MarshalType) bool {
+	return mt == encoding.MarshalTypeNearestDelta2 || mt == encoding.MarshalTypeZSTDNearestDelta2
+}
+
+func parsePortableFrames(src []byte) ([]byte, []byte, error) {
 	tdata, n := boundedBytes(src)
 	if n <= 0 {
-		return nil, errors.New("invalid timestamps frame")
+		return nil, nil, errors.New("invalid timestamps frame")
 	}
 	src = src[n:]
 	vdata, n := boundedBytes(src)
 	if n <= 0 {
-		return nil, errors.New("invalid values frame")
+		return nil, nil, errors.New("invalid values frame")
 	}
-	src = src[n:]
-	if len(src) != 0 {
-		return nil, errors.New("trailing portable block bytes")
+	if len(src[n:]) != 0 {
+		return nil, nil, errors.New("trailing portable block bytes")
 	}
-	// Each encoded int64 delta needs at most ten bytes. Reject oversized
-	// decompression before entering upstream's unbounded decoder.
-	tdata, tm, err = expandWithLimit(tdata, tm, int(rows)*10)
-	if err != nil {
-		return nil, err
-	}
-	vdata, vm, err = expandWithLimit(vdata, vm, int(rows)*10)
-	if err != nil {
-		return nil, err
-	}
-	ts, err := encoding.UnmarshalTimestamps(nil, tdata, tm, min, int(rows))
-	if err != nil {
-		return nil, fmt.Errorf("timestamps: %w", err)
-	}
-	vs, err := encoding.UnmarshalValues(nil, vdata, vm, first, int(rows))
-	if err != nil {
-		return nil, fmt.Errorf("values: %w", err)
-	}
-	if len(ts) != int(rows) || len(vs) != int(rows) {
-		return nil, errors.New("decoded row count mismatch")
-	}
-	if precision < 64 {
-		encoding.EnsureNonDecreasingSequence(ts, min, max)
-	}
-	if ts[0] != min || ts[len(ts)-1] != max {
-		return nil, errors.New("timestamp bounds disagree with header")
+	return tdata, vdata, nil
+}
+
+// validatePortableTimestamps checks header bounds and monotonicity; caller guarantees len(ts) >= 1.
+func validatePortableTimestamps(ts []int64, minTS, maxTS int64) error {
+	if ts[0] != minTS || ts[len(ts)-1] != maxTS {
+		return errors.New("timestamp bounds disagree with header")
 	}
 	for i := 1; i < len(ts); i++ {
 		if ts[i] < ts[i-1] {
-			return nil, errors.New("unordered timestamps")
+			return errors.New("unordered timestamps")
 		}
 	}
-	return &portable{ts: ts, values: vs, scale: int16(scale)}, nil
+	return nil
 }
 
 func boundedBytes(src []byte) ([]byte, int) {

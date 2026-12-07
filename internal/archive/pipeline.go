@@ -9,13 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
-	"net/url"
-	"sort"
-	"strings"
 
-	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
-	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -47,18 +41,14 @@ func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger
 
 func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, emit func(*pack.Index, []byte) error) (pack.BuildStats, uint64, error) {
 	var stats pack.BuildStats
-	q := url.Values{"match[]": {`{__name__!=""}`}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
-	resp, err := request(ctx, cfg, endpoint(source, tenant, "export/native", q))
+	resp, err := openNativeExport(ctx, cfg, source, tenant, start, end)
 	if err != nil {
 		return stats, 0, err
 	}
 	defer resp.Body.Close()
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "VictoriaMetrics/native") {
-		return stats, 0, errors.New("unexpected native export content type")
-	}
 	verifier := newWindowVerifier(cfg.Memory, start, end)
 	defer cfg.Memory.setVerifier(0)
-	stats, err = pack.BuildPacksMeasured(contextReader{ctx, resp.Body}, tenant, start, end, cfg.PackLimits, catalog.SQLiteMaxPacksPerWindow, cfg.MaxSamples, func(idx *pack.Index, data []byte) error {
+	stats, err = pack.BuildPacksMeasured(contextReader{ctx, resp.Body}, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -131,24 +121,15 @@ func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
 
 // addBlock adds the samples of one block that are inside the window.
 func (v *windowVerifier) addBlock(idx *pack.Index, si, bi int, key string, data []byte) error {
-	mb, err := pack.LoadBlock(idx, si, bi, data)
-	if err != nil {
+	ts, vs, ok, err := loadBlockRows(idx, si, bi, data, v.start, v.end)
+	if err != nil || !ok {
 		return err
 	}
-	if mb == nil {
-		return nil
-	}
-	if err := mb.Block.UnmarshalData(); err != nil {
-		return err
-	}
-	ts, vs := mb.Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: v.start, MaxTimestamp: v.end - 1})
 	rows := v.samples[key]
 	previousCapacity := cap(rows)
-	for i, timestamp := range ts {
-		if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
-			return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
-		}
-		rows = append(rows, sample{timestamp, vs[i]})
+	rows, err = appendSamples(rows, ts, vs)
+	if err != nil {
+		return err
 	}
 	v.samples[key] = rows
 	v.bytes += int64(cap(rows)-previousCapacity) * 16
@@ -161,18 +142,8 @@ func (v *windowVerifier) addBlock(idx *pack.Index, si, bi int, key string, data 
 // separated by pack boundaries.
 func (v *windowVerifier) deduplicate() {
 	for key, rows := range v.samples {
-		sort.SliceStable(rows, func(i, j int) bool { return rows[i].timestamp < rows[j].timestamp })
 		v.memory.setVerifier(v.bytes + int64(len(rows))*16)
-		ts, vs := make([]int64, len(rows)), make([]float64, len(rows))
-		for i, row := range rows {
-			ts[i], vs[i] = row.timestamp, row.value
-		}
-		ts, vs = storage.DeduplicateSamples(ts, vs, 1)
-		rows = rows[:len(ts)]
-		for i := range rows {
-			rows[i] = sample{ts[i], vs[i]}
-		}
-		v.samples[key] = rows
+		v.samples[key] = deduplicateSeries(rows)
 		v.memory.setVerifier(v.bytes)
 	}
 }

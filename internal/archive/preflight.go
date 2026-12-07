@@ -53,58 +53,20 @@ type PreflightPack struct {
 // and require an attempt deadline, just as the service does for a window.
 func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightResult, err error) {
 	started := time.Now()
-	out = &PreflightResult{StartMS: cfg.StartMS, EndMS: cfg.EndMS, Packs: []PreflightPack{}, MaxPacks: catalog.SQLiteMaxPacksPerWindow}
+	out = &PreflightResult{StartMS: cfg.StartMS, EndMS: cfg.EndMS, Packs: []PreflightPack{}, MaxPacks: catalog.MaxPacksPerWindow}
 	defer func() {
 		out.ElapsedSeconds = time.Since(started).Seconds()
 		if err != nil {
 			out.Error = err.Error()
 		}
 	}()
-	if deadline, ok := ctx.Deadline(); !ok {
-		return out, errors.New("preflight requires a bounded attempt deadline")
-	} else {
-		out.AttemptBudgetMS = time.Until(deadline).Milliseconds()
-	}
-	if err = cfg.Validate(now); err != nil {
+	if err = preparePreflight(ctx, &cfg, out, now); err != nil {
 		return out, err
 	}
-	if len(cfg.Tenants) != 1 || len(cfg.Sources) != 1 || cfg.EndMS-cfg.StartMS != cfg.Window.Milliseconds() {
-		return out, errors.New("preflight requires exactly one configured tenant, source, and complete logical window")
-	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
-	}
-	if cfg.MaxSamples == 0 {
-		cfg.MaxSamples = 5000000
-	}
-	cfg.PackLimits, err = pack.EffectiveLimits(cfg.PackLimits)
-	if err != nil {
-		return out, err
-	}
-	out.PackLimits, out.MaxPhysicalSamples, out.Policy = cfg.PackLimits, cfg.MaxSamples, archiveContract(cfg)
-	out.MaxRawResponseBytes, out.HotRetentionMS, out.SafetyMarginMS = maxOracleBytes, cfg.Retention.Milliseconds(), cfg.SafetyMargin.Milliseconds()
-	out.Tenant, out.Source = cfg.Tenants[0], cfg.Sources[0].ID
 	tenant, _ := pack.ParseTenant(out.Tenant)
 	seriesKeys := map[string]bool{}
 	stats, samples, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, func(idx *pack.Index, data []byte) error {
-		encoded, err := pack.MarshalIndex(idx, cfg.PackLimits)
-		if err != nil {
-			return err
-		}
-		p := PreflightPack{DataBytes: int64(len(data)), IndexBytes: int64(len(encoded)), Series: len(idx.Series)}
-		for _, series := range idx.Series {
-			key, _ := json.Marshal(series.Labels)
-			seriesKeys[string(key)] = true
-			p.Blocks += len(series.Blocks)
-			for _, block := range series.Blocks {
-				p.PhysicalSamples += block.Rows
-			}
-		}
-		out.Packs = append(out.Packs, p)
-		out.Blocks += p.Blocks
-		out.DataBytes += p.DataBytes
-		out.IndexBytes += p.IndexBytes
-		return nil
+		return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits)
 	})
 	out.NativeInputBytes, out.NativeRecords, out.PhysicalSamples = stats.NativeInputBytes, stats.Records, stats.PhysicalSamples
 	out.UniqueSeries = len(seriesKeys)
@@ -119,4 +81,53 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 	}
 	out.Verified, out.VerifiedSamples = true, samples
 	return out, nil
+}
+
+func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, now time.Time) error {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("preflight requires a bounded attempt deadline")
+	}
+	out.AttemptBudgetMS = time.Until(deadline).Milliseconds()
+	if err := cfg.Validate(now); err != nil {
+		return err
+	}
+	if len(cfg.Tenants) != 1 || len(cfg.Sources) != 1 || cfg.EndMS-cfg.StartMS != cfg.Window.Milliseconds() {
+		return errors.New("preflight requires exactly one configured tenant, source, and complete logical window")
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
+	}
+	if cfg.MaxSamples == 0 {
+		cfg.MaxSamples = 5000000
+	}
+	var err error
+	if cfg.PackLimits, err = pack.EffectiveLimits(cfg.PackLimits); err != nil {
+		return err
+	}
+	out.PackLimits, out.MaxPhysicalSamples, out.Policy = cfg.PackLimits, cfg.MaxSamples, archiveContract(*cfg)
+	out.MaxRawResponseBytes, out.HotRetentionMS, out.SafetyMarginMS = maxOracleBytes, cfg.Retention.Milliseconds(), cfg.SafetyMargin.Milliseconds()
+	out.Tenant, out.Source = cfg.Tenants[0], cfg.Sources[0].ID
+	return nil
+}
+
+func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx *pack.Index, data []byte, limits pack.Limits) error {
+	encoded, err := pack.MarshalIndex(idx, limits)
+	if err != nil {
+		return err
+	}
+	p := PreflightPack{DataBytes: int64(len(data)), IndexBytes: int64(len(encoded)), Series: len(idx.Series)}
+	for _, series := range idx.Series {
+		key, _ := json.Marshal(series.Labels)
+		seriesKeys[string(key)] = true
+		p.Blocks += len(series.Blocks)
+		for _, block := range series.Blocks {
+			p.PhysicalSamples += block.Rows
+		}
+	}
+	out.Packs = append(out.Packs, p)
+	out.Blocks += p.Blocks
+	out.DataBytes += p.DataBytes
+	out.IndexBytes += p.IndexBytes
+	return nil
 }
