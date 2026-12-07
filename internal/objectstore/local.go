@@ -171,16 +171,30 @@ func (s *Local) Put(ctx context.Context, key string, data []byte) error {
 	if err := s.root.MkdirAll(path.Dir(key), 0700); err != nil {
 		return err
 	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	tmp := path.Join(path.Dir(key), ".upload-"+hex.EncodeToString(nonce[:]))
-	f, err := s.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	tmp, err := s.writeTempFile(key, data)
 	if err != nil {
 		return err
 	}
 	defer s.root.Remove(tmp)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.root.Rename(tmp, key); err != nil {
+		return err
+	}
+	return s.syncDirs(key)
+}
+
+func (s *Local) writeTempFile(key string, data []byte) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	tmp := path.Join(path.Dir(key), ".upload-"+hex.EncodeToString(nonce[:]))
+	f, err := s.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
 	s.stats.puts.Add(1)
 	n, err := f.Write(data)
 	s.stats.uploaded.Add(uint64(n))
@@ -195,15 +209,10 @@ func (s *Local) Put(ctx context.Context, key string, data []byte) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		_ = s.root.Remove(tmp)
+		return "", err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.root.Rename(tmp, key); err != nil {
-		return err
-	}
-	return s.syncDirs(key)
+	return tmp, nil
 }
 
 var _ Deleter = (*Local)(nil)

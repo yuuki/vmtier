@@ -125,21 +125,7 @@ func (a *API) search(requestCtx context.Context, sq *storage.SearchQuery) (block
 	if sq.MinTimestamp > sq.MaxTimestamp {
 		return nil, nil, fmt.Errorf("invalid query interval")
 	}
-	// Both the RPC and service lifetime bound admitted work and held results.
-	// Keep the combined context alive until the lease releases its memory.
-	dl := time.Now().Add(a.limits.MaxRequestDuration)
-	if serviceDeadline, ok := a.ctx.Deadline(); ok && serviceDeadline.Before(dl) {
-		dl = serviceDeadline
-	}
-	ctx, cancelRequest := context.WithDeadline(requestCtx, dl)
-	stopService := context.AfterFunc(a.ctx, cancelRequest)
-	cancel := func() {
-		stopService()
-		cancelRequest()
-	}
-	if a.ctx.Err() != nil {
-		cancelRequest()
-	}
+	ctx, cancel := a.deriveSearchContext(requestCtx)
 	lease, err = a.memory.reserve(ctx, cancel, a.limits.QueryWorkBytes)
 	if err != nil {
 		cancel()
@@ -163,25 +149,53 @@ func (a *API) search(requestCtx context.Context, sq *storage.SearchQuery) (block
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	result, err := a.filterBlocks(ctx, sq, account, project, matcher, blocks)
+	if err != nil {
+		return nil, nil, err
+	}
+	a.Blocks.Add(uint64(len(result)))
+	return result, lease, nil
+}
+
+// deriveSearchContext bounds admitted work and held results by both the RPC
+// and service lifetime. The caller keeps the returned cancel until the lease
+// releases its memory.
+func (a *API) deriveSearchContext(requestCtx context.Context) (context.Context, context.CancelFunc) {
+	dl := time.Now().Add(a.limits.MaxRequestDuration)
+	if serviceDeadline, ok := a.ctx.Deadline(); ok && serviceDeadline.Before(dl) {
+		dl = serviceDeadline
+	}
+	ctx, cancelRequest := context.WithDeadline(requestCtx, dl)
+	stopService := context.AfterFunc(a.ctx, cancelRequest)
+	cancel := func() {
+		stopService()
+		cancelRequest()
+	}
+	if a.ctx.Err() != nil {
+		cancelRequest()
+	}
+	return ctx, cancel
+}
+
+func (a *API) filterBlocks(ctx context.Context, sq *storage.SearchQuery, account, project uint32, matcher *Matcher, blocks []storage.MetricBlock) ([]storage.MetricBlock, error) {
 	if len(blocks) > a.limits.MaxBlocks {
-		return nil, nil, querylimit.Errorf(querylimit.Blocks, "Cold block limit exceeded")
+		return nil, querylimit.Errorf(querylimit.Blocks, "Cold block limit exceeded")
 	}
 	filter := a.newBlockFilter(sq, account, project, matcher)
 	result := blocks[:0]
 	for i := range blocks {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		keep, err := filter.keep(&blocks[i])
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if keep {
 			result = append(result, blocks[i])
 		}
 	}
-	a.Blocks.Add(uint64(len(result)))
-	return result, lease, nil
+	return result, nil
 }
 
 // blockFilter selects the backend blocks that answer one search, bounding the

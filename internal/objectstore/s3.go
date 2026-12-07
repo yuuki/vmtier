@@ -92,42 +92,9 @@ func NewS3(c S3Config) (*S3, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.MaxObjectBytes == 0 {
-		c.MaxObjectBytes = DefaultMaxObjectBytes
-	}
-	if c.MaxObjectBytes < 1 || c.MaxObjectBytes > 1<<30 {
-		return nil, fmt.Errorf("max object bytes must be in [1,1GiB]")
-	}
-	if c.Timeout == 0 {
-		c.Timeout = 30 * time.Second
-	}
-	if c.Timeout < 0 {
-		return nil, fmt.Errorf("timeout must be positive")
-	}
-	if c.MaxAttempts == 0 {
-		c.MaxAttempts = 3
-	}
-	if c.MaxAttempts < 1 || c.MaxAttempts > 10 {
-		return nil, fmt.Errorf("max attempts must be in [1,10]")
-	}
-	if c.Region == "" {
-		c.Region = "us-east-1"
-	}
-	if c.Bucket == "" || strings.ContainsAny(c.Bucket, "/\\\r\n") {
-		return nil, fmt.Errorf("invalid S3 bucket")
-	}
-	if c.Prefix != "" {
-		c.Prefix = strings.TrimSuffix(c.Prefix, "/")
-		if err := validKey(c.Prefix); err != nil {
-			return nil, fmt.Errorf("invalid S3 prefix: %w", err)
-		}
-		c.Prefix += "/"
-	}
-	if c.Endpoint != "" {
-		u, err := url.Parse(c.Endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return nil, fmt.Errorf("invalid S3 endpoint")
-		}
+	c, err = normalizeS3Config(c)
+	if err != nil {
+		return nil, err
 	}
 	access, secret := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
 	if access == "" || secret == "" {
@@ -152,6 +119,62 @@ func NewS3(c S3Config) (*S3, error) {
 	}
 	store.client = s3.New(opts)
 	return store, nil
+}
+
+func normalizeS3Config(c S3Config) (S3Config, error) {
+	if err := normalizeS3Limits(&c); err != nil {
+		return c, err
+	}
+	if c.Region == "" {
+		c.Region = "us-east-1"
+	}
+	if c.Bucket == "" || strings.ContainsAny(c.Bucket, "/\\\r\n") {
+		return c, fmt.Errorf("invalid S3 bucket")
+	}
+	if c.Prefix != "" {
+		c.Prefix = strings.TrimSuffix(c.Prefix, "/")
+		if err := validKey(c.Prefix); err != nil {
+			return c, fmt.Errorf("invalid S3 prefix: %w", err)
+		}
+		c.Prefix += "/"
+	}
+	if err := validateS3Endpoint(c.Endpoint); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+func normalizeS3Limits(c *S3Config) error {
+	if c.MaxObjectBytes == 0 {
+		c.MaxObjectBytes = DefaultMaxObjectBytes
+	}
+	if c.MaxObjectBytes < 1 || c.MaxObjectBytes > 1<<30 {
+		return fmt.Errorf("max object bytes must be in [1,1GiB]")
+	}
+	if c.Timeout == 0 {
+		c.Timeout = 30 * time.Second
+	}
+	if c.Timeout < 0 {
+		return fmt.Errorf("timeout must be positive")
+	}
+	if c.MaxAttempts == 0 {
+		c.MaxAttempts = 3
+	}
+	if c.MaxAttempts < 1 || c.MaxAttempts > 10 {
+		return fmt.Errorf("max attempts must be in [1,10]")
+	}
+	return nil
+}
+
+func validateS3Endpoint(endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("invalid S3 endpoint")
+	}
+	return nil
 }
 
 func (s *S3) Stats() Snapshot { return s.stats.snapshot() }
@@ -193,16 +216,8 @@ func (s *S3) get(ctx context.Context, key string, offset, length int64) ([]byte,
 		return nil, fmt.Errorf("invalid or oversized S3 Content-Length")
 	}
 	if length > 0 {
-		if *out.ContentLength != length {
-			return nil, fmt.Errorf("truncated S3 range")
-		}
-		var first, last, total int64
-		if out.ContentRange == nil {
-			return nil, fmt.Errorf("S3 response lacks Content-Range")
-		}
-		n, err := fmt.Sscanf(*out.ContentRange, "bytes %d-%d/%d", &first, &last, &total)
-		if err != nil || n != 3 || first != offset || last != offset+length-1 || total <= last || *out.ContentRange != fmt.Sprintf("bytes %d-%d/%d", first, last, total) {
-			return nil, fmt.Errorf("invalid S3 Content-Range")
+		if err := validateS3RangeResponse(out, offset, length); err != nil {
+			return nil, err
 		}
 	}
 	b, err := readBounded(out.Body, max)
@@ -213,6 +228,21 @@ func (s *S3) get(ctx context.Context, key string, offset, length int64) ([]byte,
 		return nil, io.ErrUnexpectedEOF
 	}
 	return b, nil
+}
+
+func validateS3RangeResponse(out *s3.GetObjectOutput, offset, length int64) error {
+	if out.ContentLength == nil || *out.ContentLength != length {
+		return fmt.Errorf("truncated S3 range")
+	}
+	var first, last, total int64
+	if out.ContentRange == nil {
+		return fmt.Errorf("S3 response lacks Content-Range")
+	}
+	n, err := fmt.Sscanf(*out.ContentRange, "bytes %d-%d/%d", &first, &last, &total)
+	if err != nil || n != 3 || first != offset || last != offset+length-1 || total <= last || *out.ContentRange != fmt.Sprintf("bytes %d-%d/%d", first, last, total) {
+		return fmt.Errorf("invalid S3 Content-Range")
+	}
+	return nil
 }
 
 func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {

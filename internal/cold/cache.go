@@ -105,7 +105,23 @@ func (r *Reader) cachePut(key string, b []byte) {
 }
 
 func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.Context) ([]byte, error)) ([]byte, error) {
-	var flight *sharedRead
+	flight, err := r.joinFlight(ctx, key, read)
+	if err != nil {
+		return nil, err
+	}
+	defer r.releaseFlight(flight)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-flight.done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return flight.data, flight.err
+	}
+}
+
+func (r *Reader) joinFlight(ctx context.Context, key string, read func(context.Context) ([]byte, error)) (*sharedRead, error) {
 	for {
 		r.cache.mu.Lock()
 		// Check on every iteration: a caller whose context ended while it
@@ -114,7 +130,7 @@ func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.C
 			r.cache.mu.Unlock()
 			return nil, err
 		}
-		flight = r.cache.flights[key]
+		flight := r.cache.flights[key]
 		if flight != nil && flight.waiters == 0 {
 			// The previous callers abandoned this read. Keep it counted while
 			// cancellation unwinds, but never attach a live caller to its canceled
@@ -128,49 +144,50 @@ func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.C
 			}
 		}
 		if flight == nil {
-			if len(r.cache.flights) >= maxSharedReads {
+			var err error
+			flight, err = r.startFlightLocked(ctx, key, read)
+			if err != nil {
 				r.cache.mu.Unlock()
-				return nil, querylimit.Errorf(querylimit.SharedReads, "query shared-read limit exceeded")
+				return nil, err
 			}
-			if r.cache.flights == nil {
-				r.cache.flights = make(map[string]*sharedRead)
-			}
-			// A caller timeout must not cancel another live caller's read. The
-			// final departing waiter requests backend cancellation; that flight
-			// stays admitted until the store cooperatively unwinds. Its temporary
-			// buffers are separate from the caller's query-work reservation.
-			readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			flight = &sharedRead{done: make(chan struct{}), cancel: cancel}
-			r.cache.flights[key] = flight
-			go func(flight *sharedRead) {
-				data, err := read(readCtx)
-				cancel()
-				r.cache.mu.Lock()
-				flight.data, flight.err = data, err
-				delete(r.cache.flights, key)
-				close(flight.done)
-				r.cache.mu.Unlock()
-			}(flight)
 		}
 		flight.waiters++
 		r.cache.mu.Unlock()
-		break
+		return flight, nil
 	}
-	defer func() {
+}
+
+func (r *Reader) startFlightLocked(ctx context.Context, key string, read func(context.Context) ([]byte, error)) (*sharedRead, error) {
+	if len(r.cache.flights) >= maxSharedReads {
+		return nil, querylimit.Errorf(querylimit.SharedReads, "query shared-read limit exceeded")
+	}
+	if r.cache.flights == nil {
+		r.cache.flights = make(map[string]*sharedRead)
+	}
+	// A caller timeout must not cancel another live caller's read. The
+	// final departing waiter requests backend cancellation; that flight
+	// stays admitted until the store cooperatively unwinds. Its temporary
+	// buffers are separate from the caller's query-work reservation.
+	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	flight := &sharedRead{done: make(chan struct{}), cancel: cancel}
+	r.cache.flights[key] = flight
+	go func() {
+		data, err := read(readCtx)
+		cancel()
 		r.cache.mu.Lock()
-		flight.waiters--
-		if flight.waiters == 0 {
-			flight.cancel()
-		}
+		flight.data, flight.err = data, err
+		delete(r.cache.flights, key)
+		close(flight.done)
 		r.cache.mu.Unlock()
 	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-flight.done:
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return flight.data, flight.err
+	return flight, nil
+}
+
+func (r *Reader) releaseFlight(flight *sharedRead) {
+	r.cache.mu.Lock()
+	flight.waiters--
+	if flight.waiters == 0 {
+		flight.cancel()
 	}
+	r.cache.mu.Unlock()
 }

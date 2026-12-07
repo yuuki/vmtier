@@ -106,53 +106,68 @@ func (b *requestBudget) acquire(ctx context.Context) (func(), error) {
 	b.stats.QueuedRequests++
 	for {
 		if err := ctx.Err(); err != nil {
-			for i, item := range b.queue {
-				if item == waiter {
-					copy(b.queue[i:], b.queue[i+1:])
-					b.queue[len(b.queue)-1] = nil
-					b.queue = b.queue[:len(b.queue)-1]
-					break
-				}
-			}
-			b.stats.QueuedRequests--
-			b.stats.CanceledRequests++
-			b.stats.WaitNanoseconds += uint64(time.Since(waiter.queuedAt))
-			b.notifyLocked()
+			b.cancelWaiterLocked(waiter)
 			b.mu.Unlock()
 			return nil, err
 		}
-		var wait time.Duration
-		if b.queue[0] == waiter && b.stats.InFlightRequests < b.maxInFlight {
-			now = time.Now()
-			if !now.Before(b.next) {
-				b.queue[0] = nil
-				b.queue = b.queue[1:]
-				b.stats.QueuedRequests--
-				b.stats.WaitNanoseconds += uint64(now.Sub(waiter.queuedAt))
-				release := b.admitLocked(now)
-				b.notifyLocked()
-				b.mu.Unlock()
-				return release, nil
-			}
-			wait = b.next.Sub(now)
+		release, wait := b.tryAdmitHeadLocked(waiter)
+		if release != nil {
+			b.mu.Unlock()
+			return release, nil
 		}
 		changed := b.changed
 		b.mu.Unlock()
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-			case <-changed:
-			case <-timer.C:
-			}
-			timer.Stop()
-		} else {
-			select {
-			case <-ctx.Done():
-			case <-changed:
-			}
-		}
+		waitBudgetTurn(ctx, changed, wait)
 		b.mu.Lock()
+	}
+}
+
+func (b *requestBudget) cancelWaiterLocked(waiter *budgetWaiter) {
+	for i, item := range b.queue {
+		if item == waiter {
+			copy(b.queue[i:], b.queue[i+1:])
+			b.queue[len(b.queue)-1] = nil
+			b.queue = b.queue[:len(b.queue)-1]
+			break
+		}
+	}
+	b.stats.QueuedRequests--
+	b.stats.CanceledRequests++
+	b.stats.WaitNanoseconds += uint64(time.Since(waiter.queuedAt))
+	b.notifyLocked()
+}
+
+func (b *requestBudget) tryAdmitHeadLocked(waiter *budgetWaiter) (func(), time.Duration) {
+	if b.queue[0] != waiter || b.stats.InFlightRequests >= b.maxInFlight {
+		return nil, 0
+	}
+	now := time.Now()
+	if now.Before(b.next) {
+		return nil, b.next.Sub(now)
+	}
+	b.queue[0] = nil
+	b.queue = b.queue[1:]
+	b.stats.QueuedRequests--
+	b.stats.WaitNanoseconds += uint64(now.Sub(waiter.queuedAt))
+	release := b.admitLocked(now)
+	b.notifyLocked()
+	return release, 0
+}
+
+func waitBudgetTurn(ctx context.Context, changed <-chan struct{}, wait time.Duration) {
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-timer.C:
+		}
+		timer.Stop()
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-changed:
 	}
 }
 
