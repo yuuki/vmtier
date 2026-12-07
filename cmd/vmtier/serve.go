@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
-	"github.com/VictoriaMetrics/VictoriaMetrics/lib/vmselectapi"
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold"
@@ -128,10 +127,7 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 		return err
 	}
 	api := gateway.NewWithContext(ctx, serviceBackend{ctx, reader}, c.GatewayLimits())
-	rpc, err := vmselectapi.NewServer(rpcAddr, api, vmselectapi.Limits{
-		MaxConcurrentRequests: 8, MaxQueueDuration: 0,
-		MaxQueueDurationFlagName: "vmtier queue timeout", MaxConcurrentRequestsFlagName: "vmtier concurrency",
-	}, false)
+	rpc, err := newRPCServer(rpcAddr, api)
 	if err != nil {
 		return err
 	}
@@ -157,17 +153,7 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	if err != nil {
 		return err
 	}
-	archiveDone := make(chan struct{})
-	go func() {
-		defer close(archiveDone)
-		if pg, ok := db.(*catalog.Postgres); ok {
-			runPostgresArchiveLoop(ctx, pg, newArchiver, c.ArchiveInterval(), c.ArchiveLeaseTTL(), &stats)
-		} else {
-			stats.leader.Store(true)
-			defer stats.leader.Store(false)
-			runArchiveLoop(ctx, newArchiver(db), c.ArchiveInterval(), &stats)
-		}
-	}()
+	archiveDone := startServiceArchiver(ctx, db, newArchiver, c, &stats)
 	defer func() { cancel(); <-archiveDone }()
 	slog.Info("service started", "catalog_type", c.Catalog.Type, "catalog_id", c.Catalog.ID, "rpc", rpcAddr, "http", ln.Addr().String())
 	select {
@@ -179,6 +165,21 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 		}
 		return err
 	}
+}
+
+func startServiceArchiver(ctx context.Context, db catalog.Repository, newArchiver func(catalog.Repository) archivePassRunner, c *config.Config, stats *serviceStats) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if pg, ok := db.(*catalog.Postgres); ok {
+			runPostgresArchiveLoop(ctx, pg, newArchiver, c.ArchiveInterval(), c.ArchiveLeaseTTL(), stats)
+		} else {
+			stats.leader.Store(true)
+			defer stats.leader.Store(false)
+			runArchiveLoop(ctx, newArchiver(db), c.ArchiveInterval(), stats)
+		}
+	}()
+	return done
 }
 
 // archiveWorkers returns the constructor of the archive worker that one
@@ -285,7 +286,7 @@ func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs obj
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		fmt.Fprintf(w, "vmtier_query_requests_total %d\nvmtier_query_errors_total %d\nvmtier_blocks_total %d\nvmtier_cache_hits_total %d\nvmtier_cache_misses_total %d\n", api.Requests.Load(), api.Errors.Load(), api.Blocks.Load(), reader.CacheHits.Load(), reader.CacheMisses.Load())
+		writeCoreQueryMetrics(w, reader, api)
 		fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
 		leader := 0
 		if stats.leader.Load() {

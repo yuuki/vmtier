@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/signal"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/config"
-	"github.com/yuuki/vmtier/internal/pack"
 )
 
 func initializePostgres(ctx context.Context, file, id string) error {
@@ -48,15 +46,12 @@ func postgresCommandConfig(file, id string) (*config.Config, error) {
 	return c, nil
 }
 
-func runPostgresCatalogCommand(operation, file, id, tenant string, start, end int64, maxWindows, maxPacks int) error {
+func runPostgresCatalogCommand(operation, file, id string, q planQuery) error {
 	if operation != "catalog-inspect" && operation != "catalog-upgrade" {
 		return errors.New("PostgreSQL catalog backup/restore uses native PostgreSQL backup and PITR tooling; this command does not support PostgreSQL import")
 	}
-	if tenant == "" && (start != 0 || end != 0 || maxWindows != 0 || maxPacks != 0) {
-		return errors.New("query-plan flags require -tenant, -start and -end")
-	}
-	if tenant != "" && (start <= 0 || end <= start) {
-		return errors.New("query plans require a positive -start and an exclusive -end greater than -start")
+	if err := q.validate(); err != nil {
+		return err
 	}
 	c, err := postgresCommandConfig(file, id)
 	if err != nil {
@@ -80,16 +75,5 @@ func runPostgresCatalogCommand(operation, file, id, tenant string, start, end in
 		return err
 	}
 	defer db.Close()
-	if tenant == "" {
-		return printCatalogStatus(ctx, db)
-	}
-	parsed, err := pack.ParseTenant(tenant)
-	if err != nil {
-		return err
-	}
-	plan, err := db.Select(ctx, catalog.Selection{Tenant: parsed.String(), Start: start, End: end, MaxWindows: maxWindows, MaxPacks: maxPacks})
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(plan)
+	return inspectRepository(ctx, db, q)
 }

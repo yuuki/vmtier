@@ -130,12 +130,5 @@ func verifyCatalogPack(ctx context.Context, blobs objectstore.BlobStore, window 
 	if idx.Tenant.String() != window.Tenant || idx.Start != window.Start || idx.End != window.End || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
 		return errors.New("index disagrees with catalog descriptor")
 	}
-	data, err := blobs.Get(ctx, ref.DataKey)
-	if err != nil {
-		return err
-	}
-	if int64(len(data)) != ref.DataBytes || pack.Sum(data) != ref.DataSHA256 {
-		return errors.New("pack size/checksum mismatch")
-	}
-	return loadPackBlocks(idx, data)
+	return verifyPackData(ctx, blobs, ref.DataKey, idx)
 }
