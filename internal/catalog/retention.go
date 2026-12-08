@@ -13,7 +13,7 @@ const MaxRetiredWindows = 256
 
 // Retainer applies Cold retention. RetireWindows removes, in one transaction,
 // at most limit of the oldest published windows that end at or before
-// RetentionBoundary of the catalog's clock, oldest start first across streams
+// RetentionBoundary of the catalog's clock, oldest end first across streams
 // and in order from each stream's start, and advances each stream's start
 // past them. Their object keys move to the object ledger as retired, so
 // garbage collection deletes the objects once MinRetiredObjectAge has passed,
@@ -21,6 +21,13 @@ const MaxRetiredWindows = 256
 // never moves back, and coverage end and generation are unchanged.
 type Retainer interface {
 	RetireWindows(ctx context.Context, retention time.Duration, limit int) (int, error)
+}
+
+// BatchRetainer extends Retainer to report whether the SQL row limit was
+// reached, avoiding confusion between retired base-window counts of compacted
+// spans and the per-transaction row cap.
+type BatchRetainer interface {
+	RetireWindowBatch(ctx context.Context, retention time.Duration, limit int) (baseWindows int, more bool, err error)
 }
 
 // RetentionBoundary is the window end at or before which Cold retention
@@ -42,11 +49,24 @@ func validateRetirement(retention time.Duration, limit int) error {
 	return nil
 }
 
-// retirementBound is the latest window start that a retirement at nowMS may
-// remove, and false when the boundary has not passed the coverage origin.
+// retirementBound returns the exclusive window end at or before which Cold
+// retention retires windows at nowMS, and false when the boundary has not
+// passed the coverage origin. A compacted span [start,end) is retired only once
+// its entire interval lies at or before this boundary, so coverage.start_ms
+// never exceeds RetentionBoundary (spec/lean, retention_complete).
 func retirementBound(c Contract, nowMS int64, retention time.Duration) (int64, bool) {
 	before := RetentionBoundary(nowMS, retention.Milliseconds(), c.WindowMS)
-	return before - c.WindowMS, before > c.CoverageStart
+	return before, before > c.CoverageStart
+}
+
+// retiredBaseWindowCount returns the number of base contract windows covered
+// by windows, for catalog_state.retired_windows and retention metrics.
+func retiredBaseWindowCount(c Contract, windows []retiredWindow) int64 {
+	var total int64
+	for _, w := range windows {
+		total += (w.end - w.start) / c.WindowMS
+	}
+	return total
 }
 
 // retiredWindow is a stored window chosen for retirement.

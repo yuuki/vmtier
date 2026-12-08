@@ -189,33 +189,35 @@ func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, s
 	return rows.Err()
 }
 
-// copySQLiteWindows copies the windows of the SQLite snapshot in generation
-// order, requiring each stream's windows to be contiguous from its start to its
-// coverage end. Retired windows leave gaps in the generations.
+// copySQLiteWindows copies the windows of the SQLite snapshot in stream/time
+// order, requiring each stream's windows (single or compacted spans) to
+// partition [start,end) contiguously with unique generations in
+// 1..state.Generation.
 func (p *Postgres) copySQLiteWindows(ctx context.Context, tx, snapshot *sql.Tx, state Status) (importedWindows, error) {
 	var out importedWindows
 	ends := make(map[string]int64, len(state.Coverage))
 	for _, stream := range state.Coverage {
 		ends[stream.Tenant+"\x00"+stream.SourceID] = stream.Start
 	}
-	var last uint64
-	rows, err := snapshot.QueryContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM windows ORDER BY generation`)
+	rows, err := snapshot.QueryContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM windows ORDER BY tenant,source_id,start_ms`)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	sourceHash := sha256.New()
 	encoder := json.NewEncoder(sourceHash)
+	var baseWindows uint64
 	for rows.Next() {
 		window, digest, err := readImportWindow(ctx, snapshot, rows, "packs", "?", state.Contract)
 		if err != nil {
 			return out, fmt.Errorf("read SQLite import window: %w", err)
 		}
 		key := window.Tenant + "\x00" + window.SourceID
-		if window.Generation <= last || window.Generation > state.Generation || window.Start != ends[key] {
+		if window.Generation == 0 || window.Generation > state.Generation || window.Start != ends[key] {
 			return out, errors.New("SQLite import source has noncontiguous generations or stream coverage")
 		}
-		last, ends[key] = window.Generation, window.End
+		ends[key] = window.End
+		baseWindows += uint64((window.End - window.Start) / state.Contract.WindowMS)
 		if err = p.insertImportWindow(ctx, tx, window, digest); err != nil {
 			return out, err
 		}
@@ -229,7 +231,7 @@ func (p *Postgres) copySQLiteWindows(ctx context.Context, tx, snapshot *sql.Tx, 
 		return out, err
 	}
 	rows.Close()
-	if out.windows+state.RetiredWindows != state.Generation {
+	if baseWindows+state.RetiredWindows > state.Generation {
 		return out, errors.New("SQLite import window count differs from generation")
 	}
 	for _, stream := range state.Coverage {
@@ -295,7 +297,7 @@ func readImportWindow(ctx context.Context, tx *sql.Tx, row interface{ Scan(...an
 	if len(window.Packs) != count {
 		return window, "", errors.New("import window is missing pack references")
 	}
-	actual, err := validatePublication(contract, window.Publication)
+	actual, err := validateWindow(contract, window.Publication)
 	if err != nil {
 		return window, "", err
 	}
@@ -331,9 +333,15 @@ func verifyPostgresImport(ctx context.Context, tx *sql.Tx, p *Postgres, contract
 	// PostgreSQL transaction. Memory remains bounded to a single window.
 	destinationHash := sha256.New()
 	encoder := json.NewEncoder(destinationHash)
-	var last uint64
-	for range windows {
-		row := tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE generation>$1 ORDER BY generation LIMIT 1`, last)
+	var lastTenant, lastSource string
+	var lastStart int64 = -1
+	for i := range windows {
+		var row *sql.Row
+		if i == 0 {
+			row = tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` ORDER BY tenant,source_id,start_ms LIMIT 1`)
+		} else {
+			row = tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE (tenant,source_id,start_ms) > ($1,$2,$3) ORDER BY tenant,source_id,start_ms LIMIT 1`, lastTenant, lastSource, lastStart)
+		}
 		window, _, err := readImportWindow(ctx, tx, row, p.table("packs"), "$1", contract)
 		if err != nil {
 			return err
@@ -341,7 +349,7 @@ func verifyPostgresImport(ctx context.Context, tx *sql.Tx, p *Postgres, contract
 		if err := encoder.Encode(window); err != nil {
 			return err
 		}
-		last = window.Generation
+		lastTenant, lastSource, lastStart = window.Tenant, window.SourceID, window.Start
 	}
 	if !bytes.Equal(destinationHash.Sum(nil), expectedHash) {
 		return errors.New("PostgreSQL import window references differ from SQLite source")

@@ -31,7 +31,7 @@ work is tracked in the [first-release design](design.md).
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
 | Migrate a stopped local JSON v2 catalog | `catalog import` | Required to validate indexes |
 | Create or restore a consistent backup | `catalog backup`, `catalog restore` | None |
-| Upgrade schema 1 or 2 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
+| Upgrade schema 1, 2 or 3 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
 | Add tenants or sources | [`catalog add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
 | Migrate stopped SQLite state to PostgreSQL | [`catalog import`](postgres-migration.md) with a PostgreSQL configuration | None; metadata-only import |
 
@@ -190,7 +190,7 @@ does not contact S3, scrub payloads, discover orphans, or recover commits missin
 from an older backup. The restored ledger keeps the pending keys of attempts that
 failed before the backup; [garbage collection](serve.md#garbage-collection) of the
 restored catalog may delete them, which is safe because a stopped writer never
-resumes an attempt. A backup of schema 1 or 2 is upgraded in the staging copy after
+resumes an attempt. A backup of schema 1, 2 or 3 is upgraded in the staging copy after
 its checksum was verified; the backup itself is unchanged. Restore recomputes the
 stream totals from the restored packs.
 The [offline recovery suite](recovery-validation.md) exercises a real stock VM
@@ -215,7 +215,9 @@ Schema 2 adds the object ledger used by [garbage collection](serve.md#garbage-co
 and the stream starts and retired-window count used by [Cold retention](serve.md#cold-retention).
 Schema 3 adds the object sizes of the ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))
 and the stream totals that capacity metrics read ([ADR 0012](adr/0012-stream-totals.md)).
-`serve` and the offline commands, `catalog backup` included, refuse a schema 1 or 2
+Schema 4 adds the `windows_end` index used by [window compaction](serve.md#window-compaction)
+and multi-window retention ([ADR 0015](adr/0015-window-compaction.md)).
+`serve` and the offline commands, `catalog backup` included, refuse a schema 1, 2 or 3
 directory until it is upgraded explicitly. The upgrade keeps the catalog's VM pin
 and refuses a catalog, or a backup, with another pin, such as those that
 `v0.1.0-rc.3` created with `v1.155.0-cluster`; for those, follow
@@ -226,35 +228,36 @@ then upgrade in place:
 
 ```sh
 old-vmtier catalog-backup -path .state/catalog-sqlite -id sakura-serve-001 \
-  -out .state/backups/before-schema-3
+  -out .state/backups/before-schema-4
 .bin/vmtier catalog upgrade -config serve.json
 ```
 
-The upgrade takes the directory lock, adds what the stored schema lacks and changes
-the schema version in one transaction, and prints the status. Repeating it verifies
-the state and recomputes the stream totals from the packs, which repairs them if
-they ever drift. Publication metadata is unchanged; the stream totals are filled
-from the committed packs. Objects left by attempts that
+The upgrade takes the directory lock, adds what the stored schema lacks (including
+the `windows_end` index for multi-window compaction and retention in schema 4) and
+changes the schema version in one transaction, and prints the status. Repeating it
+verifies the state and recomputes the stream totals from the packs, which repairs
+them if they ever drift. Publication metadata is unchanged; the stream totals are
+filled from the committed packs. Objects left by attempts that
 failed before schema 2 were never recorded and are not collected. Keys recorded
 before schema 3 keep no size: `vmtier_catalog_unpublished_objects_unsized` counts
 them until garbage collection forgets them. A release that predates the new schema
 refuses the upgraded directory; to roll back, restore the backup under a new ID with
-that release. This release also restores a schema 1 or 2 backup with the same VM pin,
+that release. This release also restores a schema 1, 2 or 3 backup with the same VM pin,
 upgrading the restored copy.
 
 ## Repository behavior
 
 - Explicit initialization, pinned catalog identity, and an exclusive state-directory
   lock. Missing, corrupt, wrong-ID, and unsupported-schema state are rejected.
-- SQLite schema 3 with WAL, FULL synchronization, foreign keys, and one connection
+- SQLite schema 4 with WAL, FULL synchronization, foreign keys, and one connection
   for short metadata transactions. S3 operations stay outside transactions.
-- An object ledger: keys are recorded before upload, publication consumes their
-  records, and garbage collection claims and forgets the records of attempts that
-  never published. A claimed key can no longer be published.
-- Cold retention: a stream's windows are contiguous from its `start_ms`, which
-  begins at the coverage origin and only advances when the oldest windows are
-  retired; `retired_windows` counts them, so the generation equals the remaining
-  windows plus the retired ones.
+- An object ledger: keys are recorded before upload, publication and compaction consume
+  their records, and garbage collection claims and forgets the records of failed
+  attempts and superseded or retired windows. A claimed key can no longer be published.
+- Cold retention and compaction: a stream's windows are contiguous spans from its
+  `start_ms`, which begins at the coverage origin and only advances when the oldest
+  spans are retired; `retired_windows` counts retired base windows, so remaining base
+  windows plus `retired_windows` never exceeds `generation`.
 - Immutable archive contract and blob locator: an absolute local path or S3
   endpoint/region/bucket/prefix, without credentials.
 - Atomic publication per tenant/source/window, with multiple packs or an explicit
@@ -284,6 +287,8 @@ The repository and reader support multiple packs and independent streams. The
 SQLite archiver publishes independently per tenant/source/window, rotates bounded
 packs for nonempty windows, and emits zero packs for a verified empty window.
 The service shares one S3 request budget across archival and reads. Current pack,
-oracle, cache, and range evidence is in [implementation validation](implementation-validation.md).
-Actual Sakura compatibility, natural Hot retention transitions, deployment ingress
-enforcement, and larger workload qualification remain separate requirements.
+oracle, cache, and range evidence is in [implementation validation](implementation-validation.md),
+and opt-in real `-retentionPeriod=24h` transition evidence is in
+[natural Hot retention validation](retention-validation.md). Actual Sakura
+compatibility, deployment ingress enforcement, multi-week retention compaction,
+and larger workload qualification remain separate requirements.

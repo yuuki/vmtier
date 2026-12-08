@@ -14,8 +14,8 @@ It remains under development: the [first-release design](design.md) tracks workl
 provider, retention, ingress, recovery, and release qualification. The
 [stage 2 validation](serve-validation.md) is historical evidence for its recorded
 revision; new implementation and focused tests do not replace that provenance.
-Garbage collection of failed attempts' objects and [Cold retention](#cold-retention)
-are opt-in; compaction remains unimplemented. This SQLite deployment has no automatic failover;
+Garbage collection of failed attempts' objects, [Cold retention](#cold-retention),
+and [window compaction](#window-compaction) are opt-in. This SQLite deployment has no automatic failover;
 [PostgreSQL HA](ha-deployment.md) is the separate multi-instance option.
 
 ## Configuration and startup
@@ -100,6 +100,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `service.archive_interval`, `service.archive_timeout` | Default `30s` and `2m`; each accepts 10 ms through 24 hours. See [scheduling](#scheduling-and-publication). |
 | `cold_retention` | Optional; omitted keeps Cold data forever. Whole milliseconds greater than `hot_retention`, up to `876000h`. Requires `service.orphan_gc_interval` and a `service.orphan_gc_min_age` of at least `10m`. See [Cold retention](#cold-retention). |
 | `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. See [garbage collection](#garbage-collection). |
+| `service.compaction_interval`, `service.compaction_window`, `service.compaction_min_age` | Opt-in scheduled [window compaction](#window-compaction); omitted interval disables it. `compaction_window` must be an exact whole multiple >= 2 of `window` (up to `720h`); `compaction_min_age` defaults to `24h` (up to `720h`). Requires `service.orphan_gc_interval` and `service.orphan_gc_min_age` of at least `10m`. |
 | `store.requests_per_second`, `store.max_concurrent_requests`, `store.max_queued_requests` | Shared S3 limits; see [shared S3 budget](#shared-s3-budget). |
 
 Initialization pins the coverage start, window, archive age, lateness, tenant set,
@@ -224,7 +225,7 @@ reclaimed by a lifecycle rule that expires noncurrent versions. See
 
 With `cold_retention` set, each garbage collection pass first retires the windows
 that end at or before `floor((now - cold_retention) / window) * window - window` on
-the catalog's clock (the database clock for PostgreSQL), oldest start first across
+the catalog's clock (the database clock for PostgreSQL), oldest end first across
 streams. The extra window tolerates gateways whose clocks lag the catalog's by up to
 a window. One catalog transaction removes up to 64 windows, and a pass runs up to 16
 of them before collecting; a backlog continues after the next archive pass. Each
@@ -257,6 +258,43 @@ see [ADR 0007](adr/0007-cold-retention.md) for the design and its consequences.
 The time contract is unchanged: `H > L >= 0` and
 `R > H + safety_margin + window`. H, L, window, coverage start, tenants, sources,
 and blob location are fixed. Retention is checked before work and before commit.
+
+## Window compaction
+
+Opt-in window compaction merges contiguous published windows within aligned
+`compaction_window` spans (for example, 24 hourly windows into one 24h span)
+while keeping pack and index format v1 unchanged. This reduces per-window S3
+index and range GET fan-out on long-range queries (see
+[ADR 0015](adr/0015-window-compaction.md) and
+[compaction validation](compaction-validation.md)).
+
+Enable scheduled compaction in `serve` by setting `service.compaction_interval`,
+`service.compaction_window` (an exact whole multiple >= 2 of `window`, up to
+`720h`), and optionally `service.compaction_min_age` (default `24h`). Scheduled
+compaction requires `service.orphan_gc_interval` with
+`service.orphan_gc_min_age` of at least `10m` so superseded objects are
+reclaimed after in-flight readers finish. On PostgreSQL, compaction runs inside
+the archiver leadership loop so only the lease holder compacts.
+
+You can also run a bounded compaction pass on demand:
+
+```sh
+.bin/vmtier compact -config serve.json -window 24h -min-age 24h -max-spans 4
+```
+
+On SQLite, stop `serve` before running `vmtier compact` (it takes the directory
+lock). On PostgreSQL, `vmtier compact` runs online by acquiring and renewing the
+fenced archiver lease.
+
+Each compacted span is built from native VictoriaMetrics decimal samples without
+lossy float round-tripping, recorded in `pending_objects` before upload, uploaded
+over the shared S3 budget, read back and byte-compared, independently decoded and
+sample-verified, and then committed in one atomic catalog transaction. Superseded
+source pack keys move into `pending_objects` as `retired` (with post-commit
+settling on PostgreSQL per [ADR 0014](adr/0014-retired-keys-age-from-commit.md))
+and are deleted by garbage collection only after `max(orphan_gc_min_age, 10m)`.
+Cold retention retires a compacted span only once its entire interval ends at or
+before the retention boundary.
 vmtier does not enforce ingestion lateness or shorten Hot retention. Expired source
 history, late writes into published windows, backfill, and deletion are not repaired
 automatically. Missing required Cold coverage makes the relevant query fail.
@@ -372,11 +410,16 @@ vmselect fans out to both storage nodes and partial responses are disabled.
 | `vmtier_orphan_gc_passes_total`, `vmtier_orphan_gc_failed_passes_total` | Garbage collection passes of this process and passes that ended with an error |
 | `vmtier_orphan_gc_claimed_objects_total`, `vmtier_orphan_gc_deleted_objects_total` | Keys claimed (including retried claims) and objects deleted |
 | `vmtier_orphan_gc_last_success_timestamp_seconds` | Last pass without an error; zero before one |
-| `vmtier_catalog_unpublished_objects{state}` | Ledger records: `pending` (running or failed attempts), `retired` (windows removed by Cold retention), `deleting` (claimed, deletion unfinished) and, for PostgreSQL, `foreign` (pending keys of another database incarnation, never collected); omitted when the catalog cannot be read |
+| `vmtier_catalog_unpublished_objects{state}` | Ledger records: `pending` (running or failed attempts), `retired` (windows removed by Cold retention or superseded by window compaction), `deleting` (claimed, deletion unfinished) and, for PostgreSQL, `foreign` (pending keys of another database incarnation, never collected); omitted when the catalog cannot be read |
 | `vmtier_catalog_unpublished_object_bytes{state}`, `vmtier_catalog_unpublished_objects_unsized{state}` | Recorded object sizes of those keys and the keys recorded without a size before the schema upgrade; see [capacity accounting](operations.md#service-capacity-and-failure-accounting) |
 | `vmtier_cold_retired_windows_total` | Windows this process retired |
 | `vmtier_cold_retention_seconds` | `cold_retention` as this process is configured; zero keeps Cold data forever. Alert when the replicas of one catalog report different values |
-| `vmtier_catalog_retired_windows`, `vmtier_stream_coverage_start_ms{tenant,source}` | Windows retired over the catalog's lifetime, and each stream's retained start |
+| `vmtier_compaction_enabled` | 1 when `service.compaction_interval` is set |
+| `vmtier_compaction_passes_total`, `vmtier_compaction_failed_passes_total` | Compaction passes of this process and passes that ended with an error |
+| `vmtier_compaction_spans_total`, `vmtier_compaction_replaced_windows_total` | Compacted spans committed and source windows replaced |
+| `vmtier_compaction_old_packs_total`, `vmtier_compaction_new_packs_total` | Source packs superseded and compacted packs committed |
+| `vmtier_compaction_last_success_timestamp_seconds`, `vmtier_compaction_window_seconds` | Last compaction pass without an error (zero before one) and configured `service.compaction_window` |
+| `vmtier_catalog_retired_windows`, `vmtier_stream_coverage_start_ms{tenant,source}` | Base windows retired over the catalog's lifetime, and each stream's retained start |
 | `vmtier_stream_committed_object_bytes{tenant,source,kind}`, `vmtier_stream_windows{tenant,source}`, `vmtier_stream_packs{tenant,source}` | Committed objects per stream, with the catalog totals in [capacity accounting](operations.md#service-capacity-and-failure-accounting); omitted when the catalog cannot be read |
 
 Counters reset on process restart; persisted coverage does not. Keep these HTTP and
@@ -418,5 +461,7 @@ until validation completes; do not run both archivers concurrently.
 After restoring an older SQLite backup under a new ID, `serve` attempts the missing
 suffix from Hot. This succeeds only while that source history is still queryable
 outside the safety margin. Source expiry requires an external complete recovery
-copy. Restoring metadata alone is not lossless disaster recovery. No real-provider
-or natural-retention recovery claim follows from the local tests.
+copy. Restoring metadata alone is not lossless disaster recovery. See
+[natural Hot retention validation](retention-validation.md) for the opt-in
+real `-retentionPeriod=24h` transition checks; no real-provider or multi-week
+production retention claim follows from the local tests.

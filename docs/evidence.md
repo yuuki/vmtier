@@ -16,12 +16,14 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [sqlite-catalog-validation.md](sqlite-catalog-validation.md) | SQLite repository and original offline commands |
 | [implementation-validation.md](implementation-validation.md) | Archive and reader implementation |
 | [archive-validation.md](archive-validation.md) | Archive bounds |
+| [compaction-validation.md](compaction-validation.md) | Window compaction 90-day measurement, stock-VM differential parity, TLA+/Quint verification, and fuzzing |
 | [raw-oracle-validation.md](raw-oracle-validation.md) | Incremental raw oracle |
 | [reader-validation.md](reader-validation.md) | Cache, shared reads, and range coalescing |
 | [metadata-validation.md](metadata-validation.md) | Metadata comparisons and deadline measurements |
 | [workload-validation.md](workload-validation.md) | Workload and combined memory measurements |
 | [catalog-capacity-validation.md](catalog-capacity-validation.md) | Historical catalog scale; capacity observation cost before and after stream totals |
 | [recovery-validation.md](recovery-validation.md) | Offline recovery and JSON v2 cutover |
+| [retention-validation.md](retention-validation.md) | Opt-in natural Hot retention transition (`-retentionPeriod=24h`), bounded outage recovery, and exhausted-headroom refusal |
 | [bounded-lateness-validation.md](bounded-lateness-validation.md) | Externally enforced bounded-lateness ingress gate, queued-retry expiry, mutation blocking, and exact H > L differential queries |
 | [foundation-validation.md](foundation-validation.md) | Foundation checks |
 | [ci-evidence-validation.md](ci-evidence-validation.md) | CI evidence packaging |
@@ -32,7 +34,9 @@ The [all-S3 v1 reports](results/legacy-v1/README.md) belong to a superseded
 architecture and are excluded from qualification of either current service backend.
 
 Local Moto/proxy checks exercise selected API constraints; they do not certify
-real-provider authentication, quotas, durability, or performance. Reconstructing
-Hot with recent data proves absence for the fixture, not natural retention expiry.
-Logical memory accounting is not a process RSS ceiling. The
+real-provider authentication, quotas, durability, or performance. The fast CI
+suites reconstruct Hot with recent data to prove absence quickly, whereas
+[natural Hot retention validation](retention-validation.md) records the opt-in
+real `-retentionPeriod=24h` expiry transition on one unchanged Hot storage
+directory. Logical memory accounting is not a process RSS ceiling. The
 [first-release design](design.md) tracks remaining qualification and acceptance.

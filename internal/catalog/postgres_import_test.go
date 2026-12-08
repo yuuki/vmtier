@@ -130,7 +130,8 @@ func TestPostgresImportSQLiteRejectsCorruptSource(t *testing.T) {
 		{"coverage gap", `UPDATE coverage SET end_ms=300`},
 		{"publication digest", `UPDATE windows SET digest='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'`},
 		{"pack count", `UPDATE windows SET pack_count=2`},
-		{"missing generation", `UPDATE windows SET generation=2; UPDATE catalog_state SET generation=2`},
+		{"window generation exceeds catalog", `UPDATE windows SET generation=2`},
+		{"generation below window count", `UPDATE catalog_state SET generation=0`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, dsn, db := postgresTestDatabase(t)

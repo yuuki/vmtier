@@ -1,7 +1,7 @@
 # Command reference
 
 Build `.bin/vmtier` using [getting started](getting-started.md). Commands have
-two levels ([ADR 0015](adr/0015-two-level-commands.md)); the table reflects
+two levels ([ADR 0016](adr/0016-two-level-commands.md)); the table reflects
 dispatch in [`cmd/vmtier`](../cmd/vmtier). `vmtier -h` and `vmtier catalog -h`
 list commands with their flags, and `vmtier COMMAND -h` describes the flags of
 one command; help prints to standard output and exits zero. Each
@@ -15,12 +15,13 @@ The configuration names the catalog: every command outside `legacy` and
 | Command | Backend and purpose | Procedure |
 | --- | --- | --- |
 | `serve -config FILE` | SQLite or PostgreSQL: scheduler, read RPC, health and metrics | [SQLite](serve.md), [PostgreSQL](postgres-catalog.md) |
+| `compact -config FILE` | SQLite (offline) or PostgreSQL (fenced lease): compact aligned published windows into wider spans | [Compaction](serve.md#window-compaction) |
 | `preflight -config FILE -start MS -end MS` | SQLite/PostgreSQL candidate policy: verify one source window without publication | [Preflight](preflight.md) |
 | `status -config FILE` | Catalog status (SQLite offline, PostgreSQL online), or the JSON v2 manifest | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |
 | `plan -config FILE -tenant T -start MS -end MS` | SQLite/PostgreSQL bounded reference plan; optional `-max-windows N -max-packs N` | [Inspection](sqlite-catalog.md#build-and-initialization) |
 | `verify -config FILE` | Read and validate every referenced object and native block | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |
 | `catalog init -config FILE` | Explicit SQLite or PostgreSQL initialization | [SQLite](sqlite-catalog.md#build-and-initialization), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
-| `catalog upgrade -config FILE` | Schema upgrade: SQLite offline (1 or 2 to 3), PostgreSQL with old writers stopped (1, 2 or 3 to 4) | [SQLite](sqlite-catalog.md#upgrade-an-earlier-schema), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
+| `catalog upgrade -config FILE` | Schema upgrade: SQLite offline (1, 2 or 3 to 4), PostgreSQL with old writers stopped (1, 2, 3 or 4 to 5) | [SQLite](sqlite-catalog.md#upgrade-an-earlier-schema), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
 | `catalog add-streams -config FILE` | Add the configuration's new tenants and sources (SQLite offline, PostgreSQL online) | [Add streams](serve.md#add-tenants-or-sources) |
 | `catalog backup -config FILE -out DIR` | Offline SQLite backup | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
 | `catalog restore -config FILE -backup DIR` | Offline SQLite restore as the configuration's new catalog | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
@@ -43,7 +44,7 @@ for either service backend.
 
 ## Removed names
 
-The one-level names from before ADR 0015 no longer exist. Each fails with an
+The one-level names from before ADR 0016 no longer exist. Each fails with an
 error that names its replacement:
 
 | Removed | Replacement |

@@ -78,7 +78,8 @@ CREATE TABLE packs (
 ` + sqlitePendingSchema
 
 // sqlitePendingSchema is the object ledger added by schema 2, with the object
-// sizes of schema 3. A NULL size is a key recorded before schema 3.
+// sizes of schema 3 and the end-time index of schema 4. A NULL size is a key
+// recorded before schema 3.
 const sqlitePendingSchema = `
 CREATE TABLE pending_objects (
  object_key TEXT PRIMARY KEY CHECK (length(object_key) BETWEEN 1 AND 1024),
@@ -88,7 +89,11 @@ CREATE TABLE pending_objects (
 ) WITHOUT ROWID;
 CREATE INDEX pending_objects_age ON pending_objects (state, created_ms);
 CREATE INDEX windows_start ON windows (start_ms);
-`
+` + sqliteCompactionUpgrade
+
+// sqliteCompactionUpgrade adds the end-time index of schema 4 so Cold
+// retention retires multi-window compacted spans without scanning all windows.
+const sqliteCompactionUpgrade = `CREATE INDEX windows_end ON windows (end_ms, start_ms, tenant, source_id);`
 
 // sqliteObjectBytesColumn records the size of a ledger key's object, bounded
 // like a pack descriptor.
@@ -547,10 +552,20 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 	return out, tx.Commit()
 }
 
-// selectWindows adds the stored windows of one source that start in
-// [lower,upper] to the plan.
-func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID string, lower, upper int64) error {
-	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant=? AND source_id=? AND start_ms>=? AND start_ms<=? ORDER BY start_ms LIMIT ?`, plan.sel.Tenant, sourceID, lower, upper, plan.windowLimit())
+// selectWindows adds the stored windows of one source that overlap
+// [selStart, upper+1) to the plan. Because spans are contiguous and
+// non-overlapping, at most one span with start_ms <= selStart can straddle
+// selStart; one index seek finds its start_ms without scanning earlier history.
+func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID string, selStart, upper int64) error {
+	lower := selStart
+	var prev int64
+	err := plan.tx.QueryRowContext(ctx, `SELECT start_ms FROM windows WHERE tenant=? AND source_id=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 1`, plan.sel.Tenant, sourceID, selStart).Scan(&prev)
+	if err == nil {
+		lower = prev
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant=? AND source_id=? AND start_ms>=? AND start_ms<=? AND end_ms>? ORDER BY start_ms LIMIT ?`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
 	if err != nil {
 		return err
 	}

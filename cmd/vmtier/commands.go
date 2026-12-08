@@ -16,7 +16,7 @@ import (
 	"github.com/yuuki/vmtier/internal/config"
 )
 
-// A command is one entry of the two-level command table (ADR 0015). Its name
+// A command is one entry of the two-level command table (ADR 0016). Its name
 // is what follows "vmtier": one word, or a group and a word.
 type command struct {
 	name, flags, summary string
@@ -29,6 +29,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{"serve", "-config FILE [-listen ADDR] [-http ADDR]", "run the archive scheduler and the read RPC", prefixed(runServeCommand)},
+		{"compact", "-config FILE [-window D] [-min-age D] [-max-spans N]", "compact published windows into wider spans", prefixed(runCompactCommand)},
 		{"preflight", "-config FILE -start MS -end MS [-tenant T] [-source S]", "verify one source window without publication", prefixed(runPreflightCommand)},
 		{"status", "-config FILE", "print the catalog status", runStatus},
 		{"plan", "-config FILE -tenant T -start MS -end MS [-max-windows N] [-max-packs N]", "print a bounded query plan", runPlan},
@@ -61,7 +62,7 @@ func runVersion(name string, args []string) error {
 
 var commandGroups = []string{"catalog", "legacy"}
 
-// replacedCommands maps the one-level names from before ADR 0015, which no
+// replacedCommands maps the one-level names from before ADR 0016, which no
 // longer exist, to what replaces them. It only improves the error message.
 var replacedCommands = map[string]string{
 	"inspect":                 "status",

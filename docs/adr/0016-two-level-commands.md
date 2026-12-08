@@ -1,4 +1,4 @@
-# ADR 0015: One binary with two-level commands
+# ADR 0016: One binary with two-level commands
 
 ## Status
 
@@ -50,6 +50,7 @@ operator's task:
 
 ```text
 vmtier serve      -config FILE [-listen ADDR] [-http ADDR]
+vmtier compact    -config FILE [-window D] [-min-age D] [-max-spans N]
 vmtier preflight  -config FILE -start MS -end MS [-tenant T] [-source S]
 vmtier status     -config FILE
 vmtier plan       -config FILE -tenant T -start MS -end MS [-max-windows N] [-max-packs N]
@@ -115,7 +116,7 @@ The old names map to the new ones as follows:
 | `catalog-upgrade`, `catalog-add-streams`, `catalog-backup`, `catalog-restore` | `catalog upgrade`, `catalog add-streams`, `catalog backup`, `catalog restore` |
 | `catalog-import`, `catalog-import-postgres` | `catalog import` |
 | `catalog-init` (JSON v2), `catalog`, `archive`, `gateway` | `legacy init`, `legacy catalog-server`, `legacy archive`, `legacy gateway` |
-| `serve`, `preflight`, `verify`, `version` | unchanged |
+| `serve`, `compact`, `preflight`, `verify`, `version` | unchanged |
 
 The old names are removed together with the introduction of the new commands;
 there is no deprecation period. An old name fails with an error that names its

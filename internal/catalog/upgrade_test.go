@@ -364,7 +364,46 @@ var (
 	sqliteSchema2 string
 	//go:embed testdata/postgres-schema3.sql
 	postgresSchema3 string
+	//go:embed testdata/sqlite-schema3.sql
+	sqliteSchema3 string
+	//go:embed testdata/postgres-schema4.sql
+	postgresSchema4 string
 )
+
+func createReleasedSQLite3(t *testing.T, dir, id string, c Contract) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(dir, SQLiteFile)+"?_journal_mode=WAL&_foreign_keys=on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c = canonicalContract(c)
+	cb, _ := json.Marshal(c)
+	bb, _ := json.Marshal(BlobLocator{Type: "s3", Bucket: "test", Region: "us-east-1"})
+	p := hourPublication(c.Tenants[0], c.Sources[0].ID, c.CoverageStart/hourMS, 1)
+	digest, err := validatePublication(c, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{sqliteSchema3, nil},
+		{`INSERT INTO catalog_state VALUES(1,?,?,?,?,?,?,0)`, []any{3, id, pack.VMVersion, 1, string(cb), string(bb)}},
+		{`INSERT INTO coverage VALUES(?,?,?,?,1,?,?)`, []any{c.Tenants[0], c.Sources[0].ID, p.End, c.CoverageStart, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
+		{`INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES(?,?,?,?,?,?,?)`, []any{p.Tenant, p.SourceID, p.Start, p.End, 1, 1, digest}},
+		{`INSERT INTO packs VALUES(1,0,?,?,?,?,?,?)`, []any{p.Packs[0].DataKey, p.Packs[0].IndexKey, p.Packs[0].DataSHA256, p.Packs[0].IndexSHA256, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
+	}
+	for _, s := range statements {
+		if _, err := db.Exec(s.query, s.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // releasedLedger is the ledger of a catalog written by the release before
 // object sizes: one key in each state.
@@ -584,6 +623,79 @@ func TestPostgresUpgradeOfReleasedSchema3(t *testing.T) {
 	testUpgradedLedger(t, p, func(gen uint64, publication Publication) (uint64, error) {
 		return publishPostgresTest(ctx, p, gen, publication)
 	})
+}
+
+func createReleasedPostgres4(t *testing.T, ctx context.Context, db *sql.DB, id string, c Contract) {
+	t.Helper()
+	var schema string
+	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	quoted := pq.QuoteIdentifier(schema)
+	c = canonicalContract(c)
+	cb, _ := json.Marshal(c)
+	bb, _ := json.Marshal(BlobLocator{Type: "s3", Bucket: "test", Region: "us-east-1"})
+	p := hourPublication(c.Tenants[0], c.Sources[0].ID, c.CoverageStart/hourMS, 1)
+	digest, err := validatePublication(c, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{strings.ReplaceAll(postgresSchema4, "%[1]s", quoted), nil},
+		{`INSERT INTO catalog_state VALUES(1,4,$1,$2,1,$3,$4,0)`, []any{id, pack.VMVersion, string(cb), string(bb)}},
+		{`INSERT INTO coverage VALUES($1,$2,$3,$4,1,$5,$6)`, []any{c.Tenants[0], c.Sources[0].ID, p.End, c.CoverageStart, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
+		{`INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES($1,$2,$3,$4,1,1,$5)`, []any{p.Tenant, p.SourceID, p.Start, p.End, digest}},
+		{`INSERT INTO object_keys SELECT k, id FROM windows, unnest(ARRAY[$1,$2]) AS k`, []any{p.Packs[0].DataKey, p.Packs[0].IndexKey}},
+		{`INSERT INTO packs SELECT id,0,$1,$2,$3,$4,$5,$6 FROM windows`, []any{p.Packs[0].DataKey, p.Packs[0].IndexKey, p.Packs[0].DataSHA256, p.Packs[0].IndexSHA256, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
+	}
+	for _, s := range statements {
+		if _, err := db.ExecContext(ctx, s.query, s.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPostgresUpgradeOfReleasedSchema4(t *testing.T) {
+	ctx, dsn, db := postgresTestDatabase(t)
+	createReleasedPostgres4(t, ctx, db, "released", hourContract())
+	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
+		if p != nil {
+			p.Close()
+		}
+		t.Fatalf("schema 4 opened without an upgrade: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := UpgradePostgres(ctx, dsn, "released"); err != nil {
+			t.Fatalf("upgrade %d: %v", i, err)
+		}
+	}
+	upgraded := postgresShape(t, ctx, db)
+	freshCtx, freshDSN, freshDB := postgresTestDatabase(t)
+	fresh, err := CreatePostgres(freshCtx, freshDSN, "fresh", hourContract(), BlobLocator{Type: "s3", Bucket: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Close()
+	if want := postgresShape(t, freshCtx, freshDB); !reflect.DeepEqual(upgraded, want) {
+		t.Fatalf("upgraded schema differs from a fresh one:\nupgraded %q\nfresh    %q", upgraded, want)
+	}
+	p, err := OpenPostgres(ctx, dsn, "released")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if state := postgresStatus(t, ctx, p); state.SchemaVersion != PostgreSQLSchemaVersion || state.Generation != 1 || state.Coverage[0].End != 2*hourMS {
+		t.Fatalf("upgraded status: %+v", state)
+	}
+	checkReleasedStreamTotals(t, p)
+	next := hourPublication("1:2", "a", 2, 1)
+	recordPublication(t, p, next)
+	if _, err := publishPostgresTest(ctx, p, 1, next); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A backup taken by v0.1.0-rc.3 restores into the current schema; its ledger

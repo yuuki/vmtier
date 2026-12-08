@@ -238,7 +238,10 @@ SELECT count(*) FILTER (WHERE state=$2), count(*) FILTER (WHERE state=$3), count
 	return out, tx.Commit()
 }
 
-var _ Retainer = (*Postgres)(nil)
+var (
+	_ Retainer      = (*Postgres)(nil)
+	_ BatchRetainer = (*Postgres)(nil)
+)
 
 // RetireWindows removes the oldest windows below the retention boundary of
 // the database clock in one transaction. It takes the catalog state row lock
@@ -248,65 +251,73 @@ var _ Retainer = (*Postgres)(nil)
 // after the commit (postgresUnsettledMS), not at a time inside the
 // transaction, when queries could still select the windows.
 func (p *Postgres) RetireWindows(ctx context.Context, retention time.Duration, limit int) (int, error) {
+	n, _, err := p.RetireWindowBatch(ctx, retention, limit)
+	return n, err
+}
+
+// RetireWindowBatch retires up to limit window rows and returns the count of
+// retired base contract windows plus whether the row limit was hit.
+func (p *Postgres) RetireWindowBatch(ctx context.Context, retention time.Duration, limit int) (int, bool, error) {
 	if err := validateRetirement(retention, limit); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	retired, err := p.retireWindowsTx(ctx, retention, limit)
+	retired, more, err := p.retireWindowsTx(ctx, retention, limit)
 	if err != nil || retired == 0 {
-		return retired, err
+		return retired, more, err
 	}
 	// The windows left the catalog at the commit: start their keys' age in a
 	// transaction after it. If this fails, the keys stay unsettled, and the
 	// next claim settles them before it ages them.
 	if err = p.settleAfterRetirement(ctx); err != nil {
-		return retired, fmt.Errorf("settle retired objects: %w", err)
+		return retired, more, fmt.Errorf("settle retired objects: %w", err)
 	}
-	return retired, nil
+	return retired, more, nil
 }
 
-func (p *Postgres) retireWindowsTx(ctx context.Context, retention time.Duration, limit int) (int, error) {
+func (p *Postgres) retireWindowsTx(ctx context.Context, retention time.Duration, limit int) (int, bool, error) {
 	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	state, err := p.readStatus(ctx, tx, true)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var now int64
 	if err = tx.QueryRowContext(ctx, `SELECT `+postgresNowMS).Scan(&now); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	last, ok := retirementBound(state.Contract, now, retention)
+	before, ok := retirementBound(state.Contract, now, retention)
 	if !ok {
-		return 0, nil
+		return 0, false, nil
 	}
-	windows, err := p.retiredWindows(ctx, tx, last, limit)
+	windows, err := p.retiredWindows(ctx, tx, before, limit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	starts, err := streamRetirements(state.Coverage, windows)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	incarnation, err := p.incarnation(ctx, tx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err = p.applyRetirements(ctx, tx, windows, starts, incarnation); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if len(windows) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+p.table("catalog_state")+` SET retired_windows=retired_windows+$1 WHERE singleton=1`, len(windows)); err != nil {
-		return 0, err
+	retiredBase := retiredBaseWindowCount(state.Contract, windows)
+	if _, err = tx.ExecContext(ctx, `UPDATE `+p.table("catalog_state")+` SET retired_windows=retired_windows+$1 WHERE singleton=1`, retiredBase); err != nil {
+		return 0, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return len(windows), nil
+	return int(retiredBase), len(windows) == limit, nil
 }
 
 func (p *Postgres) applyRetirements(ctx context.Context, tx *sql.Tx, windows []retiredWindow, starts map[string]int64, incarnation string) error {
@@ -349,10 +360,11 @@ func (p *Postgres) settleAfterRetirement(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// retiredWindows reads up to limit windows that start at or before last,
-// oldest first, through the start index.
-func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, last int64, limit int) ([]retiredWindow, error) {
-	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE start_ms<=$1 ORDER BY start_ms,tenant,source_id LIMIT $2`, last, limit)
+// retiredWindows reads up to limit windows that end at or before before,
+// oldest end first, through the end-time index. Within any stream spans are
+// contiguous and non-overlapping, so end order equals start order.
+func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, before int64, limit int) ([]retiredWindow, error) {
+	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE end_ms<=$1 ORDER BY end_ms,start_ms,tenant,source_id LIMIT $2`, before, limit)
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack

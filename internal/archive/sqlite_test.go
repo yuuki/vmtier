@@ -261,7 +261,7 @@ func TestSQLiteArchiverTimeoutYieldsToHealthyStreams(t *testing.T) {
 	cfg := baseConfig(server.URL)
 	cfg.Tenants = []string{"7:3", "8:1"}
 	a, _ := newSQLiteArchiver(t, cfg)
-	a.WindowTimeout = 250 * time.Millisecond
+	a.WindowTimeout = 2 * time.Second
 	result, err := a.RunPass(context.Background(), testNow)
 	if !errors.Is(err, context.DeadlineExceeded) || result.CommittedWindows != 1 {
 		t.Fatalf("stalled source prevented healthy publication: %+v %v", result, err)

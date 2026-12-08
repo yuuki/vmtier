@@ -698,6 +698,9 @@ def smoke(args):
             raise ReleaseError(f'unexpected catalog add-streams result {grown}')
         if json.loads(run([binary, 'status', '-config', tmp / 'grown.json'], capture=True)) != grown['status']:
             raise ReleaseError('status differs from the catalog status that add-streams printed')
+        compacted = json.loads(run([binary, 'compact', '-config', tmp / 'grown.json', '-window', '2h', '-min-age', '0s'], capture=True))
+        if compacted.get('spans') != 0 or compacted.get('replaced_windows') != 0:
+            raise ReleaseError(f'unexpected compact result on empty catalog {compacted}')
         if args.install_to:
             target = Path(args.install_to)
             target.parent.mkdir(parents=True, exist_ok=True)

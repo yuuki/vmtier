@@ -53,7 +53,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [stream totals](adr/0012-stream-totals.md),
   [Quint models](adr/0013-quint-models.md),
   [retired keys age from the commit](adr/0014-retired-keys-age-from-commit.md),
-  [two-level commands](adr/0015-two-level-commands.md).
+  [window compaction](adr/0015-window-compaction.md),
+  [two-level commands](adr/0016-two-level-commands.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
