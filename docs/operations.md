@@ -21,7 +21,7 @@ service backend exposes a catalog HTTP mutation API.
 
 Archive sources must be Hot-only stock vmselect endpoints covering all Hot shards.
 Keep tenant IDs, source IDs/URLs, and shard topology stable; tenants and sources
-can only be added, with [`catalog-add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
+can only be added, with [`catalog add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
 bound on every ingestion path, measured until the sample is searchable in Hot
 ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)),
 before setting `lateness_enforced=true`. Block
@@ -44,7 +44,7 @@ cannot recover missing object bytes or expired source data. Compare Cold-only
 and Hot/Cold boundary queries before cutover; see [recovery evidence](recovery-validation.md)
 for the tested scenarios and their limits.
 
-PostgreSQL `inspect` and `verify` can run online. Reserve an S3 budget share for
+PostgreSQL `status` and `verify` can run online. Reserve an S3 budget share for
 verification; it checks the initially observed coverage while archiving can
 continue. Use PostgreSQL native backups and WAL/PITR, test restoration, and fence
 the old authority before promoting or switching databases. Database replication
@@ -139,7 +139,7 @@ transaction that changes the windows; restore and the PostgreSQL import
 recompute them from the packs. The totals never block publication, retention or
 a restore. A negative total can only come from a drift; it makes the capacity
 gauges unavailable (`vmtier_catalog_capacity_available 0`) until
-`catalog-upgrade`, run on the current catalog, recomputes the totals in place. The shared five-second scrape context bounds the
+`catalog upgrade`, run on the current catalog, recomputes the totals in place. The shared five-second scrape context bounds the
 observation time. With PostgreSQL, every scraped replica reads the shared
 database. The [catalog-capacity report](catalog-capacity-validation.md) records
 scrape latency and selection contention for its 87,600-window fixture.

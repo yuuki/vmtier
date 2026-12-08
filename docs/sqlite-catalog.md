@@ -10,8 +10,8 @@ lifetime. Catalog initialization, import, backup, restore, inspection, and paylo
 verification are **offline operations**: stop `serve` before opening its state
 directory with another command.
 
-Use `catalog.type="sqlite"` with an explicit state path and ID for `serve`, `inspect`,
-and `verify`. Standalone `archive` and `gateway` reject SQLite configurations; they
+Use `catalog.type="sqlite"` with an explicit state path and ID for `serve`, `status`,
+and `verify`. `legacy archive` and `legacy gateway` reject SQLite configurations; they
 remain part of the legacy JSON v2 deployment. The catalog HTTP service also remains
 a JSON v2 tool. SQLite has no public catalog HTTP API.
 
@@ -25,17 +25,19 @@ work is tracked in the [first-release design](design.md).
 
 | Task | Command | Blob-store access |
 | --- | --- | --- |
-| Create a new authority | `catalog-init -backend sqlite` | None |
-| Read metadata or a bounded reference plan | `catalog-inspect` | None |
-| Check status against a runtime configuration | `inspect -config FILE` | None |
+| Create a new authority | `catalog init -config FILE` | None |
+| Read the status and compare it with the configuration | `status -config FILE` | None |
+| Read a bounded reference plan | `plan -config FILE -tenant T -start MS -end MS` | None |
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
-| Migrate a stopped local JSON v2 catalog | `catalog-import` | Required to validate indexes |
-| Create or restore a consistent backup | `catalog-backup`, `catalog-restore` | None |
-| Upgrade schema 1 or 2 state with the same VM pin | [`catalog-upgrade`](#upgrade-an-earlier-schema) | None |
-| Add tenants or sources | [`catalog-add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
-| Migrate stopped SQLite state to PostgreSQL | [`catalog-import-postgres`](postgres-migration.md) | None; metadata-only import |
+| Migrate a stopped local JSON v2 catalog | `catalog import` | Required to validate indexes |
+| Create or restore a consistent backup | `catalog backup`, `catalog restore` | None |
+| Upgrade schema 1 or 2 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
+| Add tenants or sources | [`catalog add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
+| Migrate stopped SQLite state to PostgreSQL | [`catalog import`](postgres-migration.md) with a PostgreSQL configuration | None; metadata-only import |
 
-These commands require an offline SQLite directory. For a live SQLite service,
+Every command takes the catalog directory and ID from the `catalog` section of
+its configuration; the [command reference](commands.md#deprecated-names) maps the
+earlier `-path DIR -id ID` commands. These commands require an offline SQLite directory. For a live SQLite service,
 use `/ready` and `/metrics` instead. The examples below run from the repository
 root. Relative paths resolve from the current working directory, including paths
 inside configuration files.
@@ -59,15 +61,8 @@ does not prove capacity or enforce ingestion policy. Run [capacity preflight](pr
 before binding the window policy. S3 credentials and connectivity
 are not needed to initialize or inspect catalog metadata.
 
-```sh
-.bin/vmtier catalog-init -backend sqlite \
-  -config serve.json -path .state/sqlite-catalog -id catalog-sqlite-001
-.bin/vmtier catalog-inspect \
-  -path .state/sqlite-catalog -id catalog-sqlite-001
-```
-
-The explicit `-id` identifies the new catalog. For runtime use, set the configuration
-to the same path and ID. This is a fragment of `serve.json`, not a complete configuration:
+The configuration's `catalog` section names the new catalog's directory and ID.
+This is a fragment of `serve.json`, not a complete configuration:
 
 ```json
 {
@@ -79,6 +74,11 @@ to the same path and ID. This is a fragment of `serve.json`, not a complete conf
 }
 ```
 
+```sh
+.bin/vmtier catalog init -config serve.json
+.bin/vmtier status -config serve.json
+```
+
 Initialization binds the archive contract and normalized blob locator and creates
 per-stream checkpoints at coverage start; it does not create archived coverage.
 `serve` never initializes missing state. A different contract, ID, or blob locator
@@ -88,7 +88,7 @@ Inspect a bounded reference plan with half-open millisecond timestamps, replacin
 these example times with an archived interval:
 
 ```sh
-.bin/vmtier catalog-inspect -path .state/sqlite-catalog -id catalog-sqlite-001 \
+.bin/vmtier plan -config serve.json \
   -tenant 1:2 -start 1791244800000 -end 1791266400000 \
   -max-windows 100 -max-packs 200
 ```
@@ -97,15 +97,16 @@ The result contains references and complete coverage end, **not metric query res
 or an assertion that the requested interval is fully covered**. The service reader
 applies age/coverage rules and verifies fetched object contents separately.
 
-The configuration-based maintenance commands are also available while `serve` is
-stopped:
+`status` and `verify` are available while `serve` is stopped:
 
 ```sh
-.bin/vmtier inspect -config serve.json
+.bin/vmtier status -config serve.json
 .bin/vmtier verify -config serve.json
 ```
 
-`inspect` reports SQLite status. `verify` performs a full historical payload scrub
+`status` prints the stored SQLite status and then compares its contract and blob
+locator with the configuration; on a difference it exits unsuccessfully after
+printing. `verify` performs a full historical payload scrub
 through bounded selections, one logical time window at a time, including source
 windows ahead of a tenant's minimum coverage. Neither command can bypass the state
 directory's lifetime ownership lock. A full scrub can take significant time and
@@ -120,17 +121,19 @@ old 10,000-entry archive lifetime limit.
 ## Import JSON v2
 
 Stop the old archiver and catalog service, retaining their state and objects for
-rollback. The importer reads the local v2 directory, not its HTTP API. Configuration
-`catalog.id` pins the source identity, and the configured policy must match it.
-Here `legacy.json` is the source's complete configuration, not the new SQLite
-configuration. The destination must not exist, its parent must already exist,
-and its new ID must differ from the source ID.
+rollback. The importer reads the local v2 directory, not its HTTP API. Write the
+new SQLite service configuration first: here `serve.json` has
+`catalog.type="sqlite"`, `catalog.path=".state/imported-sqlite"` and
+`catalog.id="catalog-sqlite-002"`, and preserves the source's archive policy,
+tenants, sources and blob location. `-from-id` pins the source identity, and the
+configured policy must match the source. The destination must not exist, its
+parent must already exist, and its new ID must differ from the source ID.
 
 ```sh
 mkdir -p .state
-.bin/vmtier catalog-import -config legacy.json \
-  -from .state/json-catalog -path .state/imported-sqlite -id catalog-sqlite-002
-.bin/vmtier catalog-inspect -path .state/imported-sqlite -id catalog-sqlite-002
+.bin/vmtier catalog import -config serve.json \
+  -from .state/json-catalog -from-id OLD-JSON-ID
+.bin/vmtier status -config serve.json
 ```
 
 The importer checks every referenced index's checksum, codec, tenant, and logical
@@ -147,10 +150,9 @@ file adapter does not provide a lifetime process lock.
 
 To cut over after inspection:
 
-1. Create a service configuration with `catalog.type="sqlite"`,
-   `catalog.path=".state/imported-sqlite"`, and `catalog.id="catalog-sqlite-002"`.
-   Preserve the imported archive contract and blob locator, including source IDs
-   and URLs, tenants, timing, coverage start, and object-store location.
+1. Use the configuration of the import. It preserves the imported archive
+   contract and blob locator, including source IDs and URLs, tenants, timing,
+   coverage start, and object-store location.
 2. Keep the old writer stopped and start `vmtier serve -config FILE` against the
    imported state. The scheduler resumes from each stream's committed coverage.
    Missing eligible windows can be caught up only while Hot still provides them
@@ -166,14 +168,14 @@ Retain the old authority and objects until rollback and recovery needs are resol
 ## Offline backup and restore
 
 Stop all owners of the SQLite directory. A second offline command cannot open owned
-state. Backup and restore do not need S3 access:
+state. Backup and restore do not need S3 access. Restore creates the catalog of
+its configuration: here `restored.json` is a copy of `serve.json` with
+`catalog.path=".state/restored-sqlite"` and the new `catalog.id="catalog-sqlite-003"`:
 
 ```sh
 mkdir -p .state/backups
-.bin/vmtier catalog-backup -path .state/imported-sqlite -id catalog-sqlite-002 \
-  -out .state/backups/catalog-001
-.bin/vmtier catalog-restore -backup .state/backups/catalog-001 \
-  -path .state/restored-sqlite -id catalog-sqlite-003
+.bin/vmtier catalog backup -config serve.json -out .state/backups/catalog-001
+.bin/vmtier catalog restore -config restored.json -backup .state/backups/catalog-001
 ```
 
 Backup creates a fresh directory containing `catalog.db` and `metadata.json`.
@@ -195,9 +197,9 @@ The [offline recovery suite](recovery-validation.md) exercises a real stock VM
 cutover, older-backup catch-up, and process crashes using local disposable objects.
 It does not establish recovery from a physical disk or object-store disaster.
 
-Set a service configuration to `catalog.type="sqlite"`, the restored path, and
-the new ID, preserving the saved contract and blob locator. Once the old owner is
-isolated, start `serve`. Its scheduler automatically resumes from restored coverage
+The restore configuration preserves the saved contract and blob locator; check it
+with `status -config restored.json`. Once the old owner is
+isolated, start `serve` with it. Its scheduler automatically resumes from restored coverage
 and rearchives the missing suffix while Hot retention permits. `/ready` remains
 unsuccessful until all required streams catch up. Restoring the metadata alone
 does not restore missing object bytes or expired Hot history.
@@ -212,7 +214,7 @@ Schema 2 adds the object ledger used by [garbage collection](serve.md#garbage-co
 and the stream starts and retired-window count used by [Cold retention](serve.md#cold-retention).
 Schema 3 adds the object sizes of the ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))
 and the stream totals that capacity metrics read ([ADR 0012](adr/0012-stream-totals.md)).
-`serve` and the offline commands, `catalog-backup` included, refuse a schema 1 or 2
+`serve` and the offline commands, `catalog backup` included, refuse a schema 1 or 2
 directory until it is upgraded explicitly. The upgrade keeps the catalog's VM pin
 and refuses a catalog, or a backup, with another pin, such as those that
 `v0.1.0-rc.3` created with `v1.155.0-cluster`; for those, follow
@@ -224,7 +226,7 @@ then upgrade in place:
 ```sh
 old-vmtier catalog-backup -path .state/catalog-sqlite -id sakura-serve-001 \
   -out .state/backups/before-schema-3
-.bin/vmtier catalog-upgrade -path .state/catalog-sqlite -id sakura-serve-001
+.bin/vmtier catalog upgrade -config serve.json
 ```
 
 The upgrade takes the directory lock, adds what the stored schema lacks and changes

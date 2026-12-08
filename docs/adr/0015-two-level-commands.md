@@ -2,8 +2,7 @@
 
 ## Status
 
-Accepted; not yet implemented. Until the implementation lands,
-[the command reference](../commands.md) describes the commands that exist. This
+Accepted. [The command reference](../commands.md) lists the commands. This
 ADR changes the command names and flags of `cmd/vmtier`, which are a
 compatibility contract. It does not change configuration keys, catalog schemas,
 metrics or HTTP endpoints.
@@ -89,7 +88,10 @@ The rules are:
   source's ID in both cases, and must differ from the new ID. `-timeout`
   applies to the PostgreSQL destination.
 - **One command, one function.** `status` prints the catalog status and `plan`
-  prints a bounded query plan. Each command defines only its own flags and
+  prints a bounded query plan. `status` prints the stored status before it
+  compares the stored contract and blob locator with the configuration, and
+  fails on a difference, so that a mismatch can be diagnosed from its output.
+  `plan` does not compare them. Each command defines only its own flags and
   rejects all others and all positional arguments.
 - **JSON v2 lives under `legacy`.** The `legacy` commands keep their current
   flags and behaviour. `status` and `verify` still accept a JSON v2
@@ -116,6 +118,8 @@ The old names map to the new ones as follows:
 Each old name stays for at least one release after the new commands ship. It
 keeps its current flags and behaviour, and logs a warning that names its
 replacement. The release notes announce the removal one release ahead.
+`catalog` followed by a flag is the old JSON v2 authority; `catalog` followed
+by a word is the new group.
 
 The dispatcher is a table of commands over the standard `flag` package. vmtier
 does not add a command-line library.
@@ -140,9 +144,10 @@ configuration must copy that file first. `catalog restore` and the JSON v2
 `catalog import` need a configuration with the new catalog ID before they run;
 that is the configuration `serve` starts with afterwards.
 
-The implementation updates `docs/`, `examples/` and the smoke test in
-`scripts/release.py` together with `cmd/vmtier`, and tests each old name
-against its replacement until the old names are removed.
+`docs/`, `examples/` and the smoke test in `scripts/release.py` use the new
+commands. The stock-VM suites (`scripts/e2e*.py`) still call the old names, which
+keeps those names tested; they must move to the new commands before the old
+names are removed.
 
 `status` is cheap and `verify` reads every referenced object; the names and
 the level do not show the difference, so the help text of `verify` must. Flags

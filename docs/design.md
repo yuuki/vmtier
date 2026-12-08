@@ -263,7 +263,7 @@ and idle polling, defaulting to 30 seconds; `service.archive_timeout` bounds eac
 window, defaulting to two minutes. A failed source is never an empty successful
 window. Scheduling resumes from persisted coverage, without a separate durable job
 queue; retry cooldowns are process-local. An internal one-pass operation supports
-tests, while the standalone `archive` CLI remains a JSON v2 tool.
+tests, while the `legacy archive` command remains a JSON v2 tool.
 
 The shared service writer implements the following bounded pipeline. See
 [archive packing](archive-packs.md), [incremental oracle allocation evidence](raw-oracle-validation.md),

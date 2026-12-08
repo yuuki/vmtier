@@ -68,7 +68,7 @@ fail queries rather than returning successful partial data.
 
 ## Retained JSON v2 runtime
 
-`archive`, `gateway`, and the HTTP `catalog` service remain separate-process tools.
+`legacy archive`, `legacy gateway`, and the HTTP `legacy catalog-server` service remain separate-process tools.
 Their writer uses one pack per window and the JSON catalog has a 10,000-entry
 lifetime limit. Both service backends use multiple packs and indexed selections
 without that lifetime cap. The [offline importer](sqlite-catalog.md#import-json-v2) preserves

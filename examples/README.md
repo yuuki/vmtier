@@ -14,8 +14,8 @@ before initialization; optional pack and query limits are described in the
 | [ha/](ha/README.md) | PostgreSQL service and redundant Cold endpoint example | Shared S3 endpoint with a fixed maximum client count |
 | [ingress/](ingress/README.md) | Operator bounded-lateness `remote_write` gate and read-only HAProxy query boundary | Enforces `L` before Hot and blocks imports/mutations outside `vmtier` |
 | [systemd/](systemd/vmtier.service) | Hardened systemd unit and environment file for `vmtier serve` from a release archive | Either; credentials in `vmtier.env` |
-| [config.json](config.json) | Legacy JSON v2 `archive` / `gateway` | S3-compatible loopback endpoint |
-| [sakura.json](sakura.json) | Legacy JSON v2 `archive` / `gateway` | Sakura S3 endpoint |
+| [config.json](config.json) | Legacy JSON v2 `legacy archive` / `legacy gateway` | S3-compatible loopback endpoint |
+| [sakura.json](sakura.json) | Legacy JSON v2 `legacy archive` / `legacy gateway` | Sakura S3 endpoint |
 
 Release archives include `serve-sakura.json`, `serve-postgres.json`, and the
 `systemd/` files; [install a release archive](../docs/getting-started.md#install-a-release-archive)
@@ -54,7 +54,7 @@ catalog directory distinct from the blob directory. Local blobs do not provide
 an S3 durability guarantee.
 
 `catalog.type: "local"` means the **legacy JSON catalog** on disk; it does not
-select SQLite. The standalone `archive` and `gateway` commands reject SQLite
+select SQLite. The `legacy archive` and `legacy gateway` commands reject SQLite
 and PostgreSQL configurations. Use [legacy operations](../docs/legacy-json-v2.md) for the JSON
 v2 examples, and [catalog maintenance](../docs/sqlite-catalog.md) to migrate an
 existing archive.
