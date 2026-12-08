@@ -105,7 +105,7 @@ changes. Python compilation and all 11 existing harness regression tests pass.
 
 ## Operator sequence
 
-Use the complete commands in [catalog maintenance](sqlite-catalog.md#import-json-v2)
+Use the complete commands in [catalog maintenance](sqlite-catalog.md)
 and [offline backup/restore](sqlite-catalog.md#offline-backup-and-restore).
 
 1. Stop the JSON writer and catalog/gateway owners. Preserve the old authority and

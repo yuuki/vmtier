@@ -94,8 +94,7 @@ release or hosted CI run. Publication and deployment are separate maintainer act
 
 Keep the README focused on project purpose, status, and entry points. Put setup
 steps in `docs/getting-started.md`, current behavior in the service/reference guides,
-operational procedures in `docs/operations.md`, and legacy-only procedures in
-`docs/legacy-json-v2.md`. Add new pages to `docs/README.md`.
+and operational procedures in `docs/operations.md`. Add new pages to `docs/README.md`.
 
 Keep design proposals separate from implemented behavior. Add measured reports to
 `docs/evidence.md`; preserve existing result bytes, paths, revisions, and caveats.

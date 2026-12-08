@@ -22,13 +22,13 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [metadata-validation.md](metadata-validation.md) | Metadata comparisons and deadline measurements |
 | [workload-validation.md](workload-validation.md) | Workload and combined memory measurements |
 | [catalog-capacity-validation.md](catalog-capacity-validation.md) | Historical catalog scale; capacity observation cost before and after stream totals |
-| [recovery-validation.md](recovery-validation.md) | Offline recovery and JSON v2 cutover |
+| [recovery-validation.md](recovery-validation.md) | Offline recovery; its JSON v2 cutover is historical |
 | [retention-validation.md](retention-validation.md) | Opt-in natural Hot retention transition (`-retentionPeriod=24h`), bounded outage recovery, and exhausted-headroom refusal |
 | [bounded-lateness-validation.md](bounded-lateness-validation.md) | Externally enforced bounded-lateness ingress gate, queued-retry expiry, mutation blocking, and exact H > L differential queries |
 | [foundation-validation.md](foundation-validation.md) | Foundation checks |
 | [ci-evidence-validation.md](ci-evidence-validation.md) | CI evidence packaging |
 | [release-validation.md](release-validation.md) | Hosted and cross-environment reproducible release builds, release workflow without a tag, systemd deployment example |
-| [validation.md](validation.md) | Historical JSON v2 MVP baseline |
+| [validation.md](validation.md) | Historical JSON v2 MVP baseline; the JSON v2 runtime was removed ([ADR 0017](adr/0017-remove-json-v2.md)) |
 
 The [all-S3 v1 reports](results/legacy-v1/README.md) belong to a superseded
 architecture and are excluded from qualification of either current service backend.

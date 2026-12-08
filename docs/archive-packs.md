@@ -3,9 +3,7 @@
 Both SQLite and PostgreSQL service backends use the same pack-rotation pipeline
 within a fixed logical tenant/source/window.
 Every emitted pack retains the same start/end and tenant in its version-1 index;
-rotation does not subdivide coverage or change the native payload format. The
-retained JSON v2 writer still produces one pack per window because its catalog
-format permits one entry per tenant/source/window.
+rotation does not subdivide coverage or change the native payload format.
 
 A pack rolls before the next complete native record would exceed payload bytes,
 encoded index bytes, index accounting, distinct series, or block count. A record

@@ -110,7 +110,7 @@ func writeRepositoryCapacityMetrics(ctx context.Context, w io.Writer, repo catal
 		writeLedgerStates(w, "vmtier_catalog_unpublished_objects_unsized", unpublished.Unsized)
 	}
 	// Capacity is an optional capability of the service backends, not a
-	// requirement on the publication repository; the JSON v2 path omits it.
+	// requirement on the publication repository.
 	capacityReader, ok := repo.(catalog.CapacityReader)
 	if !ok {
 		fmt.Fprintln(w, "vmtier_catalog_capacity_available 0")

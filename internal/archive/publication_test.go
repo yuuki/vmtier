@@ -33,19 +33,21 @@ func (s *observedBlobs) snapshot() map[string]int {
 	}
 	return m
 }
-func observer(t *testing.T) *observedBlobs {
-	return &observedBlobs{BlobStore: localStore(t), puts: map[string]int{}}
+
+// observe makes the archiver count its PUTs for each key.
+func observe(a *Archiver) *observedBlobs {
+	blobs := &observedBlobs{BlobStore: a.Store, puts: map[string]int{}}
+	a.Store = blobs
+	return blobs
 }
 
-// Two writers can upload concurrently to plain PUT object stores. The authority
+// Two writers can upload concurrently to plain PUT object stores. The catalog
 // serializes publication; losing uploads must never touch the winner's keys.
 func TestCompetingWritersUseDisjointAttemptKeys(t *testing.T) {
 	cfg := baseConfig("")
-	server, _ := sourceServer(t, cfg, "")
+	server, calls := sourceServer(t, cfg, "")
 	defer server.Close()
 	cfg.Sources[0].URL = server.URL
-	blobs := observer(t)
-	authority := localCatalog(t)
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
 	cfg.Hook = func(stage string) error {
@@ -55,9 +57,12 @@ func TestCompetingWritersUseDisjointAttemptKeys(t *testing.T) {
 		}
 		return nil
 	}
+	a, _ := newSQLiteArchiver(t, cfg)
+	blobs := observe(a)
 	errorsOut := make(chan error, 2)
 	for i := 0; i < 2; i++ {
-		go func() { _, e := Run(context.Background(), blobs, authority, cfg, testNow); errorsOut <- e }()
+		writer := restartedArchiver(a, cfg)
+		go func() { _, e := writer.RunPass(context.Background(), oneWindowNow); errorsOut <- e }()
 	}
 	for i := 0; i < 2; i++ {
 		select {
@@ -69,26 +74,25 @@ func TestCompetingWritersUseDisjointAttemptKeys(t *testing.T) {
 		}
 	}
 	close(release)
-	wins, conflicts := 0, 0
+	wins, losses := 0, 0
 	for i := 0; i < 2; i++ {
 		e := <-errorsOut
+		// The loser replays the committed window with another publication.
 		if e == nil {
 			wins++
-		} else if errors.Is(e, catalog.ErrConflict) {
-			conflicts++
+		} else if errors.Is(e, catalog.ErrInvalidPublication) && strings.Contains(e.Error(), "committed window differs") {
+			losses++
 		} else {
 			t.Fatalf("unexpected publish error %v", e)
 		}
 	}
-	if wins != 1 || conflicts != 1 {
-		t.Fatalf("wins=%d conflicts=%d", wins, conflicts)
+	if wins != 1 || losses != 1 {
+		t.Fatalf("wins=%d losses=%d", wins, losses)
 	}
-	m, _, e := catalog.Load(context.Background(), authority)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if m.Generation != 1 || len(m.Entries) != 1 {
-		t.Fatal("losing writer changed winner")
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
+	winner := publishedObjects(t, a.Catalog, cfg, "7:3")
+	if len(winner) != 2 {
+		t.Fatalf("losing writer changed winner: %v", winner)
 	}
 	puts := blobs.snapshot()
 	if len(puts) != 4 {
@@ -99,19 +103,24 @@ func TestCompetingWritersUseDisjointAttemptKeys(t *testing.T) {
 			t.Fatalf("key reused or missing attempt identity %s: %d", key, n)
 		}
 	}
-	winner := m.Entries[0]
-	if puts[winner.DataKey] != 1 || puts[winner.IndexKey] != 1 {
+	if puts[winner[0]] != 1 || puts[winner[1]] != 1 {
 		t.Fatal("winner keys were overwritten or missing")
 	}
-	// Retry after Hot retention has elapsed remains a checkpoint no-op.
+	// The loser's two objects stay recorded for garbage collection.
+	if pendingObjects(t, a.Catalog) != 2 {
+		t.Fatalf("ledger holds %d unpublished keys, want the loser's 2", pendingObjects(t, a.Catalog))
+	}
+	// A retry by the loser finds the window committed and does nothing.
 	cfg.Hook = nil
-	r, e := Run(context.Background(), blobs, authority, cfg, testNow.Add(48*time.Hour))
+	before := calls.Load()
+	r, e := restartedArchiver(a, cfg).RunPass(context.Background(), oneWindowNow)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r.SkippedWindows != 1 || len(blobs.snapshot()) != 4 {
+	if r.CommittedWindows != 0 || calls.Load() != before || len(blobs.snapshot()) != 4 {
 		t.Fatal("committed retry rewrote blobs")
 	}
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
 }
 
 func TestAmbiguousPutLeavesOnlyUnpublishedUniqueOrphan(t *testing.T) {
@@ -119,73 +128,95 @@ func TestAmbiguousPutLeavesOnlyUnpublishedUniqueOrphan(t *testing.T) {
 	server, _ := sourceServer(t, cfg, "")
 	defer server.Close()
 	cfg.Sources[0].URL = server.URL
-	blobs := observer(t)
-	authority := localCatalog(t)
-	if _, e := Run(context.Background(), faultBlobs{blobs, "ambiguous-put"}, authority, cfg, testNow); e == nil {
+	a, _ := newSQLiteArchiver(t, cfg)
+	blobs := observe(a)
+	ctx := context.Background()
+	if _, e := (&Archiver{Store: faultBlobs{blobs, "ambiguous-put"}, Catalog: a.Catalog, Config: cfg}).RunPass(ctx, oneWindowNow); e == nil {
 		t.Fatal("ambiguous upload accepted")
 	}
 	before := blobs.snapshot()
 	if len(before) != 1 {
 		t.Fatal("expected one uncertain upload")
 	}
-	m, _, e := catalog.Load(context.Background(), authority)
-	if e != nil || m.Generation != 0 {
-		t.Fatalf("uncertain PUT published %+v %v", m, e)
+	requireCoverage(t, a.Catalog, 0, cfg.CoverageStart)
+	// The uncertain key and its unused index key were recorded before the PUT.
+	if pendingObjects(t, a.Catalog) != 2 {
+		t.Fatalf("uncertain PUT left %d ledger records, want 2", pendingObjects(t, a.Catalog))
 	}
-	if _, e = Run(context.Background(), blobs, authority, cfg, testNow); e != nil {
+	if _, e := a.RunPass(ctx, oneWindowNow); e != nil {
 		t.Fatal(e)
 	}
 	after := blobs.snapshot()
 	if len(after) != 3 {
 		t.Fatalf("retry must allocate new keys, got %v", after)
 	}
-	m, _, e = catalog.Load(context.Background(), authority)
-	if e != nil {
-		t.Fatal(e)
-	}
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
+	requireFreshKeys(t, a.Catalog, cfg, before)
 	for key := range before {
-		if key == m.Entries[0].DataKey || key == m.Entries[0].IndexKey {
-			t.Fatal("uncertain previous attempt reused")
-		}
 		if after[key] != 1 {
 			t.Fatal("orphan was overwritten")
 		}
 	}
-}
-
-type unreadableCatalog struct{}
-
-func (unreadableCatalog) Read(context.Context) (*catalog.Manifest, error) {
-	return nil, errors.New("authority unavailable")
-}
-func (unreadableCatalog) Publish(context.Context, uint64, *catalog.Manifest) error {
-	return errors.New("must not publish")
-}
-func TestUnavailableAuthorityCannotFallBackToObjects(t *testing.T) {
-	cfg := baseConfig("http://127.0.0.1:1")
-	blobs := observer(t)
-	if _, e := Run(context.Background(), blobs, unreadableCatalog{}, cfg, testNow); e == nil {
-		t.Fatal("unavailable authority accepted")
+	if pendingObjects(t, a.Catalog) != 2 {
+		t.Fatal("retry consumed or dropped the uncertain attempt's ledger records")
 	}
-	if len(blobs.snapshot()) != 0 {
-		t.Fatal("uploaded despite unavailable authority")
+}
+
+// unreadableCatalog fails every catalog read and refuses every publication.
+type unreadableCatalog struct{ catalog.Repository }
+
+func (unreadableCatalog) Status(context.Context) (catalog.Status, error) {
+	return catalog.Status{}, errors.New("catalog unavailable")
+}
+func (unreadableCatalog) PublishWindow(context.Context, uint64, catalog.Publication) (uint64, error) {
+	return 0, errors.New("must not publish")
+}
+
+// Published objects exist in the store, but coverage comes from the catalog
+// only: without it the archiver neither exports nor uploads.
+func TestUnavailableCatalogCannotFallBackToObjects(t *testing.T) {
+	cfg := baseConfig("")
+	server, calls := sourceServer(t, cfg, "")
+	defer server.Close()
+	cfg.Sources[0].URL = server.URL
+	a, _ := newSQLiteArchiver(t, cfg)
+	blobs := observe(a)
+	ctx := context.Background()
+	if _, e := a.RunPass(ctx, oneWindowNow); e != nil {
+		t.Fatal(e)
+	}
+	before := calls.Load()
+	down := &Archiver{Store: blobs, Catalog: unreadableCatalog{a.Catalog}, Config: cfg}
+	// The next window is eligible at this time.
+	if r, e := down.RunPass(ctx, testNow); e == nil || r.CommittedWindows != 0 {
+		t.Fatalf("unavailable catalog accepted: %+v %v", r, e)
+	}
+	if len(blobs.snapshot()) != 2 || calls.Load() != before {
+		t.Fatal("exported or uploaded despite unavailable catalog")
+	}
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
+	if pendingObjects(t, a.Catalog) != 0 {
+		t.Fatal("unavailable catalog recorded object keys")
 	}
 }
 
 // Changing the lateness policy after publication can reopen an immutable Cold
-// window. Reject policy drift before export, upload or even a checkpoint no-op.
+// window. Reject policy drift before export, upload or even a no-op pass.
 func TestPolicyChangesRejectedBeforeAnyUpload(t *testing.T) {
 	cfg := baseConfig("")
 	server, _ := sourceServer(t, cfg, "")
 	cfg.Sources[0].URL = server.URL
-	blobs := observer(t)
-	authority := localCatalog(t)
-	if _, err := Run(context.Background(), blobs, authority, cfg, testNow); err != nil {
+	a, _ := newSQLiteArchiver(t, cfg)
+	blobs := observe(a)
+	if _, err := a.RunPass(context.Background(), oneWindowNow); err != nil {
 		server.Close()
 		t.Fatal(err)
 	}
 	server.Close() // Any attempt to re-export must also fail this test's error check.
 	before := blobs.snapshot()
+	if len(before) != 2 {
+		t.Fatalf("unexpected uploads: %v", before)
+	}
 	for name, mutate := range map[string]func(*Config){
 		"age":      func(c *Config) { c.Age += time.Hour },
 		"lateness": func(c *Config) { c.Lateness += time.Minute },
@@ -197,8 +228,12 @@ func TestPolicyChangesRejectedBeforeAnyUpload(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			changed := cfg
 			mutate(&changed)
-			if _, err := Run(context.Background(), blobs, authority, changed, testNow); err == nil || !strings.Contains(err.Error(), "catalog contract differs") {
-				t.Fatalf("expected early policy rejection, got %v", err)
+			// Both a pass with nothing to archive and a pass with an eligible
+			// window must fail on the contract.
+			for _, now := range []time.Time{oneWindowNow, testNow.Add(6 * time.Hour)} {
+				if _, err := restartedArchiver(a, changed).RunPass(context.Background(), now); err == nil || !strings.Contains(err.Error(), "catalog contract differs") {
+					t.Fatalf("expected early policy rejection, got %v", err)
+				}
 			}
 			after := blobs.snapshot()
 			if len(after) != len(before) {
@@ -209,10 +244,11 @@ func TestPolicyChangesRejectedBeforeAnyUpload(t *testing.T) {
 					t.Fatal("policy mismatch overwrote an object")
 				}
 			}
-			m, _, err := catalog.Load(context.Background(), authority)
-			if err != nil || m.Generation != 1 || m.Contract.AgeMS != cfg.Age.Milliseconds() || m.Contract.LatenessMS != cfg.Lateness.Milliseconds() {
-				t.Fatalf("policy rejection changed authority: %+v %v", m, err)
+			state, err := a.Catalog.Status(context.Background())
+			if err != nil || state.Generation != 1 || state.Contract.AgeMS != cfg.Age.Milliseconds() || state.Contract.LatenessMS != cfg.Lateness.Milliseconds() {
+				t.Fatalf("policy rejection changed the catalog: %+v %v", state, err)
 			}
+			requireCoverage(t, a.Catalog, 1, cfg.EndMS)
 		})
 	}
 }

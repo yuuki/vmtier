@@ -3,7 +3,7 @@
 This report records the opt-in natural Hot retention qualification for issue #16
 against unmodified OSS VictoriaMetrics `v1.156.0-cluster`, commit
 `02bcbd7e56a1d341b31dfb74d96d631e8df323f7`. Unlike the fast reconstructed-Hot
-suites ([`scripts/e2e.py`](../scripts/e2e.py),
+suites (`scripts/e2e.py`,
 [`scripts/e2e_serve.py`](../scripts/e2e_serve.py), and
 [`scripts/e2e_recovery.py`](../scripts/e2e_recovery.py)), which recreate Hot in
 a fresh directory with recent samples only,

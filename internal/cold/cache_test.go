@@ -170,7 +170,7 @@ func TestSharedReadCancellationAndFailureDoNotPoisonRetry(t *testing.T) {
 			r := f.reader
 			blocked := &blockingReads{BlobStore: f.blobs, entered: make(chan struct{}, 4), release: make(chan struct{})}
 			r.Store = blocked
-			e := f.entries[0]
+			e := f.refs[0]
 			c1, cancel1 := context.WithCancel(ctx)
 			defer cancel1()
 			c2, cancel2 := context.WithCancel(ctx)
@@ -260,7 +260,7 @@ func TestSharedReadMapHasFiniteAdmission(t *testing.T) {
 func TestCacheChecksumIdentityAndCorruption(t *testing.T) {
 	f := fixture(t)
 	r := f.reader
-	e := f.entries[0]
+	e := f.refs[0]
 	badSum := pack.Sum([]byte("different bytes"))
 	if _, err := r.cached(ctx, e.IndexKey, 0, -1, badSum); err == nil {
 		t.Fatal("checksum mismatch entered cache")

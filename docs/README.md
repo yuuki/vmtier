@@ -1,8 +1,7 @@
 # Documentation
 
 vmtier is under development. `serve` supports a single-owner SQLite catalog or a
-PostgreSQL catalog with multiple read gateways and one fenced archiver. Retained
-JSON v2 commands support regression tests and offline migration. Use the guides
+PostgreSQL catalog with multiple read gateways and one fenced archiver. Use the guides
 for current behavior and the evidence reports for the exact scope of recorded
 tests; older VM revisions do not qualify the current dependency set.
 
@@ -54,13 +53,14 @@ tests; older VM revisions do not qualify the current dependency set.
   [Quint models](adr/0013-quint-models.md),
   [retired keys age from the commit](adr/0014-retired-keys-age-from-commit.md),
   [window compaction](adr/0015-window-compaction.md),
-  [two-level commands](adr/0016-two-level-commands.md).
+  [two-level commands](adr/0016-two-level-commands.md),
+  [removal of the JSON v2 runtime](adr/0017-remove-json-v2.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
-## Legacy architectures
+## Removed architectures
 
-- [JSON v2 deployment](legacy-json-v2.md) and [MVP design](mvp-design.md).
-- [JSON v2 validation](validation.md): historical regression baseline.
+- [JSON v2 validation](validation.md): historical report of the removed JSON v2
+  runtime.
 - [All-S3 v1 archive](results/legacy-v1/README.md): superseded architecture;
   these results do not qualify either current service backend.

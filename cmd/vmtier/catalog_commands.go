@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/yuuki/vmtier/internal/catalog"
@@ -100,42 +99,4 @@ func backupSQLite(ctx context.Context, dir, id, out string) error {
 	}
 	defer s.Close()
 	return s.Backup(ctx, out)
-}
-
-// importSQLite imports the stopped JSON v2 catalog directory from, whose ID
-// must be sourceID, into a new SQLite catalog id at dest.
-func importSQLite(ctx context.Context, c *config.Config, from, sourceID, dest, id string) error {
-	// The supplied ID pins the stopped source; no HTTP source is contacted.
-	legacy, err := catalog.NewLocal(from, sourceID, false)
-	if err != nil {
-		return err
-	}
-	m, _, err := catalog.Load(ctx, legacy)
-	closeErr := legacy.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	contract, blob := sqliteConfiguration(c)
-	if !catalog.EqualContract(m.Contract, contract) {
-		return errors.New("source catalog contract differs from configured policy; refusing import")
-	}
-	if id == m.ID {
-		return errors.New("catalog import requires a new catalog ID")
-	}
-	blobs, err := c.OpenBlobs()
-	if err != nil {
-		return err
-	}
-	if closer, ok := blobs.(interface{ Close() error }); ok {
-		defer closer.Close()
-	}
-	s, err := catalog.ImportV2(ctx, dest, id, m, blob, blobs)
-	if err != nil {
-		return fmt.Errorf("import v2 catalog: %w", err)
-	}
-	defer s.Close()
-	return printCatalogStatus(ctx, s)
 }

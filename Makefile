@@ -28,7 +28,7 @@ GOLANGCI_LINT ?= GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run github.com/golangci/golan
 # uvx or pipx (preinstalled on GitHub-hosted runners) runs the pinned zizmor.
 ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),pipx run zizmor==$(ZIZMOR_VERSION))
 export GOMAXPROCS GOCACHE
-.PHONY: bootstrap build ingress-gate test race vet stock e2e e2e-s3 vulncheck release-snapshot
+.PHONY: bootstrap build ingress-gate test race vet stock vulncheck release-snapshot
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
@@ -44,10 +44,6 @@ vet:
 	$(GO) vet -mod=vendor -p $(GOMAXPROCS) ./...
 stock:
 	GO_BIN="$(GO)" ./scripts/build-vm.sh
-e2e: build stock
-	python3 scripts/e2e.py --backend local
-e2e-s3: build stock
-	python3 scripts/e2e.py --backend s3 --replicas 2
 vulncheck:
 	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 # Static linux/amd64 archive of HEAD from the pinned builder; requires Docker.

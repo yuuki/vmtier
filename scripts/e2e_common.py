@@ -8,7 +8,6 @@ import base64
 import datetime
 import hashlib
 import hmac
-import http.server
 import json
 import math
 import os
@@ -19,7 +18,6 @@ import socket
 import statistics
 import struct
 import subprocess
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -224,7 +222,7 @@ def check_required_binaries():
             raise RuntimeError(f'Missing .bin/{name}; build it first')
 
 
-def provenance(harness_scripts=('e2e_serve.py', 'e2e.py', 'e2e_common.py', 's3_compat_proxy.py')):
+def provenance(harness_scripts=('e2e_serve.py', 'e2e_common.py', 's3_compat_proxy.py')):
     """Return binary, Go source tree, and harness SHA-256 provenance.
 
     The default harness_scripts tuple keeps zero-arg provenance() compatible
@@ -297,17 +295,6 @@ def make_object_ops(store, backend):
                 assert object_get(key) == data, 'Test S3 mutation failed to persist exact bytes'
 
     return object_get, object_set
-
-
-def assert_no_legacy_catalog(object_get):
-    """Catalog metadata must never be published into the blob backend."""
-    try:
-        object_get('catalog.json')
-    except (FileNotFoundError, urllib.error.HTTPError) as exc:
-        if isinstance(exc, urllib.error.HTTPError) and exc.code != 404:
-            raise
-    else:
-        raise AssertionError('Legacy catalog.json appeared in blob storage')
 
 
 def assert_cold_excludes_young(cold_select, tenants, boundary, end):
@@ -420,52 +407,6 @@ class Processes:
             for record in self.runtime['processes']:
                 if record.get('pid') == p.pid:
                     record['exit_code'] = p.returncode
-
-
-class SourceProxy:
-    """Loopback-only failure injector; forwards to one disposable Hot vmselect."""
-    def __init__(self, hot_port):
-        self.interrupt = False
-        self.started, self.release = threading.Event(), threading.Event()
-        owner = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                try:
-                    with HTTP.open(f'http://127.0.0.1:{hot_port}' + self.path, timeout=30) as r:
-                        body, status, content_type = r.read(), r.status, r.headers.get('Content-Type', '')
-                    self.send_response(status)
-                    self.send_header('Content-Type', content_type)
-                    self.end_headers()
-                    if owner.interrupt and '/export/native?' in self.path:
-                        owner.interrupt = False
-                        self.wfile.write(body[:16])
-                        self.wfile.flush()
-                        owner.started.set()
-                        owner.release.wait(15)
-                        self.wfile.write(body[16:])
-                    else:
-                        self.wfile.write(body)
-                except urllib.error.HTTPError as exc:
-                    self.send_response(exc.code)
-                    self.end_headers()
-                    self.wfile.write(exc.read())
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-            def log_message(self, *args):
-                pass
-
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.url = f'http://127.0.0.1:{self.server.server_port}'
-
-    def close(self):
-        self.release.set()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
 
 
 class Cluster:

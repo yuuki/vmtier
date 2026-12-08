@@ -24,7 +24,6 @@ type Reader struct {
 	// Blob storage is not a catalog authority. Published keys are immutable by
 	// allocation policy; a fresh nonce namespaces each archive attempt.
 	Store              objectstore.BlobStore
-	CatalogStore       catalog.Store
 	Repository         catalog.Repository
 	BlobLocator        catalog.BlobLocator
 	Tenants            map[string]bool
@@ -72,7 +71,7 @@ func (r *Reader) expectedContract() (catalog.Contract, error) {
 }
 
 func (r *Reader) validConfig() bool {
-	if r.Store == nil || (r.CatalogStore == nil) == (r.Repository == nil) {
+	if r.Store == nil || r.Repository == nil {
 		return false
 	}
 	if r.Window.Milliseconds() <= 0 || r.Window%time.Millisecond != 0 || r.Age <= 0 || r.Age%time.Millisecond != 0 || r.LatenessMS < 0 || r.Age.Milliseconds() <= r.LatenessMS {
@@ -84,32 +83,6 @@ func (r *Reader) validConfig() bool {
 	return r.CoverageStart >= 0 && r.DedupMS > 0 && r.MaxQueryBytes >= 0 && r.CacheBytes >= 0
 }
 
-func (r *Reader) Catalog(ctx context.Context) (*catalog.Manifest, error) {
-	want, e := r.expectedContract()
-	if e != nil {
-		return nil, e
-	}
-	if r.Repository != nil {
-		return nil, errors.New("repository readers use bounded selection, not a full manifest")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// Every request consults the authoritative store. Never use a cached
-	// manifest or an S3 snapshot if the authority cannot be reached.
-	m, generation, e := catalog.Load(ctx, r.CatalogStore)
-	if e != nil {
-		return nil, e
-	}
-	if m == nil || generation == 0 {
-		return nil, errors.New("catalog unbound: archive has not committed")
-	}
-	if !catalog.EqualContract(m.Contract, want) {
-		return nil, errors.New("catalog immutable contract differs from reader configuration")
-	}
-	return m, nil
-}
-
 // CatalogStatus validates the fixed authority and blob location. Contract and
 // locator cannot change during this catalog's lifetime, so a subsequent Select
 // can safely take a newer publication snapshot without reinterpreting its keys.
@@ -117,9 +90,6 @@ func (r *Reader) CatalogStatus(ctx context.Context) (catalog.Status, error) {
 	want, err := r.expectedContract()
 	if err != nil {
 		return catalog.Status{}, err
-	}
-	if r.Repository == nil {
-		return catalog.Status{}, errors.New("catalog repository is not configured")
 	}
 	state, err := r.Repository.Status(ctx)
 	if err != nil {
@@ -170,31 +140,15 @@ func (r *Reader) configuredCoverage(state catalog.Status) map[string]int64 {
 }
 
 func (r *Reader) Ready(ctx context.Context) (map[string]int64, error) {
-	if r.Repository != nil {
-		state, err := r.CatalogStatus(ctx)
-		if err != nil {
-			return nil, err
-		}
-		out := r.configuredCoverage(state)
-		need := r.RequiredEnd(time.Now())
-		for tenant, end := range out {
-			if end < need {
-				return out, fmt.Errorf("archive coverage for %s ends at %d; required %d", tenant, end, need)
-			}
-		}
-		return out, nil
+	state, err := r.CatalogStatus(ctx)
+	if err != nil {
+		return nil, err
 	}
-	m, e := r.Catalog(ctx)
-	if e != nil {
-		return nil, e
-	}
-	out := map[string]int64{}
+	out := r.configuredCoverage(state)
 	need := r.RequiredEnd(time.Now())
-	for t := range r.Tenants {
-		end := catalog.Coverage(m, t, r.Sources, r.CoverageStart)
-		out[t] = end
+	for tenant, end := range out {
 		if end < need {
-			return out, fmt.Errorf("archive coverage for %s ends at %d; required %d", t, end, need)
+			return out, fmt.Errorf("archive coverage for %s ends at %d; required %d", tenant, end, need)
 		}
 	}
 	return out, nil
@@ -318,7 +272,7 @@ func (s *packSearch) readPack(ctx context.Context, entry selectedPack) error {
 // its bytes and its parsed size, and checks it against the catalog.
 func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.Index, error) {
 	ref := entry.Ref
-	if entry.CheckDescriptor && ref.IndexBytes > s.limit-s.work.used() {
+	if ref.IndexBytes > s.limit-s.work.used() {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
 	data, err := s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256)
@@ -345,7 +299,7 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	if idx.Tenant.String() != s.tenant || idx.Start != entry.Start || idx.End != entry.End {
 		return nil, errors.New("index disagrees with committed catalog")
 	}
-	if entry.CheckDescriptor && (int64(len(data)) != ref.IndexBytes || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256) {
+	if int64(len(data)) != ref.IndexBytes || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
 		return nil, errors.New("index disagrees with committed pack descriptor")
 	}
 	return idx, nil
@@ -522,27 +476,12 @@ func loadGroup(ctx context.Context, result []storage.MetricBlock, idx *pack.Inde
 }
 
 type selectedPack struct {
-	Start, End      int64
-	Ref             catalog.PackRef
-	CheckDescriptor bool
+	Start, End int64
+	Ref        catalog.PackRef
 }
 
 func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.SearchQuery, limit int64) ([]selectedPack, int64, error) {
 	var out []selectedPack
-	if r.Repository == nil {
-		m, err := r.Catalog(ctx)
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, entry := range m.Entries {
-			if entry.Tenant == tenant && entry.End > sq.MinTimestamp && entry.Start <= sq.MaxTimestamp {
-				out = append(out, selectedPack{Start: entry.Start, End: entry.End, Ref: catalog.PackRef{
-					DataKey: entry.DataKey, IndexKey: entry.IndexKey, IndexSHA256: entry.IndexSHA256,
-				}})
-			}
-		}
-		return out, catalog.Coverage(m, tenant, r.Sources, r.CoverageStart), nil
-	}
 	state, err := r.CatalogStatus(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -565,7 +504,7 @@ func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.Sea
 	}
 	for _, window := range plan.Windows {
 		for _, ref := range window.Packs {
-			out = append(out, selectedPack{Start: window.Start, End: window.End, Ref: ref, CheckDescriptor: true})
+			out = append(out, selectedPack{Start: window.Start, End: window.End, Ref: ref})
 		}
 	}
 	return out, plan.CoverageEnd, nil

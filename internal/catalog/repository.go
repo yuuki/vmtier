@@ -246,7 +246,8 @@ func validatePublicationPacks(tenant string, packs []PackRef) error {
 			return fmt.Errorf("%w: invalid or repeated pack key", ErrInvalidPublication)
 		}
 		keys[ref.DataKey], keys[ref.IndexKey] = true, true
-		// A legacy v2 empty window can reference a zero-byte data pack.
+		// A window that an earlier release imported from a JSON v2 catalog can
+		// reference a zero-byte data pack.
 		if !validHash(ref.DataSHA256) || !validHash(ref.IndexSHA256) || ref.DataBytes < 0 || ref.DataBytes > 64<<20 || ref.IndexBytes <= 0 || ref.IndexBytes > 16<<20 {
 			return fmt.Errorf("%w: invalid pack size or checksum", ErrInvalidPublication)
 		}
