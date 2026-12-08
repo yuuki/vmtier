@@ -103,7 +103,7 @@ const sqliteObjectBytesColumn = `object_bytes INTEGER CHECK (object_bytes IS NUL
 
 // sqliteUploadIDColumn records the S3 multipart upload ID of an in-flight or
 // abandoned multipart upload, so garbage collection can abort it after a crash.
-const sqliteUploadIDColumn = `upload_id TEXT CHECK (upload_id IS NULL OR (length(upload_id) BETWEEN 1 AND 1024))`
+const sqliteUploadIDColumn = `upload_id TEXT CHECK (upload_id IS NULL OR (state <> 'retired' AND octet_length(upload_id) BETWEEN 1 AND 1024))`
 
 // sqliteObjectBytesUpgrade adds the object sizes of schema 3 to a schema 2
 // ledger; existing keys keep no size.

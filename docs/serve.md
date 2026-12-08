@@ -219,9 +219,15 @@ data directory started on the same timeline keeps the incarnation: do not let su
 a copy collect against the original's bucket while the original may still publish.
 
 Deletion needs `DeleteObject` permission on the prefix and counts against the
-shared S3 budget. On a versioned bucket it only adds delete markers; storage is
-reclaimed by a lifecycle rule that expires noncurrent versions. See
-[ADR 0006](adr/0006-orphan-garbage-collection.md) for the design.
+shared S3 budget. When `store.multipart_threshold_bytes` is enabled (which
+requires `service.orphan_gc_interval`), each multipart attempt also records its
+S3 `UploadId` in the ledger before uploading part 1; garbage collection aborts
+recorded uploads with `AbortMultipartUpload` (requiring `AbortMultipartUpload`
+permission on the prefix) before deleting any completed object and never calls
+`ListMultipartUploads`. On a versioned bucket `DeleteObject` only adds delete
+markers; storage is reclaimed by a lifecycle rule that expires noncurrent
+versions. See [ADR 0006](adr/0006-orphan-garbage-collection.md) and
+[ADR 0016](adr/0016-s3-multipart-upload.md) for the design.
 
 ## Cold retention
 
@@ -410,8 +416,8 @@ vmselect fans out to both storage nodes and partial responses are disabled.
 | `vmtier_build_info{version,commit,go_version,vm_version}` | Constant 1; identifies the running build, as `vmtier version` does |
 | `vmtier_orphan_gc_enabled` | 1 when `service.orphan_gc_interval` is set |
 | `vmtier_orphan_gc_passes_total`, `vmtier_orphan_gc_failed_passes_total` | Garbage collection passes of this process and passes that ended with an error |
-| `vmtier_orphan_gc_claimed_objects_total`, `vmtier_orphan_gc_aborted_uploads_total`, `vmtier_orphan_gc_deleted_objects_total` | Keys claimed (including retried claims), recorded multipart uploads aborted, and objects deleted |
-| `vmtier_object_multipart_create_requests_total`, `vmtier_object_multipart_part_requests_total`, `vmtier_object_multipart_complete_requests_total`, `vmtier_object_multipart_abort_requests_total` | S3 multipart upload HTTP attempts (create, part PUTs, complete, abort), including SDK retries |
+| `vmtier_orphan_gc_claimed_objects_total`, `vmtier_orphan_gc_aborted_uploads_total`, `vmtier_orphan_gc_deleted_objects_total` | Keys claimed (including retried claims), active recorded multipart uploads aborted (excluding already-absent `NoSuchUpload`), and objects deleted |
+| `vmtier_object_multipart_create_requests_total`, `vmtier_object_multipart_part_requests_total`, `vmtier_object_multipart_complete_requests_total`, `vmtier_object_multipart_abort_requests_total` | S3 multipart upload HTTP attempts (create, part PUTs, complete, abort), including SDK retries; counted separately from single-object `vmtier_object_put_requests_total` and `vmtier_object_delete_requests_total` |
 | `vmtier_orphan_gc_last_success_timestamp_seconds` | Last pass without an error; zero before one |
 | `vmtier_catalog_unpublished_objects{state}` | Ledger records: `pending` (running or failed attempts), `retired` (windows removed by Cold retention or superseded by window compaction), `deleting` (claimed, deletion unfinished) and, for PostgreSQL, `foreign` (pending keys of another database incarnation, never collected); omitted when the catalog cannot be read |
 | `vmtier_catalog_unpublished_object_bytes{state}`, `vmtier_catalog_unpublished_objects_unsized{state}` | Recorded object sizes of those keys and the keys recorded without a size before the schema upgrade; see [capacity accounting](operations.md#service-capacity-and-failure-accounting) |

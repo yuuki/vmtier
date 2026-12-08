@@ -139,6 +139,7 @@ type Repository interface {
 	PublishWindow(context.Context, uint64, Publication) (uint64, error)
 	Select(context.Context, Selection) (QueryPlan, error)
 	ObjectLedger
+	MultipartLedger
 	Retainer
 	Close() error
 }

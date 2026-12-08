@@ -17,15 +17,16 @@ import (
 // upload IDs, active-upload tracking, and crash/abort fault injection.
 type multipartTestStore struct {
 	objectstore.BlobStore
-	mu              sync.Mutex
-	threshold       int64
-	nextID          int
-	activeUploads   map[string]string // uploadID -> key
-	abortedUploads  map[string]int
-	crashAfterRec   bool
-	failAbortOnce   bool
-	failDeleteOnce  bool
-	onRecordAttempt func(ctx context.Context, key, uploadID string)
+	mu                sync.Mutex
+	threshold         int64
+	nextID            int
+	activeUploads     map[string]string // uploadID -> key
+	abortedUploads    map[string]int
+	crashAfterRec     bool
+	ambiguousComplete bool
+	failAbortOnce     bool
+	failDeleteOnce    bool
+	onRecordAttempt   func(ctx context.Context, key, uploadID string)
 }
 
 func newMultipartTestStore(base objectstore.BlobStore, threshold int64) *multipartTestStore {
@@ -52,6 +53,7 @@ func (m *multipartTestStore) PutRecorded(ctx context.Context, key string, data [
 	uploadID := fmt.Sprintf("mp-upload-%d", m.nextID)
 	m.activeUploads[uploadID] = key
 	crash := m.crashAfterRec
+	ambiguous := m.ambiguousComplete
 	hookFn := m.onRecordAttempt
 	m.mu.Unlock()
 
@@ -60,7 +62,7 @@ func (m *multipartTestStore) PutRecorded(ctx context.Context, key string, data [
 	}
 	if onUploadID != nil {
 		if err := onUploadID(ctx, uploadID); err != nil {
-			_ = m.AbortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
+			_, _ = m.AbortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
 			return fmt.Errorf("record multipart upload: %w", err)
 		}
 	}
@@ -70,27 +72,35 @@ func (m *multipartTestStore) PutRecorded(ctx context.Context, key string, data [
 		return errors.New("simulated crash mid-multipart upload")
 	}
 	if err := m.BlobStore.Put(ctx, key, data); err != nil {
-		_ = m.AbortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
+		_, _ = m.AbortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
 		return err
 	}
 	m.mu.Lock()
 	delete(m.activeUploads, uploadID)
 	m.mu.Unlock()
+	if ambiguous {
+		// Simulate CompleteMultipartUpload succeeding on S3 while the reply is lost:
+		// the upload is gone (NoSuchUpload on abort), but the completed object exists.
+		_, _ = m.AbortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
+		return errors.New("simulated lost reply after CompleteMultipartUpload")
+	}
 	return nil
 }
 
-func (m *multipartTestStore) AbortMultipartUpload(_ context.Context, key, uploadID string) error {
+func (m *multipartTestStore) AbortMultipartUpload(_ context.Context, key, uploadID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failAbortOnce {
 		m.failAbortOnce = false
-		return errors.New("transient abort error")
-	}
-	if existingKey, ok := m.activeUploads[uploadID]; ok && existingKey == key {
-		delete(m.activeUploads, uploadID)
+		return false, errors.New("transient abort error")
 	}
 	m.abortedUploads[uploadID]++
-	return nil
+	if existingKey, ok := m.activeUploads[uploadID]; ok && existingKey == key {
+		delete(m.activeUploads, uploadID)
+		return true, nil
+	}
+	// Already aborted or completed (S3 404 NoSuchUpload).
+	return false, nil
 }
 
 func (m *multipartTestStore) Delete(ctx context.Context, key string) error {
@@ -181,8 +191,8 @@ func TestCollectorDefersAbortAndDeleteFailuresIdempotently(t *testing.T) {
 		t.Fatalf("delete failure pass: %+v %v active=%d", res, err, mpStore.activeCount())
 	}
 
-	// Final pass: idempotent Abort (already aborted) + Delete succeed -> forgotten.
-	if res, err := c.RunPass(ctx); err != nil || res.Aborted != 1 || res.Deleted != 1 {
+	// Final pass: Abort sees NoSuchUpload (does not double-count Aborted), Delete succeeds -> forgotten.
+	if res, err := c.RunPass(ctx); err != nil || res.Aborted != 0 || res.Deleted != 1 {
 		t.Fatalf("final recovery pass: %+v %v", res, err)
 	}
 	counts, err := a.Catalog.UnpublishedObjects(ctx)
@@ -215,5 +225,110 @@ func TestCollectorClaimBeforeRecordMultipartUploadAbortsAttempt(t *testing.T) {
 	}
 	if mpStore.activeCount() != 0 {
 		t.Fatalf("raced attempt did not abort its multipart upload: active=%d", mpStore.activeCount())
+	}
+}
+
+func TestArchiverAmbiguousCompleteMultipartCleanedByGC(t *testing.T) {
+	ctx := context.Background()
+	server, _ := newSQLiteSource(t, "multipack")
+	cfg := baseConfig(server.URL)
+	a, _ := newSQLiteArchiver(t, cfg)
+	mpStore := newMultipartTestStore(a.Store, 1)
+	mpStore.ambiguousComplete = true
+	a.Store = mpStore
+
+	// CompleteMultipartUpload succeeded on S3 but its reply was lost: attempt fails,
+	// window is not published, active upload is gone, and the completed object stays as an orphan.
+	if res, err := a.RunPass(ctx, testNow); err == nil || res.CommittedWindows != 0 {
+		t.Fatalf("ambiguous complete published window: %+v %v", res, err)
+	}
+	if mpStore.activeCount() != 0 {
+		t.Fatalf("expected 0 active uploads after completed object, got %d", mpStore.activeCount())
+	}
+
+	// GC claims the orphan keys: AbortMultipartUpload sees NoSuchUpload (Aborted == 0),
+	// and Delete removes the completed orphan object cleanly.
+	time.Sleep(5 * time.Millisecond)
+	collector := &Collector{Store: mpStore, Catalog: a.Catalog, MinAge: time.Millisecond}
+	got, err := collector.RunPass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Aborted != 0 || got.Deleted != 2 {
+		t.Fatalf("ambiguous complete GC result=%+v, want Aborted=0 Deleted=2", got)
+	}
+	counts, err := a.Catalog.UnpublishedObjects(ctx)
+	if err != nil || counts != (catalog.UnpublishedObjectCounts{}) {
+		t.Fatalf("ledger not empty after GC: %+v %v", counts, err)
+	}
+}
+
+func TestCompactorMultipartPublishAndCrashCleanup(t *testing.T) {
+	ctx := context.Background()
+	server, _ := newSQLiteSource(t, "multipack")
+	cfg := baseConfig(server.URL)
+	a, _ := newSQLiteArchiver(t, cfg)
+	mpStore := newMultipartTestStore(a.Store, 1)
+	a.Store = mpStore
+
+	// Publish 2 consecutive hourly windows.
+	if res, err := a.RunPass(ctx, testNow); err != nil || res.CommittedWindows != 1 {
+		t.Fatalf("archive window 1: %+v %v", res, err)
+	}
+	if res, err := a.RunPass(ctx, testNow.Add(time.Hour)); err != nil || res.CommittedWindows != 1 {
+		t.Fatalf("archive window 2: %+v %v", res, err)
+	}
+
+	// 1. Simulate crash mid-compaction multipart upload: upload stays active, windows unchanged.
+	mpStore.crashAfterRec = true
+	compactor := &Compactor{
+		Store:        mpStore,
+		Catalog:      a.Catalog,
+		TargetWindow: 2 * time.Hour,
+		MinAge:       0,
+		now:          func() time.Time { return testNow.Add(48 * time.Hour) },
+	}
+	if res, err := compactor.RunPass(ctx); err == nil || res.Spans != 0 {
+		t.Fatalf("crashed compaction committed: %+v %v", res, err)
+	}
+	if mpStore.activeCount() != 1 {
+		t.Fatalf("expected 1 abandoned compaction multipart upload, got %d", mpStore.activeCount())
+	}
+
+	// 2. Retry compaction succeeds with fresh keys and merges both hourly windows into one 2h span.
+	mpStore.crashAfterRec = false
+	res, err := compactor.RunPass(ctx)
+	if err != nil || res.Spans != 1 || res.ReplacedWindows != 2 {
+		t.Fatalf("multipart compaction failed: %+v %v", res, err)
+	}
+	if rows := requireReadablePublication(t, a, cfg, "7:3"); rows == 0 {
+		t.Fatal("compacted multipart span not readable")
+	}
+
+	// 3. GC aborts the crashed compaction's multipart upload and cleans up its orphan keys.
+	time.Sleep(5 * time.Millisecond)
+	collector := &Collector{Store: mpStore, Catalog: a.Catalog, MinAge: time.Millisecond}
+	got, err := collector.RunPass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Aborted != 1 || got.Deleted < 2 || mpStore.activeCount() != 0 {
+		t.Fatalf("compaction crash cleanup=%+v active=%d", got, mpStore.activeCount())
+	}
+}
+
+func TestPutObjectFailsClosedWithoutMultipartLedger(t *testing.T) {
+	ctx := context.Background()
+	local, err := objectstore.NewLocal(t.TempDir(), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mpStore := newMultipartTestStore(local, 1)
+	err = putObject(ctx, mpStore, nil, "tenants/1:2/attempts/x/data.pack", []byte("payload"))
+	if err == nil {
+		t.Fatal("putObject allowed unrecorded multipart upload without recordUpload callback")
+	}
+	if mpStore.activeCount() != 0 {
+		t.Fatalf("failed putObject leaked active multipart upload: %d", mpStore.activeCount())
 	}
 }

@@ -131,17 +131,37 @@ func TestSQLiteBackupRestorePreservesAndValidatesUploadID(t *testing.T) {
 		t.Fatalf("restored claimed=%+v", claimed)
 	}
 
-	// A backup whose retired row carries an upload_id must be rejected on restore.
+	// CHECK constraints reject retired rows carrying an upload_id and multi-byte
+	// UTF-8 upload IDs whose octet_length exceeds 1024 even when rune length <= 1024.
 	bad := sqliteTestStore(t, contract())
-	if _, err := bad.db.Exec(`INSERT INTO pending_objects(object_key,created_ms,state,object_bytes,upload_id) VALUES('tenants/1:2/attempts/bad/x.pack',0,'retired',10,'bad-upload')`); err != nil {
+	if _, err := bad.db.Exec(`INSERT INTO pending_objects(object_key,created_ms,state,object_bytes,upload_id) VALUES('tenants/1:2/attempts/bad/x.pack',0,'retired',10,'bad-upload')`); err == nil {
+		t.Fatal("CHECK allowed retired ledger row with upload_id")
+	}
+	if _, err := bad.db.Exec(`INSERT INTO pending_objects(object_key,created_ms,state,object_bytes,upload_id) VALUES('tenants/1:2/attempts/bad/mb.pack',0,'pending',10,?)`, strings.Repeat("あ", 400)); err == nil {
+		t.Fatal("CHECK allowed multi-byte upload_id over 1024 UTF-8 bytes")
+	}
+	// Even if a damaged database bypassed CHECK constraints, claim, backup
+	// integrity check, and restored-ledger validation all reject it.
+	if _, err := bad.db.Exec(`PRAGMA ignore_check_constraints = ON; INSERT INTO pending_objects(object_key,created_ms,state,object_bytes,upload_id) VALUES('tenants/1:2/attempts/bad/x.pack',0,'retired',10,'bad-upload'); PRAGMA ignore_check_constraints = OFF;`); err != nil {
 		t.Fatal(err)
 	}
-	badBackup := filepath.Join(t.TempDir(), "bad-backup")
-	if err := bad.Backup(ctx, badBackup); err != nil {
+	if _, err := bad.ClaimUnpublishedObjectsWithUploads(ctx, time.Millisecond, 10); err == nil {
+		t.Fatal("claim accepted retired ledger row with upload_id")
+	}
+	if err := bad.Backup(ctx, filepath.Join(t.TempDir(), "bad-backup")); err == nil {
+		t.Fatal("backup accepted CHECK-violating retired ledger row with upload_id")
+	}
+	tx, err := bad.db.BeginTx(ctx, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RestoreSQLite(ctx, badBackup, filepath.Join(t.TempDir(), "bad-restored"), "bad-restored"); err == nil {
-		t.Fatal("restore accepted retired ledger row with upload_id")
+	defer tx.Rollback()
+	st, err := readSQLiteStatus(ctx, tx, bad.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRestoredLedger(ctx, tx, st); err == nil {
+		t.Fatal("checkRestoredLedger accepted retired ledger row with upload_id")
 	}
 }
 

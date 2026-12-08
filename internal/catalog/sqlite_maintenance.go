@@ -22,8 +22,8 @@ import (
 const backupMetadataFile = "metadata.json"
 
 // backupMetadataVersion 2 adds the retention fields of Status. Version 1
-// backups, of schema 1 catalogs, remain readable. Version 2 backups hold schema
-// 2 or 3 catalogs: the metadata did not change with the ledger's object sizes.
+// backups, of schema 1 catalogs, remain readable. Version 2 backups hold
+// schemas 2 to 5: the metadata did not change with schemas 3, 4, or 5.
 const backupMetadataVersion = 2
 const maxBackupMetadataBytes = 4 << 20
 

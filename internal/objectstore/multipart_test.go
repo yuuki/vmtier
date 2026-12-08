@@ -42,19 +42,21 @@ type multipartPartState struct {
 // completion token so tests prove the client never relies on MD5/ETag equality
 // or composite multipart ETags.
 type multipartS3 struct {
-	mu            sync.Mutex
-	objects       map[string][]byte
-	uploads       map[string]*multipartUploadState
-	aborted       map[string]int
-	nextUpload    int
-	conditional   atomic.Int32
-	badMD5        atomic.Int32
-	listRejected  atomic.Int32
-	minPartBytes  int64
-	failPartNum   int
-	failPartLeft  atomic.Int32
-	failComplete  atomic.Int32
-	omitPartToken bool
+	mu               sync.Mutex
+	objects          map[string][]byte
+	uploads          map[string]*multipartUploadState
+	aborted          map[string]int
+	nextUpload       int
+	conditional      atomic.Int32
+	badMD5           atomic.Int32
+	listRejected     atomic.Int32
+	minPartBytes     int64
+	failPartNum      int
+	failPartLeft     atomic.Int32
+	failComplete     atomic.Int32
+	complete200Error atomic.Int32
+	abortDelay       time.Duration
+	omitPartToken    bool
 	// rateLimitBytesPerSec and requestRTT emulate a bounded link for measurement.
 	rateLimitBytesPerSec float64
 	requestRTT           time.Duration
@@ -241,6 +243,12 @@ func (s *multipartS3) handleComplete(w http.ResponseWriter, r *http.Request, upl
 		xmlError(w, 503, "InternalError")
 		return
 	}
+	if s.complete200Error.Add(-1) >= 0 {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>internal error after 200 header</Message></Error>`)
+		return
+	}
 	var req completeXML
 	if err := xml.Unmarshal(b, &req); err != nil || len(req.Parts) == 0 {
 		xmlError(w, 400, "MalformedXML")
@@ -286,6 +294,13 @@ func (s *multipartS3) handleComplete(w http.ResponseWriter, r *http.Request, upl
 }
 
 func (s *multipartS3) handleAbort(w http.ResponseWriter, r *http.Request, uploadID string) {
+	if s.abortDelay > 0 {
+		select {
+		case <-time.After(s.abortDelay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	s.mu.Lock()
 	up, ok := s.uploads[uploadID]
 	if !ok || up.key != r.URL.Path {
@@ -445,7 +460,7 @@ func TestS3MultipartThresholdAndRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected backend state: active=%d cond=%d md5=%d list=%d", backend.activeUploads(), backend.conditional.Load(), backend.badMD5.Load(), backend.listRejected.Load())
 	}
 	st := s.Stats()
-	if st.MultipartCreates != 1 || st.MultipartParts != 3 || st.MultipartCompletes != 1 || st.MultipartAborts != 0 || st.Puts != 4 {
+	if st.MultipartCreates != 1 || st.MultipartParts != 3 || st.MultipartCompletes != 1 || st.MultipartAborts != 0 || st.Puts != 1 {
 		t.Fatalf("unexpected multipart stats: %+v", st)
 	}
 }
@@ -516,9 +531,9 @@ func TestS3MultipartAbortsOnFailuresAndIsIdempotent(t *testing.T) {
 		if backend.activeUploads() != 0 || s.Stats().MultipartAborts != 1 {
 			t.Fatalf("failed part did not abort: active=%d stats=%+v", backend.activeUploads(), s.Stats())
 		}
-		// Repeating AbortMultipartUpload after it was already aborted must succeed (NoSuchUpload).
-		if err := s.AbortMultipartUpload(ctx, "tenants/1:2/attempts/f/2.pack", uploadID); err != nil {
-			t.Fatalf("idempotent abort failed: %v", err)
+		// Repeating AbortMultipartUpload after it was already aborted must return (false, nil).
+		if aborted, err := s.AbortMultipartUpload(ctx, "tenants/1:2/attempts/f/2.pack", uploadID); err != nil || aborted {
+			t.Fatalf("idempotent abort: aborted=%v err=%v", aborted, err)
 		}
 	})
 
@@ -534,6 +549,24 @@ func TestS3MultipartAbortsOnFailuresAndIsIdempotent(t *testing.T) {
 		}
 		if backend.activeUploads() != 0 || s.Stats().MultipartAborts != 1 {
 			t.Fatalf("failed complete did not abort: active=%d stats=%+v", backend.activeUploads(), s.Stats())
+		}
+	})
+
+	t.Run("complete HTTP 200 XML error fails and aborts cleanly", func(t *testing.T) {
+		backend := newMultipartS3()
+		backend.complete200Error.Store(5)
+		srv := httptest.NewServer(backend)
+		defer srv.Close()
+		s := s3MultipartForTest(t, srv.URL, 10<<20, 5<<20, 1)
+		err := s.Put(ctx, "tenants/1:2/attempts/f/3b.pack", payload)
+		if err == nil || !strings.Contains(err.Error(), "InternalError") {
+			t.Fatalf("expected HTTP 200 XML InternalError, got %v", err)
+		}
+		if backend.activeUploads() != 0 || s.Stats().MultipartAborts != 1 {
+			t.Fatalf("200-OK XML error did not abort: active=%d stats=%+v", backend.activeUploads(), s.Stats())
+		}
+		if bs := s.BudgetStats(); bs.InFlightRequests != 0 || bs.QueuedRequests != 0 {
+			t.Fatalf("budget leaked after 200-OK XML error: %+v", bs)
 		}
 	})
 
@@ -567,6 +600,29 @@ func TestS3MultipartAbortsOnFailuresAndIsIdempotent(t *testing.T) {
 		}
 		if backend.activeUploads() != 0 || s.Stats().MultipartAborts != 1 {
 			t.Fatalf("canceled upload did not abort: active=%d stats=%+v", backend.activeUploads(), s.Stats())
+		}
+	})
+
+	t.Run("abort timeout does not hijack primary canceled cause", func(t *testing.T) {
+		backend := newMultipartS3()
+		backend.abortDelay = 300 * time.Millisecond
+		srv := httptest.NewServer(backend)
+		defer srv.Close()
+		s := s3MultipartForTest(t, srv.URL, 10<<20, 5<<20, 1)
+		s.timeout = 80 * time.Millisecond
+		cctx, cancel := context.WithCancel(ctx)
+		err := s.PutRecorded(cctx, "tenants/1:2/attempts/f/6.pack", payload, func(context.Context, string) error {
+			cancel()
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected primary context.Canceled, got %v", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("secondary abort timeout hijacked errors.Is(context.DeadlineExceeded): %v", err)
+		}
+		if !strings.Contains(err.Error(), "abort multipart upload:") {
+			t.Fatalf("expected abort error text preserved in message, got %v", err)
 		}
 	})
 }

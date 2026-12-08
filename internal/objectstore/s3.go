@@ -82,9 +82,10 @@ func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			t.stats.gets.Add(1)
 		}
 	case http.MethodPut:
-		t.stats.puts.Add(1)
 		if q.Has("uploadId") {
 			t.stats.mpParts.Add(1)
+		} else {
+			t.stats.puts.Add(1)
 		}
 	case http.MethodPost:
 		if q.Has("uploads") {

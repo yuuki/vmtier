@@ -187,12 +187,12 @@ func (p *Postgres) ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAg
 	// keys recorded before its last attempt and cannot starve them. Pending
 	// keys of another database incarnation are never claimed.
 	claimed, err := scanClaimedObjects(ctx, tx, `WITH old AS (
- SELECT object_key FROM `+p.table("pending_objects")+`
+ SELECT object_key, state FROM `+p.table("pending_objects")+`
  WHERE state=$4 OR (state=$1 AND incarnation=$5 AND created_ms <= `+postgresNowMS+` - $2) OR (state=$6 AND created_ms <= `+postgresNowMS+` - $7)
  ORDER BY created_ms, object_key LIMIT $3 FOR UPDATE SKIP LOCKED)
 UPDATE `+p.table("pending_objects")+` AS ledger
  SET state=$4, created_ms=CASE WHEN ledger.state=$4 THEN ledger.created_ms ELSE `+postgresNowMS+` END
- FROM old WHERE ledger.object_key = old.object_key RETURNING ledger.object_key, ledger.upload_id`,
+ FROM old WHERE ledger.object_key = old.object_key RETURNING ledger.object_key, old.state, ledger.upload_id`,
 		pendingState, minAge.Milliseconds(), limit, deletingState, incarnation, retiredState, retiredAge(minAge).Milliseconds())
 	if err != nil {
 		return nil, err
@@ -210,11 +210,6 @@ func (p *Postgres) verifyClaimedObjects(ctx context.Context, tx *sql.Tx, contrac
 	for _, item := range claimed {
 		if err := checkClaimedKey(contract, item.Key); err != nil {
 			return err
-		}
-		if item.UploadID != "" {
-			if err := objectstore.ValidUploadID(item.UploadID); err != nil {
-				return errors.New("catalog object ledger holds an invalid multipart upload ID")
-			}
 		}
 		// Publication consumes pending records, so a published key here means
 		// a damaged ledger. Refuse to direct any deletion at a published object.

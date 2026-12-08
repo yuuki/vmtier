@@ -185,12 +185,15 @@ func (c *Collector) deleteClaimed(ctx context.Context, claimed []catalog.Claimed
 				p.recordFailure(item.Key, fmt.Errorf("abort multipart upload %s: blob store cannot abort multipart uploads", item.Key))
 				continue
 			}
-			if err := aborter.AbortMultipartUpload(ctx, item.Key, item.UploadID); err != nil {
+			abortedNow, err := aborter.AbortMultipartUpload(ctx, item.Key, item.UploadID)
+			if err != nil {
 				failed = append(failed, item.Key)
 				p.recordFailure(item.Key, fmt.Errorf("abort multipart upload %s: %w", item.Key, err))
 				continue
 			}
-			aborted++
+			if abortedNow {
+				aborted++
+			}
 		}
 		if err := c.Store.Delete(ctx, item.Key); err != nil {
 			failed = append(failed, item.Key)

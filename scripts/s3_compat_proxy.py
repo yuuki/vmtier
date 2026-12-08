@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-XML_ETAG_RE = re.compile(rb'<ETag>[^<]*</ETag>')
+XML_ETAG_RE = re.compile(rb'<(?:\w+:)?ETag(?:\s[^>]*)?>.*?</(?:\w+:)?ETag\s*>', re.DOTALL)
 
 
 class S3CompatibilityProxy:
@@ -72,17 +72,20 @@ class S3CompatibilityProxy:
 
             def _forward(self):
                 self._count('requests')
-                if any(name.lower().startswith(('if-', 'x-amz-copy-source-if-'))
+                if any(name.lower().startswith(('if-', 'x-amz-copy-source-if-', 'x-amz-if-'))
+                       or name.lower() == 'x-amz-mp-object-size'
                        for name in self.headers):
                     self._count('conditional_requests_rejected')
                     self.close_connection = True
                     self._error(501, 'NotImplemented')
                     return
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                has_upload_id = any(query.get('uploadId', []))
+                has_part_num = any(query.get('partNumber', []))
                 is_create_mpu = self.command == 'POST' and 'uploads' in query
-                is_upload_part = self.command == 'PUT' and 'uploadId' in query and 'partNumber' in query
-                is_complete_mpu = self.command == 'POST' and 'uploadId' in query
-                is_abort_mpu = self.command == 'DELETE' and 'uploadId' in query
+                is_upload_part = self.command == 'PUT' and has_upload_id and has_part_num
+                is_complete_mpu = self.command == 'POST' and has_upload_id
+                is_abort_mpu = self.command == 'DELETE' and has_upload_id
                 if self.command == 'GET' and ('uploads' in query or 'uploadId' in query):
                     self._count('list_multipart_rejected')
                     self.close_connection = True
@@ -109,7 +112,11 @@ class S3CompatibilityProxy:
                     if self.command == 'PUT':
                         self._count('put_requests')
                         content_md5 = self.headers.get('Content-MD5')
-                        if content_md5:
+                        if is_upload_part and content_md5 is None:
+                            self._count('bad_content_md5')
+                            self._error(400, 'MissingContentMD5')
+                            return
+                        if content_md5 is not None:
                             self._count('put_content_md5')
                             if content_md5 != base64.b64encode(hashlib.md5(body).digest()).decode():
                                 self._count('bad_content_md5')
@@ -125,7 +132,7 @@ class S3CompatibilityProxy:
                         response = exc
                     with response:
                         result = response.read()
-                        if is_complete_mpu:
+                        if is_complete_mpu and 200 <= response.status < 300:
                             stripped, n = XML_ETAG_RE.subn(b'', result)
                             if n:
                                 self._count('etag_headers_removed')

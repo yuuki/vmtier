@@ -64,7 +64,7 @@ class _MockUpstream:
                 body = self._read_body()
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
                 path = urllib.parse.urlsplit(self.path).path
-                if 'uploadId' in q and 'partNumber' in q:
+                if any(q.get('uploadId', [])) and any(q.get('partNumber', [])):
                     uid = q['uploadId'][0]
                     part_num = int(q['partNumber'][0])
                     owner.uploads[uid]['parts'][part_num] = body
@@ -198,11 +198,32 @@ class S3CompatProxyMultipartTest(unittest.TestCase):
                                     headers={'If-None-Match': '*'})
             self.assertEqual(status, 501)
 
+        # Additional S3 conditional headers are also rejected with 501.
+        for hdr in ('x-amz-if-match-size', 'x-amz-mp-object-size'):
+            status, _, _ = _request(base + '?uploadId=u-1', method='POST', data=b'<CompleteMultipartUpload/>',
+                                    headers={hdr: '123'})
+            self.assertEqual(status, 501)
+
+        # Missing or empty Content-MD5 on UploadPart / PUT is rejected with 400.
+        status, _, body = _request(base + '?partNumber=1&uploadId=u-1', method='PUT', data=b'payload')
+        self.assertEqual(status, 400)
+        self.assertIn(b'MissingContentMD5', body)
+
+        status, _, body = _request(base, method='PUT', data=b'payload', headers={'Content-MD5': ''})
+        self.assertEqual(status, 400)
+        self.assertIn(b'BadDigest', body)
+
         # Bad Content-MD5 on UploadPart is rejected with 400 BadDigest.
         status, _, body = _request(base + '?partNumber=1&uploadId=u-1', method='PUT',
                                    data=b'payload', headers={'Content-MD5': _md5_b64(b'wrong')})
         self.assertEqual(status, 400)
         self.assertIn(b'BadDigest', body)
+
+        # Blank uploadId/partNumber query params must not bypass ETag stripping.
+        status, headers, _ = _request(base + '?uploadId=&partNumber=', method='PUT',
+                                      data=b'single', headers={'Content-MD5': _md5_b64(b'single')})
+        self.assertEqual(status, 200)
+        self.assertNotIn('ETag', headers)
 
         # ListMultipartUploads and ListParts are rejected with 501.
         for suffix in ('?uploads', '?uploadId=u-1'):
@@ -210,9 +231,18 @@ class S3CompatProxyMultipartTest(unittest.TestCase):
             self.assertEqual(status, 501)
 
         snap = self.proxy.snapshot()
-        self.assertEqual(snap['conditional_requests_rejected'], 4)
-        self.assertEqual(snap['bad_content_md5'], 1)
+        self.assertEqual(snap['conditional_requests_rejected'], 6)
+        self.assertEqual(snap['bad_content_md5'], 3)
         self.assertEqual(snap['list_multipart_rejected'], 2)
+
+    def test_xml_etag_variants_stripped(self):
+        from s3_compat_proxy import XML_ETAG_RE
+        for sample in (
+            b'<ETag>"abc-2"</ETag>',
+            b'<s3:ETag xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/">"abc-2"</s3:ETag>',
+            b'<ETag ><![CDATA["abc-2"]]></ETag >',
+        ):
+            self.assertEqual(XML_ETAG_RE.sub(b'', sample), b'')
 
 
 if __name__ == '__main__':

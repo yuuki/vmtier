@@ -132,7 +132,7 @@ vars == <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
           ledgerUpload, origin, retired, gc, strays, maxToken, fencingBroken>>
 
 gcvars == <<gc, strays>>
-GcPhases == {"idle", "claimed", "deleted"}
+GcPhases == {"idle", "claimed", "aborted", "deleted"}
 
 fencing   == <<maxToken, fencingBroken>>
 retention == <<origin, retired>>
@@ -368,14 +368,17 @@ RecordMultipart(p) ==
     /\ mode[p] \in {"leader", "draining"}
     /\ st.phase = "mpu_created"
     /\ IF ok
-       THEN /\ ledgerUpload' = [ledgerUpload EXCEPT ![st.key] = TRUE]
-            /\ stage' = [stage EXCEPT ![p].phase = "mpu_recorded"]
+       THEN \E lost \in Replies :
+            /\ ledgerUpload' = [ledgerUpload EXCEPT ![st.key] = TRUE]
+            /\ stage' = [stage EXCEPT ![p] =
+                            IF lost THEN NoStage ELSE [st EXCEPT !.phase = "mpu_recorded"]]
+            /\ CountLost(lost)
             /\ UNCHANGED mpu
        ELSE /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
             /\ stage' = [stage EXCEPT ![p] = NoStage]
-            /\ UNCHANGED ledgerUpload
+            /\ UNCHANGED <<ledgerUpload, lostReplies>>
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
-                   lostReplies, mode, held, localGen, localCov, granted, ledger,
+                   mode, held, localGen, localCov, granted, ledger,
                    retention, fencing, gcvars>>
 
 \* UploadPart stores part bytes on S3 while the upload has not been aborted.
@@ -546,14 +549,21 @@ GcClaim(k) ==
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
                    lostReplies, local, granted, ledgerUpload, retention, fencing, strays>>
 
-\* AbortMultipartUpload (when an upload ID was recorded) then Store.Delete of
-\* the claimed key, from the collector's memory.
-GcDelete ==
+\* AbortMultipartUpload for a claimed key carrying a recorded upload ID.
+GcAbort ==
     /\ gc.phase = "claimed"
-    /\ mpu' = IF gc.hasUpload THEN [mpu EXCEPT ![gc.key] = "none"] ELSE mpu
+    /\ gc.hasUpload
+    /\ mpu' = [mpu EXCEPT ![gc.key] = "none"]
+    /\ gc' = [gc EXCEPT !.phase = "aborted"]
+    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, local, granted, strays>>
+
+\* Store.Delete of the claimed key, after any recorded multipart upload has been
+\* aborted (so a delete failure or crash between abort and delete stays claimed).
+GcDelete ==
+    /\ (gc.phase = "claimed" /\ ~gc.hasUpload) \/ gc.phase = "aborted"
     /\ objects' = [objects EXCEPT ![gc.key] = Absent]
     /\ gc' = [gc EXCEPT !.phase = "deleted"]
-    /\ UNCHANGED <<dbNow, catalog, nextAttempt, lostReplies, local, granted, strays>>
+    /\ UNCHANGED <<dbNow, catalog, mpu, nextAttempt, lostReplies, local, granted, strays>>
 
 \* ForgetDeletedObjects: only a record that is still deleting is removed.
 GcForget ==
@@ -592,7 +602,7 @@ Retire(s) ==
 Next ==
     \/ Tick
     \/ \E k \in Keys : GcClaim(k)
-    \/ GcDelete \/ GcForget \/ GcAbandon
+    \/ GcAbort \/ GcDelete \/ GcForget \/ GcAbandon
     \/ \E s \in Streams : Retire(s)
     \/ \E p \in Archivers :
         \/ Acquire(p) \/ Renew(p) \/ StepDown(p) \/ Release(p)
@@ -661,15 +671,12 @@ StoredObjectsAccounted ==
                 \/ ledger[k] # "none"
                 \/ k \in strays
 
-\* Every incomplete multipart upload holding uploaded parts is recorded with
-\* its upload ID in the ledger (so garbage collection can abort it) or is
-\* actively held by a collector claim that knows its upload ID.
+\* Every incomplete multipart upload holding uploaded parts is durably recorded
+\* with its upload ID in the ledger so garbage collection can abort it.
 MultipartUploadsAccounted ==
     (Ledger /\ Multipart) =>
         \A k \in Keys :
-            mpu[k] = "parts" =>
-                \/ (ledger[k] # "none" /\ ledgerUpload[k])
-                \/ (gc.phase = "claimed" /\ gc.key = k /\ gc.hasUpload)
+            mpu[k] = "parts" => (ledger[k] # "none" /\ ledgerUpload[k])
 
 \* Without compaction, published windows are append-only and immutable. With
 \* compaction, every committed span stays unchanged, leaves by retirement, or

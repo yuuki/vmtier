@@ -41,8 +41,11 @@ func (s *S3) PutRecorded(ctx context.Context, key string, data []byte, onUploadI
 // still read back and verify the complete object by length and SHA-256.
 func (s *S3) putMultipart(ctx context.Context, key string, data []byte, onUploadID func(context.Context, string) error) error {
 	partSize := s.multipartPartBytes
+	if partSize <= 0 {
+		return fmt.Errorf("invalid multipart partitioning: size=%d part=%d", len(data), partSize)
+	}
 	partCount := (int64(len(data)) + partSize - 1) / partSize
-	if partSize <= 0 || partCount < 1 || partCount > MaxMultipartParts {
+	if partCount < 1 || partCount > MaxMultipartParts {
 		return fmt.Errorf("invalid multipart partitioning: size=%d part=%d", len(data), partSize)
 	}
 	uploadID, err := s.createMultipartUpload(ctx, key)
@@ -52,8 +55,8 @@ func (s *S3) putMultipart(ctx context.Context, key string, data []byte, onUpload
 	abortOnError := func(cause error) error {
 		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(s.timeout, multipartAbortTimeout))
 		defer cancel()
-		if abortErr := s.AbortMultipartUpload(abortCtx, key, uploadID); abortErr != nil {
-			return fmt.Errorf("%w (abort multipart upload: %w)", cause, abortErr)
+		if _, abortErr := s.AbortMultipartUpload(abortCtx, key, uploadID); abortErr != nil {
+			return fmt.Errorf("%w (abort multipart upload: %s)", cause, abortErr.Error())
 		}
 		return cause
 	}
@@ -149,14 +152,15 @@ func (s *S3) completeMultipartUpload(ctx context.Context, key, uploadID string, 
 }
 
 // AbortMultipartUpload cancels an incomplete multipart upload. S3 answers 204
-// for an existing upload and 404 NoSuchUpload for one already aborted or
-// completed; both count as aborted so retries and crash cleanup are idempotent.
-func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
+// for an existing upload (returning true, nil) and 404 NoSuchUpload for one
+// already aborted or completed (returning false, nil), so retries and crash
+// cleanup remain idempotent without overcounting absent uploads.
+func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) (bool, error) {
 	if err := validKey(key); err != nil {
-		return err
+		return false, err
 	}
 	if err := ValidUploadID(uploadID); err != nil {
-		return err
+		return false, err
 	}
 	opCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -167,9 +171,9 @@ func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) err
 	})
 	if err != nil {
 		if err = s3Error(err); errors.Is(err, ErrUploadNotFound) || errors.Is(err, ErrNotFound) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }

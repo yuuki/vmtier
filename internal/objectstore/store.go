@@ -59,10 +59,12 @@ type MultipartUploader interface {
 	PutRecorded(ctx context.Context, key string, data []byte, onUploadID func(ctx context.Context, uploadID string) error) error
 }
 
-// MultipartAborter cancels an incomplete multipart upload. Missing uploads
-// (NoSuchUpload) count as aborted so retries and crash cleanup are idempotent.
+// MultipartAborter cancels an incomplete multipart upload. It returns
+// (true, nil) when an active upload was aborted and (false, nil) when the
+// upload was already absent (NoSuchUpload), so retries and crash cleanup are
+// idempotent without double-counting absent uploads.
 type MultipartAborter interface {
-	AbortMultipartUpload(ctx context.Context, key, uploadID string) error
+	AbortMultipartUpload(ctx context.Context, key, uploadID string) (aborted bool, err error)
 }
 
 type Snapshot struct {

@@ -123,7 +123,7 @@ func (s *SQLite) ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAge 
 	// Claimed keys order by their last claim or deferral, unclaimed keys by
 	// their record time: a key whose deletion keeps failing moves behind the
 	// keys recorded before its last attempt and cannot starve them.
-	claimed, err := scanClaimedObjects(ctx, tx, `SELECT object_key, upload_id FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
+	claimed, err := scanClaimedObjects(ctx, tx, `SELECT object_key, state, upload_id FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
 		deletingState, pendingState, now-minAge.Milliseconds(), retiredState, now-retiredAge(minAge).Milliseconds(), limit)
 	if err != nil {
 		return nil, err
@@ -136,11 +136,6 @@ func (s *SQLite) ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAge 
 	for _, item := range claimed {
 		if err = checkClaimedKey(state.Contract, item.Key); err != nil {
 			return nil, err
-		}
-		if item.UploadID != "" {
-			if err = objectstore.ValidUploadID(item.UploadID); err != nil {
-				return nil, errors.New("catalog object ledger holds an invalid multipart upload ID")
-			}
 		}
 		// Publication consumes pending records, so a published key here means
 		// a damaged ledger. Refuse to direct any deletion at a published object.
@@ -166,10 +161,13 @@ func scanClaimedObjects(ctx context.Context, tx *sql.Tx, query string, args ...a
 	defer rows.Close()
 	var out []ClaimedObject
 	for rows.Next() {
-		var key string
+		var key, state string
 		var uploadID sql.NullString
-		if err = rows.Scan(&key, &uploadID); err != nil {
+		if err = rows.Scan(&key, &state, &uploadID); err != nil {
 			return nil, err
+		}
+		if !validLedgerUploadID(state, uploadID) {
+			return nil, errors.New("catalog object ledger holds an invalid multipart upload ID")
 		}
 		out = append(out, ClaimedObject{Key: key, UploadID: uploadID.String})
 	}

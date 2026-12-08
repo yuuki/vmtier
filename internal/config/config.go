@@ -400,6 +400,9 @@ func (c *Config) validateOrphanGC() error {
 		if c.Service.OrphanGCMinAge != "" {
 			return errors.New("service.orphan_gc_min_age requires service.orphan_gc_interval")
 		}
+		if c.Store.MultipartThresholdBytes != 0 {
+			return errors.New("store.multipart_threshold_bytes requires service.orphan_gc_interval")
+		}
 		return nil
 	}
 	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {

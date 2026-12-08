@@ -31,7 +31,7 @@ work is tracked in the [first-release design](design.md).
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
 | Migrate a stopped local JSON v2 catalog | `catalog-import` | Required to validate indexes |
 | Create or restore a consistent backup | `catalog-backup`, `catalog-restore` | None |
-| Upgrade schema 1, 2 or 3 state with the same VM pin | [`catalog-upgrade`](#upgrade-an-earlier-schema) | None |
+| Upgrade schema 1, 2, 3 or 4 state with the same VM pin | [`catalog-upgrade`](#upgrade-an-earlier-schema) | None |
 | Add tenants or sources | [`catalog-add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
 | Migrate stopped SQLite state to PostgreSQL | [`catalog-import-postgres`](postgres-migration.md) | None; metadata-only import |
 
@@ -188,7 +188,7 @@ does not contact S3, scrub payloads, discover orphans, or recover commits missin
 from an older backup. The restored ledger keeps the pending keys of attempts that
 failed before the backup; [garbage collection](serve.md#garbage-collection) of the
 restored catalog may delete them, which is safe because a stopped writer never
-resumes an attempt. A backup of schema 1, 2 or 3 is upgraded in the staging copy after
+resumes an attempt. A backup of schema 1, 2, 3 or 4 is upgraded in the staging copy after
 its checksum was verified; the backup itself is unchanged. Restore recomputes the
 stream totals from the restored packs.
 The [offline recovery suite](recovery-validation.md) exercises a real stock VM
@@ -214,7 +214,9 @@ Schema 3 adds the object sizes of the ledger ([ADR 0011](adr/0011-object-sizes-i
 and the stream totals that capacity metrics read ([ADR 0012](adr/0012-stream-totals.md)).
 Schema 4 adds the `windows_end` index used by [window compaction](serve.md#window-compaction)
 and multi-window retention ([ADR 0015](adr/0015-window-compaction.md)).
-`serve` and the offline commands, `catalog-backup` included, refuse a schema 1, 2 or 3
+Schema 5 adds the ledger's multipart `upload_id` column used to abort crash-left
+S3 multipart uploads ([ADR 0016](adr/0016-s3-multipart-upload.md)).
+`serve` and the offline commands, `catalog-backup` included, refuse a schema 1, 2, 3 or 4
 directory until it is upgraded explicitly. The upgrade keeps the catalog's VM pin
 and refuses a catalog, or a backup, with another pin, such as those that
 `v0.1.0-rc.3` created with `v1.155.0-cluster`; for those, follow
@@ -225,7 +227,7 @@ then upgrade in place:
 
 ```sh
 old-vmtier catalog-backup -path .state/catalog-sqlite -id sakura-serve-001 \
-  -out .state/backups/before-schema-4
+  -out .state/backups/before-schema-5
 .bin/vmtier catalog-upgrade -path .state/catalog-sqlite -id sakura-serve-001
 ```
 

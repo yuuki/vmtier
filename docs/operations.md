@@ -66,7 +66,7 @@ that maximum; static allocation does not discover or exclude extra clients. See
 [budget allocation](ha-deployment.md#static-s3-budget-allocation) for rounding, pacing,
 and failure behavior.
 
-No actual Sakura bucket or credentials have been used to validate connectivity, SigV4, visibility after PUT, Range GET, quotas, recovery, or performance. The local Moto backend and proxy that rejects conditional requests and removes ETags approximate these API constraints; they are not service certification. See the [SQLite service example](../examples/serve-sakura.json), [service budget metrics](serve.md), and [legacy JSON v2 example](../examples/sakura.json).
+No actual Sakura bucket or credentials have been used to validate connectivity, SigV4, visibility after PUT, Range GET, multipart upload behavior and quotas (#15), recovery, or performance. The local Moto backend and proxy that rejects conditional requests and removes ETags approximate these API constraints; they are not service certification. See the [SQLite service example](../examples/serve-sakura.json), [service budget metrics](serve.md), [ADR 0016](adr/0016-s3-multipart-upload.md), and [legacy JSON v2 example](../examples/sakura.json).
 
 ## Monitoring
 
@@ -81,7 +81,8 @@ The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` 
 | `vmtier_archive_lag_seconds{tenant=...}` | Difference from the currently required archive boundary. |
 | `vmtier_retention_headroom_seconds{tenant=...}` | `coverage_end + R - now`, using configured retention rather than an automatically read VM setting. |
 | `vmtier_query_requests_total`, `vmtier_query_errors_total`, `vmtier_blocks_total` | Gateway requests, errors, and returned blocks; metadata uses the same read path. |
-| `vmtier_object_get_requests_total`, `vmtier_object_range_requests_total`, `vmtier_object_download_bytes_total`, `vmtier_object_put_requests_total` | Per-process object-store I/O. |
+| `vmtier_object_get_requests_total`, `vmtier_object_range_requests_total`, `vmtier_object_download_bytes_total`, `vmtier_object_put_requests_total` | Per-process object-store I/O (single-object `PutObject` requests are counted separately from multipart part PUTs). |
+| `vmtier_object_multipart_create_requests_total`, `vmtier_object_multipart_part_requests_total`, `vmtier_object_multipart_complete_requests_total`, `vmtier_object_multipart_abort_requests_total` | Per-process S3 multipart upload HTTP attempts (create, part PUTs, complete, abort), including SDK retries. |
 | `vmtier_cache_hits_total`, `vmtier_cache_misses_total` | Immutable index and block cache activity. |
 | `vmtier_build_info{version,commit,go_version,vm_version}` | Constant 1 identifying the running build; compare `commit` with the release's build record during upgrades. |
 
@@ -113,7 +114,7 @@ for its storage usage. These observations do not list the blob backend:
 | `vmtier_archive_failed_windows_total{tenant=...,source=...,reason=...}` | Errored attempts for configured tenant/source pairs only; reasons are `error`, `timeout`, and `canceled`. A retry increments again; skipped/backoff windows do not. Shutdown cancellation is counted if a window was attempted. No timestamp or error-message labels are used. |
 | `vmtier_catalog_unpublished_objects{state="pending\|retired\|deleting\|foreign"}` | Object ledger records no window references: pending keys of running or failed attempts, keys of windows retired by Cold retention, keys claimed by garbage collection whose deletion has not finished, and (PostgreSQL) pending keys of another database incarnation, which are never collected. Counts objects. Omitted when the catalog cannot be read. |
 | `vmtier_catalog_unpublished_object_bytes{state}`, `vmtier_catalog_unpublished_objects_unsized{state}` | Sum of the object sizes recorded for those keys, and the keys without a size (recorded before SQLite schema 3 or PostgreSQL schema 4). A size is recorded before the upload, so a key whose PUT never ran or whose object is already deleted still counts until garbage collection forgets it. While a state has unsized keys, its byte sum is a lower bound. Omitted with the counts. |
-| `vmtier_orphan_gc_*`, `vmtier_object_delete_requests_total` | [Garbage collection](serve.md#garbage-collection) passes, failures, claimed and deleted objects, last success, and DELETE attempts. |
+| `vmtier_orphan_gc_*`, `vmtier_object_delete_requests_total`, `vmtier_object_multipart_abort_requests_total` | [Garbage collection](serve.md#garbage-collection) passes, failures, claimed objects, aborted multipart uploads (`vmtier_orphan_gc_aborted_uploads_total`), deleted objects, last success, DELETE attempts, and multipart abort attempts. |
 
 Attempt/refusal counters and cache/admission state start over on process restart;
 committed totals are read afresh from the catalog. An errored attempt is not necessarily

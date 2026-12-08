@@ -228,11 +228,11 @@ func uploadPack(ctx context.Context, blobs objectstore.BlobStore, hooks packLedg
 
 func putObject(ctx context.Context, blobs objectstore.BlobStore, recordUpload func(context.Context, string, string) error, key string, data []byte) error {
 	if mp, ok := blobs.(objectstore.MultipartUploader); ok {
-		var onUploadID func(context.Context, string) error
-		if recordUpload != nil {
-			onUploadID = func(uCtx context.Context, uploadID string) error {
-				return recordUpload(uCtx, key, uploadID)
+		onUploadID := func(uCtx context.Context, uploadID string) error {
+			if recordUpload == nil {
+				return errors.New("multipart upload requires a catalog object ledger that records upload IDs")
 			}
+			return recordUpload(uCtx, key, uploadID)
 		}
 		return mp.PutRecorded(ctx, key, data, onUploadID)
 	}

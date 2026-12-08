@@ -110,7 +110,7 @@ const postgresObjectBytesColumn = `object_bytes BIGINT CHECK (object_bytes IS NU
 
 // postgresUploadIDColumn records the S3 multipart upload ID of an in-flight or
 // abandoned multipart upload, so garbage collection can abort it after a crash.
-const postgresUploadIDColumn = `upload_id TEXT CHECK (upload_id IS NULL OR (octet_length(upload_id) BETWEEN 1 AND 1024))`
+const postgresUploadIDColumn = `upload_id TEXT CONSTRAINT pending_objects_upload_id_check CHECK (upload_id IS NULL OR (state <> 'retired' AND octet_length(upload_id) BETWEEN 1 AND 1024))`
 
 // postgresObjectBytesUpgrade adds the object sizes of schema 4 to a schema 3
 // ledger; existing keys keep no size. Adding a nullable column without a

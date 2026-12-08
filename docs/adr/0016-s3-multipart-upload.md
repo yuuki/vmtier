@@ -76,9 +76,11 @@ These measurements justify two choices:
   - `store.multipart_part_bytes` optionally sets the part size in
     `[5 MiB, min(threshold, 64 MiB)]`; when omitted, it defaults to
     `min(8 MiB, threshold)`. Part counts are bounded by S3's 10,000-part limit.
-  - Both fields require `store.type = "s3"` and a service catalog (`sqlite` or
-    `postgres`, which provides the object ledger for crash cleanup). They do
-    not alter the pinned `BlobLocator` and may be changed on restart.
+  - Both fields require `store.type = "s3"`, a service catalog (`sqlite` or
+    `postgres`, which provides the object ledger for crash cleanup), and
+    `service.orphan_gc_interval` enabled so crash-left multipart uploads are
+    reclaimed. They do not alter the pinned `BlobLocator` and may be changed on
+    restart.
 - **Sequential parts, per-part Content-MD5, and read-back verification.**
   - Parts are uploaded sequentially so one archive or compaction worker uses at
     most one slot of the shared per-process S3 budget at a time and never
@@ -102,7 +104,9 @@ These measurements justify two choices:
 - **Immediate abort and crash cleanup through the object ledger.**
   - Catalog schemas bump to **SQLite 5** and **PostgreSQL 6** (`catalog-upgrade`
     required), adding a nullable `upload_id TEXT` column to `pending_objects`
-    (bounded to 1..1024 printable UTF-8 bytes without control characters).
+    (bounded to 1..1024 printable UTF-8 bytes without ASCII control characters,
+    with DB `CHECK` constraints forbidding `upload_id` on `retired` rows and
+    enforcing `octet_length(upload_id) BETWEEN 1 AND 1024`).
     Adding a nullable column without a default rewrites no rows in PostgreSQL.
   - As before, an attempt records both pack keys as `pending` in
     `pending_objects` before any object I/O. For an object at or above the
@@ -115,12 +119,15 @@ These measurements justify two choices:
   - On any failure (recording error, part failure, missing part token,
     completion error, or context cancellation), the uploader immediately calls
     `AbortMultipartUpload` with a bounded non-canceled cleanup context
-    (`min(timeout, 5s)`) through the shared S3 budget.
+    (`min(timeout, 5s)`) through the shared S3 budget. Secondary abort errors
+    are appended as error text without overriding `errors.Is` classification of
+    the primary failure cause.
   - If the process crashes (for example SIGKILL or power loss) or immediate
     abort fails, the `upload_id` remains durably recorded in `pending_objects`.
     Garbage collection (`Collector.RunPass`) claims `(key, upload_id)` via
     `ClaimUnpublishedObjectsWithUploads`, calls `AbortMultipartUpload` (where
-    `NoSuchUpload` counts as already aborted) before `DeleteObject` (handling
+    `NoSuchUpload` succeeds idempotently without incrementing
+    `vmtier_orphan_gc_aborted_uploads_total`) before `DeleteObject` (handling
     the case where `CompleteMultipartUpload` committed before the crash), and
     forgets the row only after both succeed. Failures defer the key so retries
     are idempotent.
@@ -137,18 +144,21 @@ These measurements justify two choices:
     `AbortIncompleteMultipartUpload` (for example after 7 days); lifecycle rules
     must still never expire or delete completed objects.
 - **Formal verification and compatibility proxy.**
-  - `spec/VmtierPublication.tla` models `CreateMultipart`, `RecordMultipart`,
-    `UploadParts`, `CompleteMultipart`, `AbortMultipart`, crash `Abandon`, and
-    GC aborting recorded uploads. `VmtierPublication_Multipart.cfg` verifies
-    `MultipartUploadsAccounted` alongside all publication/GC invariants;
-    `VmtierPublication_MultipartUnrecorded.cfg` shows that uploading parts
-    without recording `upload_id` first violates `MultipartUploadsAccounted`.
+  - `spec/VmtierPublication.tla` models `CreateMultipart`, `RecordMultipart`
+    (including lost DB replies), `UploadParts`, `CompleteMultipart`,
+    `AbortMultipart`, crash `Abandon`, and two-step `GcAbort` + `GcDelete`.
+    `VmtierPublication_Multipart.cfg` and `VmtierPublication_MultipartCompact.cfg`
+    verify `MultipartUploadsAccounted` alongside all publication, compaction,
+    and GC invariants; `VmtierPublication_MultipartUnrecorded.cfg` shows that
+    uploading parts without recording `upload_id` first violates
+    `MultipartUploadsAccounted`.
   - `scripts/s3_compat_proxy.py` allows `CreateMultipartUpload`, `UploadPart`
-    (validating `Content-MD5` and passing only the protocol part token),
-    `CompleteMultipartUpload` (stripping both HTTP `ETag` and XML `<ETag>`),
-    and `AbortMultipartUpload`, while continuing to reject all `If-*` /
-    `x-amz-copy-source-if-*` conditional headers, `ListMultipartUploads`, and
-    `ListParts` with HTTP 501, and stripping `ETag` on GET/HEAD/PutObject.
+    (requiring and validating `Content-MD5` and passing only the protocol part
+    token), `CompleteMultipartUpload` (stripping both HTTP `ETag` and XML
+    `<ETag>` on 2xx responses), and `AbortMultipartUpload`, while continuing to
+    reject conditional headers (`If-*`, `x-amz-copy-source-if-*`, `x-amz-if-*`,
+    `x-amz-mp-object-size`), `ListMultipartUploads`, and `ListParts` with HTTP
+    501, and stripping `ETag` on GET/HEAD/PutObject.
 
 ## Alternatives
 
@@ -165,12 +175,15 @@ These measurements justify two choices:
 - Existing SQLite (schema 1–4) and PostgreSQL (schema 1–5) catalogs require an
   explicit `vmtier catalog-upgrade` to SQLite 5 / PostgreSQL 6; earlier releases
   refuse the upgraded schema.
-- Deployments that enable `store.multipart_threshold_bytes` require S3 multipart
-  permissions (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`,
+- Deployments that enable `store.multipart_threshold_bytes` require
+  `service.orphan_gc_interval` and S3 multipart permissions
+  (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`,
   `AbortMultipartUpload`) on the configured prefix, in addition to `PutObject`,
-  `GetObject`, and (for GC) `DeleteObject`. Deployments that leave it unset
-  keep single-PUT behavior and need no new S3 permissions.
-- New Prometheus metrics expose multipart traffic and GC cleanup:
+  `GetObject`, and `DeleteObject`. Deployments that leave it unset keep
+  single-PUT behavior and need no new S3 permissions.
+- New Prometheus metrics expose multipart traffic (counted disjointly from
+  single-object `vmtier_object_put_requests_total` and
+  `vmtier_object_delete_requests_total`) and active GC aborts:
   `vmtier_object_multipart_create_requests_total`,
   `vmtier_object_multipart_part_requests_total`,
   `vmtier_object_multipart_complete_requests_total`,

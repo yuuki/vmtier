@@ -24,6 +24,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 
 	t.Run("valid threshold with default part size", func(t *testing.T) {
 		c := baseSQLiteS3()
+		c.Service.OrphanGCInterval = "5m"
 		c.Store.MultipartThresholdBytes = 16 << 20
 		if err := c.Validate(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -34,6 +35,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		c := good()
 		c.Catalog = Catalog{Type: "postgres", DSNEnv: "VMTIER_PG_DSN", ID: "pg-mp"}
 		c.Service.MaxReplicas = 2
+		c.Service.OrphanGCInterval = "5m"
 		c.Store = Store{
 			Type:                    "s3",
 			Bucket:                  "bucket",
@@ -75,8 +77,16 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		want   string
 	}{
 		{
+			name: "multipart without orphan_gc_interval",
+			mutate: func(c *Config) {
+				c.Store.MultipartThresholdBytes = 16 << 20
+			},
+			want: "requires service.orphan_gc_interval",
+		},
+		{
 			name: "local store rejects multipart",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store = Store{Type: "local", Path: t.TempDir(), MultipartThresholdBytes: 16 << 20}
 			},
 			want: "local blobs",
@@ -92,6 +102,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		{
 			name: "part bytes without threshold",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store.MultipartPartBytes = objectstore.MinMultipartPartBytes
 			},
 			want: "requires store.multipart_threshold_bytes",
@@ -99,6 +110,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		{
 			name: "threshold below 5 MiB",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store.MultipartThresholdBytes = objectstore.MinMultipartPartBytes - 1
 			},
 			want: "store.multipart_threshold_bytes",
@@ -106,6 +118,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		{
 			name: "threshold above 64 MiB",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store.MultipartThresholdBytes = objectstore.DefaultMaxObjectBytes + 1
 			},
 			want: "store.multipart_threshold_bytes",
@@ -113,6 +126,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		{
 			name: "part below 5 MiB",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store.MultipartThresholdBytes = 16 << 20
 				c.Store.MultipartPartBytes = objectstore.MinMultipartPartBytes - 1
 			},
@@ -121,6 +135,7 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 		{
 			name: "part above threshold",
 			mutate: func(c *Config) {
+				c.Service.OrphanGCInterval = "5m"
 				c.Store.MultipartThresholdBytes = 8 << 20
 				c.Store.MultipartPartBytes = 16 << 20
 			},
