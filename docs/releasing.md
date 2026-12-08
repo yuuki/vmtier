@@ -76,7 +76,7 @@ older schema that already has the `v1.156.0-cluster` pin.
 
 | Asset | Contents |
 | --- | --- |
-| `vmtier-VERSION-linux-amd64.tar.gz` | `vmtier`, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `examples/serve-sakura.json`, `examples/serve-postgres.json`, `examples/systemd/vmtier.service` and `examples/systemd/vmtier.env`, `BUILD.json`, `sbom.cdx.json`, `go-version-m.txt`, and `licenses/` |
+| `vmtier-VERSION-linux-amd64.tar.gz` | `vmtier`, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `README.md` and its diagrams in `docs/images/`, `examples/serve-sakura.json`, `examples/serve-postgres.json`, `examples/systemd/vmtier.service` and `examples/systemd/vmtier.env`, `BUILD.json`, `sbom.cdx.json`, `go-version-m.txt`, and `licenses/` |
 | `vmtier-VERSION-linux-amd64.build.json` | Build record: commit, `SOURCE_DATE_EPOCH`, builder digest, Alpine package versions, Go environment, exact build command, binary SHA-256, every linked module with its `go.sum` hash, SPDX license expression, notice files, and requirements, and the C libraries compiled into modules |
 | `vmtier-VERSION-linux-amd64.cdx.json` | CycloneDX 1.6 SBOM of the binary: linked Go modules with their requirement graph, SQLite and zstd (with CPEs), the Go standard library, musl, and libgcc |
 | `SHA256SUMS` | SHA-256 of the three files above |

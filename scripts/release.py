@@ -39,6 +39,7 @@ ROOT_LICENSE = re.compile(r'^(licen[cs]e|copying)([.-][a-z0-9.-]*)?$', re.IGNORE
 SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.go', '.h', '.java', '.js', '.json', '.mod', '.py', '.rs', '.s', '.sh',
                    '.sum', '.toml', '.ts', '.yaml', '.yml'}
 TOP_LEVEL_FILES = ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md')
+README_IMAGES = ('docs/images/storage-overview.svg', 'docs/images/service-architecture.svg')
 TOOLCHAIN_NOTICES = {'licenses/go/LICENSE': 'go-LICENSE', 'licenses/go/PATENTS': 'go-PATENTS',
                      'licenses/go/runtime-memmove_amd64.s-NOTICE': 'go-memmove_amd64-NOTICE'}
 MUSL_NOTICE = 'licenses/musl/COPYRIGHT'
@@ -540,9 +541,9 @@ def package(version, commit, source_date_epoch, base_image, src, out, modcache, 
     shutil.copy2(out / 'vmtier', stage / 'vmtier')
     for name in TOP_LEVEL_FILES:
         shutil.copyfile(src / name, stage / name)
-    for example in EXAMPLES:
-        (stage / example).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src / example, stage / example)
+    for name in (*README_IMAGES, *EXAMPLES):
+        (stage / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src / name, stage / name)
     shutil.copyfile(out / 'go-version-m.txt', stage / 'go-version-m.txt')
     for target, name in TOOLCHAIN_NOTICES.items():
         (stage / target).parent.mkdir(parents=True, exist_ok=True)
@@ -662,7 +663,8 @@ def smoke(args):
         build_record = json.loads((root / 'BUILD.json').read_text())
         if build_record != published:
             raise ReleaseError('packaged BUILD.json differs from the published build record')
-        required = [*TOP_LEVEL_FILES, *EXAMPLES, 'sbom.cdx.json', 'go-version-m.txt', *build_record['notices'],
+        required = [*TOP_LEVEL_FILES, *README_IMAGES, *EXAMPLES, 'sbom.cdx.json', 'go-version-m.txt',
+                    *build_record['notices'],
                     *(n for m in build_record['modules'] for n in m['notices'])]
         missing = [name for name in required if not (root / name).is_file()]
         if missing:
