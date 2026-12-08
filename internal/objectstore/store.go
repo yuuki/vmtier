@@ -11,14 +11,26 @@ import (
 	"path"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 var (
-	ErrNotFound = errors.New("object not found")
-	ErrKeyReuse = errors.New("blob key reused with different bytes")
+	ErrNotFound       = errors.New("object not found")
+	ErrUploadNotFound = errors.New("multipart upload not found")
+	ErrKeyReuse       = errors.New("blob key reused with different bytes")
 )
 
-const DefaultMaxObjectBytes int64 = 64 << 20
+const (
+	DefaultMaxObjectBytes int64 = 64 << 20
+	// MinMultipartPartBytes is the S3 minimum size for every non-final part (5 MiB).
+	MinMultipartPartBytes int64 = 5 << 20
+	// DefaultMultipartPartBytes is the default part size when multipart upload is enabled (8 MiB).
+	DefaultMultipartPartBytes int64 = 8 << 20
+	// MaxMultipartPartBytes bounds one uploaded part to the default pack ceiling (64 MiB).
+	MaxMultipartPartBytes int64 = 64 << 20
+	// MaxMultipartParts is the S3 maximum part count per multipart upload.
+	MaxMultipartParts = 10000
+)
 
 // BlobStore deliberately has no compare-and-swap, ETag or list API, and no
 // delete either: deletion is the separate Deleter. Put is an ordinary upload,
@@ -39,21 +51,52 @@ type Deleter interface {
 	Delete(context.Context, string) error
 }
 
+// MultipartUploader uploads an object, using S3 multipart upload when its size
+// reaches the configured threshold. When multipart upload is used, onUploadID
+// (if non-nil) runs after CreateMultipartUpload and before the first UploadPart
+// so the caller can durably record the upload ID for crash cleanup.
+type MultipartUploader interface {
+	PutRecorded(ctx context.Context, key string, data []byte, onUploadID func(ctx context.Context, uploadID string) error) error
+}
+
+// MultipartAborter cancels an incomplete multipart upload. Missing uploads
+// (NoSuchUpload) count as aborted so retries and crash cleanup are idempotent.
+type MultipartAborter interface {
+	AbortMultipartUpload(ctx context.Context, key, uploadID string) error
+}
+
 type Snapshot struct {
-	Gets            uint64 `json:"gets"`
-	RangeGets       uint64 `json:"range_gets"`
-	Puts            uint64 `json:"puts"`
-	Deletes         uint64 `json:"deletes"`
-	DownloadedBytes uint64 `json:"downloaded_bytes"`
-	UploadedBytes   uint64 `json:"uploaded_bytes"`
+	Gets               uint64 `json:"gets"`
+	RangeGets          uint64 `json:"range_gets"`
+	Puts               uint64 `json:"puts"`
+	Deletes            uint64 `json:"deletes"`
+	MultipartCreates   uint64 `json:"multipart_creates,omitempty"`
+	MultipartParts     uint64 `json:"multipart_parts,omitempty"`
+	MultipartCompletes uint64 `json:"multipart_completes,omitempty"`
+	MultipartAborts    uint64 `json:"multipart_aborts,omitempty"`
+	DownloadedBytes    uint64 `json:"downloaded_bytes"`
+	UploadedBytes      uint64 `json:"uploaded_bytes"`
 }
 
 type counters struct {
-	gets, ranges, puts, deletes, downloaded, uploaded atomic.Uint64
+	gets, ranges, puts, deletes               atomic.Uint64
+	mpCreates, mpParts, mpCompletes, mpAborts atomic.Uint64
+	downloaded, uploaded                      atomic.Uint64
 }
 
 func (c *counters) snapshot() Snapshot {
-	return Snapshot{Gets: c.gets.Load(), RangeGets: c.ranges.Load(), Puts: c.puts.Load(), Deletes: c.deletes.Load(), DownloadedBytes: c.downloaded.Load(), UploadedBytes: c.uploaded.Load()}
+	return Snapshot{
+		Gets:               c.gets.Load(),
+		RangeGets:          c.ranges.Load(),
+		Puts:               c.puts.Load(),
+		Deletes:            c.deletes.Load(),
+		MultipartCreates:   c.mpCreates.Load(),
+		MultipartParts:     c.mpParts.Load(),
+		MultipartCompletes: c.mpCompletes.Load(),
+		MultipartAborts:    c.mpAborts.Load(),
+		DownloadedBytes:    c.downloaded.Load(),
+		UploadedBytes:      c.uploaded.Load(),
+	}
 }
 
 func validKey(key string) error {
@@ -63,6 +106,20 @@ func validKey(key string) error {
 	for _, part := range strings.Split(key, "/") {
 		if strings.HasPrefix(part, ".") {
 			return fmt.Errorf("invalid object key component")
+		}
+	}
+	return nil
+}
+
+// ValidUploadID checks that id is a bounded, printable UTF-8 S3 multipart
+// upload identifier without ASCII control characters.
+func ValidUploadID(id string) error {
+	if len(id) == 0 || len(id) > 1024 || !utf8.ValidString(id) {
+		return fmt.Errorf("invalid multipart upload ID")
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] == 0x7f {
+			return fmt.Errorf("invalid multipart upload ID")
 		}
 	}
 	return nil

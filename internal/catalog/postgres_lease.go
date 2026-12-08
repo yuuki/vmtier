@@ -162,21 +162,24 @@ func (p *Postgres) ReleaseLease(ctx context.Context, lease Lease) error {
 // catalog state and coverage locks.
 func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
 	switch version {
-	case 4:
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresCompactionUpgrade, p.schema)); err != nil {
-			return err
-		}
-	case 3:
+	case 5, 4, 3:
 		// Every ledger writer reads the catalog state before the ledger, so
 		// this lock, taken after the state lock, cannot deadlock with one.
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+p.table("pending_objects")+` IN ACCESS EXCLUSIVE MODE`); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresObjectBytesUpgrade, p.schema)); err != nil {
+		if version == 3 {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresObjectBytesUpgrade, p.schema)); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresUploadIDUpgrade, p.schema)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresCompactionUpgrade, p.schema)); err != nil {
-			return err
+		if version < 5 {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresCompactionUpgrade, p.schema)); err != nil {
+				return err
+			}
 		}
 	default:
 		if version == 1 {
@@ -184,7 +187,7 @@ func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cov
 				return err
 			}
 		}
-		// The ledger is created with its schema 5 columns and indexes.
+		// The ledger is created with its schema 6 columns and indexes.
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresPendingSchema+postgresRetentionUpgrade, p.schema)); err != nil {
 			return err
 		}
@@ -237,15 +240,16 @@ func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, pub
 
 func (p *fencedPostgres) Close() error { return nil }
 
-// UpgradePostgres explicitly upgrades schema 1, 2, 3 or 4 to schema 5. Stop
+// UpgradePostgres explicitly upgrades schema 1, 2, 3, 4 or 5 to schema 6. Stop
 // legacy writers first. The state lock waits for an in-flight publication,
 // then atomically adds ownership metadata (schema 2), the object ledger and
 // the retention columns (schema 3), the ledger's object sizes and the stream
-// totals (schema 4), and the windows_end index for multi-window compaction and
-// retention (schema 5), and changes the version so legacy writers reject new
-// work. Keys recorded before schema 4 keep no size; the stream totals are
-// filled from the committed packs. Repeating a completed upgrade verifies the
-// current state and recomputes the stream totals, changing nothing else.
+// totals (schema 4), the windows_end index for multi-window compaction and
+// retention (schema 5), and the ledger's multipart upload_id column (schema 6),
+// and changes the version so legacy writers reject new work. Keys recorded
+// before schema 4 keep no size; the stream totals are filled from the
+// committed packs. Repeating a completed upgrade verifies the current state
+// and recomputes the stream totals, changing nothing else.
 func UpgradePostgres(ctx context.Context, dsn, id string) (err error) {
 	p, err := connectPostgres(ctx, dsn, id)
 	if err != nil {

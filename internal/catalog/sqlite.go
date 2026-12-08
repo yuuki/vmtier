@@ -78,14 +78,16 @@ CREATE TABLE packs (
 ` + sqlitePendingSchema
 
 // sqlitePendingSchema is the object ledger added by schema 2, with the object
-// sizes of schema 3 and the end-time index of schema 4. A NULL size is a key
-// recorded before schema 3.
+// sizes of schema 3, the end-time index of schema 4, and the multipart upload
+// ID of schema 5. A NULL size is a key recorded before schema 3; a NULL upload
+// ID is a single-PUT upload or a key recorded before schema 5.
 const sqlitePendingSchema = `
 CREATE TABLE pending_objects (
  object_key TEXT PRIMARY KEY CHECK (length(object_key) BETWEEN 1 AND 1024),
  created_ms INTEGER NOT NULL CHECK (created_ms >= 0),
  state TEXT NOT NULL CHECK (state IN ('pending', 'retired', 'deleting')),
- ` + sqliteObjectBytesColumn + `
+ ` + sqliteObjectBytesColumn + `,
+ ` + sqliteUploadIDColumn + `
 ) WITHOUT ROWID;
 CREATE INDEX pending_objects_age ON pending_objects (state, created_ms);
 CREATE INDEX windows_start ON windows (start_ms);
@@ -99,9 +101,17 @@ const sqliteCompactionUpgrade = `CREATE INDEX windows_end ON windows (end_ms, st
 // like a pack descriptor.
 const sqliteObjectBytesColumn = `object_bytes INTEGER CHECK (object_bytes IS NULL OR (object_bytes >= 0 AND object_bytes <= 67108864))`
 
+// sqliteUploadIDColumn records the S3 multipart upload ID of an in-flight or
+// abandoned multipart upload, so garbage collection can abort it after a crash.
+const sqliteUploadIDColumn = `upload_id TEXT CHECK (upload_id IS NULL OR (length(upload_id) BETWEEN 1 AND 1024))`
+
 // sqliteObjectBytesUpgrade adds the object sizes of schema 3 to a schema 2
 // ledger; existing keys keep no size.
 const sqliteObjectBytesUpgrade = `ALTER TABLE pending_objects ADD COLUMN ` + sqliteObjectBytesColumn + `;`
+
+// sqliteUploadIDUpgrade adds the multipart upload ID column of schema 5 to an
+// earlier ledger; existing keys keep no upload ID.
+const sqliteUploadIDUpgrade = `ALTER TABLE pending_objects ADD COLUMN ` + sqliteUploadIDColumn + `;`
 
 // sqliteStreamTotalsUpgrade adds the stream totals of schema 3 to the
 // coverage of an older schema; the upgrade then fills them from the packs.

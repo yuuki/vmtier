@@ -289,7 +289,7 @@ func validateRestoredReferences(ctx context.Context, s *SQLite, status SQLiteSta
 // unpublished key of a configured tenant, so that garbage collection of the
 // restored catalog can never delete a published object.
 func checkRestoredLedger(ctx context.Context, tx *sql.Tx, status SQLiteStatus) error {
-	rows, err := tx.QueryContext(ctx, `SELECT object_key, created_ms, state, object_bytes FROM pending_objects ORDER BY object_key`)
+	rows, err := tx.QueryContext(ctx, `SELECT object_key, created_ms, state, object_bytes, upload_id FROM pending_objects ORDER BY object_key`)
 	if err != nil {
 		return err
 	}
@@ -298,10 +298,11 @@ func checkRestoredLedger(ctx context.Context, tx *sql.Tx, status SQLiteStatus) e
 		var key, state string
 		var created int64
 		var size sql.NullInt64
-		if err := rows.Scan(&key, &created, &state, &size); err != nil {
+		var uploadID sql.NullString
+		if err := rows.Scan(&key, &created, &state, &size, &uploadID); err != nil {
 			return err
 		}
-		if !validLedgerState(state) || created < 0 || !validLedgerSize(size) || checkClaimedKey(status.Contract, key) != nil {
+		if !validLedgerState(state) || created < 0 || !validLedgerSize(size) || !validLedgerUploadID(state, uploadID) || checkClaimedKey(status.Contract, key) != nil {
 			return errors.New("backup contains an invalid object ledger record")
 		}
 		var published bool

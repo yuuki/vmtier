@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
 // Object keys pass through two states before they are forgotten. An archive
@@ -74,6 +76,27 @@ type PendingObject struct {
 	Bytes int64
 }
 
+// ClaimedObject is an unpublished ledger record claimed by garbage collection.
+// UploadID, when nonempty, names an S3 multipart upload started under Key that
+// garbage collection must abort before deleting Key.
+type ClaimedObject struct {
+	Key      string
+	UploadID string
+}
+
+// MultipartLedger extends ObjectLedger with durable multipart upload ID
+// recording so garbage collection can abort incomplete uploads left by a crash.
+type MultipartLedger interface {
+	// RecordMultipartUpload attaches uploadID to a pending object key before
+	// any part is uploaded. It fails with ErrUnrecordedObject if key is not
+	// currently pending in this catalog (or incarnation) or already has an
+	// upload ID recorded.
+	RecordMultipartUpload(ctx context.Context, key, uploadID string) error
+	// ClaimUnpublishedObjectsWithUploads claims up to limit unpublished keys,
+	// returning each key with any recorded multipart upload ID.
+	ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAge time.Duration, limit int) ([]ClaimedObject, error)
+}
+
 // ObjectLedger records the object keys of archive attempts so that the objects
 // of attempts that never publish can be deleted. Only keys recorded by this
 // catalog are ever returned for deletion: published objects, objects of other
@@ -136,6 +159,18 @@ type LedgerStateValues struct {
 // recorded before sizes were) or one that could be recorded.
 func validLedgerSize(size sql.NullInt64) bool {
 	return !size.Valid || (size.Int64 >= 0 && size.Int64 <= MaxRecordedObjectBytes)
+}
+
+// validLedgerUploadID reports whether a stored upload ID is absent or valid.
+// Retired keys belonged to published windows and never carry an upload ID.
+func validLedgerUploadID(state string, uploadID sql.NullString) bool {
+	if !uploadID.Valid {
+		return true
+	}
+	if state == retiredState {
+		return false
+	}
+	return objectstore.ValidUploadID(uploadID.String) == nil
 }
 
 // validatePendingObjects requires distinct object keys of one configured

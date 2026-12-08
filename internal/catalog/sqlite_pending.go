@@ -8,9 +8,14 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
-var _ ObjectLedger = (*SQLite)(nil)
+var (
+	_ ObjectLedger    = (*SQLite)(nil)
+	_ MultipartLedger = (*SQLite)(nil)
+)
 
 // RecordPendingObjects records keys and object sizes before their upload in a
 // short transaction.
@@ -46,9 +51,59 @@ func (s *SQLite) RecordPendingObjects(ctx context.Context, tenant string, object
 	return tx.Commit()
 }
 
+// RecordMultipartUpload attaches uploadID to a pending key before any part is
+// uploaded, failing with ErrUnrecordedObject if the key is not pending or
+// already has an upload ID.
+func (s *SQLite) RecordMultipartUpload(ctx context.Context, key, uploadID string) error {
+	if !validObjectKey(key, "tenants/") {
+		return fmt.Errorf("%w: invalid object key", ErrInvalidPublication)
+	}
+	if err := objectstore.ValidUploadID(uploadID); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPublication, err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state, err := readSQLiteStatus(ctx, tx, s.id)
+	if err != nil {
+		return err
+	}
+	if err = checkClaimedKey(state.Contract, key); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPublication, err)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE pending_objects SET upload_id=? WHERE object_key=? AND state=? AND upload_id IS NULL`, uploadID, key, pendingState)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrUnrecordedObject
+	}
+	return tx.Commit()
+}
+
 // ClaimUnpublishedObjects claims old pending keys in one transaction. The
 // single connection serializes it with publication.
 func (s *SQLite) ClaimUnpublishedObjects(ctx context.Context, minAge time.Duration, limit int) ([]string, error) {
+	claimed, err := s.ClaimUnpublishedObjectsWithUploads(ctx, minAge, limit)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(claimed))
+	for i, item := range claimed {
+		keys[i] = item.Key
+	}
+	return keys, nil
+}
+
+// ClaimUnpublishedObjectsWithUploads claims old pending keys and returns each
+// key with any recorded multipart upload ID.
+func (s *SQLite) ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAge time.Duration, limit int) ([]ClaimedObject, error) {
 	if err := validateClaim(minAge, limit); err != nil {
 		return nil, err
 	}
@@ -68,24 +123,29 @@ func (s *SQLite) ClaimUnpublishedObjects(ctx context.Context, minAge time.Durati
 	// Claimed keys order by their last claim or deferral, unclaimed keys by
 	// their record time: a key whose deletion keeps failing moves behind the
 	// keys recorded before its last attempt and cannot starve them.
-	keys, err := scanStringRows(ctx, tx, `SELECT object_key FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
+	claimed, err := scanClaimedObjects(ctx, tx, `SELECT object_key, upload_id FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR (state=? AND created_ms<=?) ORDER BY created_ms,object_key LIMIT ?`,
 		deletingState, pendingState, now-minAge.Milliseconds(), retiredState, now-retiredAge(minAge).Milliseconds(), limit)
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range keys {
-		if _, err = tx.ExecContext(ctx, `UPDATE pending_objects SET state=?, created_ms=? WHERE object_key=? AND state IN (?,?)`, deletingState, now, key, pendingState, retiredState); err != nil {
+	for _, item := range claimed {
+		if _, err = tx.ExecContext(ctx, `UPDATE pending_objects SET state=?, created_ms=? WHERE object_key=? AND state IN (?,?)`, deletingState, now, item.Key, pendingState, retiredState); err != nil {
 			return nil, err
 		}
 	}
-	for _, key := range keys {
-		if err = checkClaimedKey(state.Contract, key); err != nil {
+	for _, item := range claimed {
+		if err = checkClaimedKey(state.Contract, item.Key); err != nil {
 			return nil, err
+		}
+		if item.UploadID != "" {
+			if err = objectstore.ValidUploadID(item.UploadID); err != nil {
+				return nil, errors.New("catalog object ledger holds an invalid multipart upload ID")
+			}
 		}
 		// Publication consumes pending records, so a published key here means
 		// a damaged ledger. Refuse to direct any deletion at a published object.
 		var published bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packs WHERE data_key=? OR index_key=?)`, key, key).Scan(&published); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packs WHERE data_key=? OR index_key=?)`, item.Key, item.Key).Scan(&published); err != nil {
 			return nil, err
 		}
 		if published {
@@ -95,7 +155,25 @@ func (s *SQLite) ClaimUnpublishedObjects(ctx context.Context, minAge time.Durati
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return keys, nil
+	return claimed, nil
+}
+
+func scanClaimedObjects(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]ClaimedObject, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClaimedObject
+	for rows.Next() {
+		var key string
+		var uploadID sql.NullString
+		if err = rows.Scan(&key, &uploadID); err != nil {
+			return nil, err
+		}
+		out = append(out, ClaimedObject{Key: key, UploadID: uploadID.String})
+	}
+	return out, rows.Err()
 }
 
 // ForgetDeletedObjects removes claimed records after their objects are deleted.
@@ -164,15 +242,16 @@ func (s *SQLite) UnpublishedObjects(ctx context.Context) (UnpublishedObjectCount
 	return out, tx.Commit()
 }
 
-// UpgradeSQLite explicitly upgrades an offline schema 1, 2 or 3 catalog to
-// schema 4 and returns the upgraded status. Schema 2 added the object ledger
+// UpgradeSQLite explicitly upgrades an offline schema 1, 2, 3 or 4 catalog to
+// schema 5 and returns the upgraded status. Schema 2 added the object ledger
 // and the retention columns; schema 3 added the ledger's object sizes (which
-// keys recorded earlier do not get) and the stream totals; schema 4 adds the
-// windows_end index for multi-window compaction and retention. It holds the
-// directory lock throughout, so a live service refuses it; take a backup first.
-// A file that fails SQLite's integrity check is refused before anything is
-// written. Repeating a completed upgrade verifies the current state and
-// recomputes the stream totals.
+// keys recorded earlier do not get) and the stream totals; schema 4 added the
+// windows_end index for multi-window compaction and retention; schema 5 adds
+// the ledger's multipart upload_id column. It holds the directory lock
+// throughout, so a live service refuses it; take a backup first. A file that
+// fails SQLite's integrity check is refused before anything is written.
+// Repeating a completed upgrade verifies the current state and recomputes the
+// stream totals.
 func UpgradeSQLite(ctx context.Context, dir, id string) (Status, error) {
 	return upgradeSQLite(ctx, dir, id, 0)
 }
@@ -198,7 +277,7 @@ func upgradeSQLite(ctx context.Context, dir, id string, from int) (Status, error
 	return status, s.Close()
 }
 
-// upgrade applies the changes from schema 1 or 2 in one transaction. A
+// upgrade applies the changes from schema 1, 2, 3 or 4 in one transaction. A
 // nonzero from requires the stored schema to be from.
 func (s *SQLite) upgrade(ctx context.Context, from int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -244,7 +323,7 @@ func (s *SQLite) upgrade(ctx context.Context, from int) error {
 
 func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
 	if version == 1 {
-		// The ledger is created with its schema 4 columns and indexes.
+		// The ledger is created with its schema 5 columns and indexes.
 		if _, err := tx.ExecContext(ctx, sqlitePendingSchema+sqliteRetentionUpgrade); err != nil {
 			return err
 		}
@@ -257,8 +336,15 @@ func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cover
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, sqliteCompactionUpgrade); err != nil {
-			return err
+		if version < 5 {
+			if _, err := tx.ExecContext(ctx, sqliteUploadIDUpgrade); err != nil {
+				return err
+			}
+		}
+		if version < 4 {
+			if _, err := tx.ExecContext(ctx, sqliteCompactionUpgrade); err != nil {
+				return err
+			}
 		}
 	}
 	if version < 3 {

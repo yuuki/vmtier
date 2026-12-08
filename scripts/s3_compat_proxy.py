@@ -6,11 +6,14 @@ or production proxy. It forwards only to the harness's disposable Moto server.
 import base64
 import hashlib
 import http.server
+import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+XML_ETAG_RE = re.compile(rb'<ETag>[^<]*</ETag>')
 
 
 class S3CompatibilityProxy:
@@ -22,7 +25,12 @@ class S3CompatibilityProxy:
                        'etag_headers_removed': 0, 'put_requests': 0,
                        'put_content_md5': 0, 'bad_content_md5': 0,
                        'range_requests': 0, 'unavailable_requests': 0,
-                       'unavailable_get_requests': 0}
+                       'unavailable_get_requests': 0,
+                       'multipart_create_requests': 0,
+                       'multipart_part_requests': 0,
+                       'multipart_complete_requests': 0,
+                       'multipart_abort_requests': 0,
+                       'list_multipart_rejected': 0}
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -70,6 +78,24 @@ class S3CompatibilityProxy:
                     self.close_connection = True
                     self._error(501, 'NotImplemented')
                     return
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                is_create_mpu = self.command == 'POST' and 'uploads' in query
+                is_upload_part = self.command == 'PUT' and 'uploadId' in query and 'partNumber' in query
+                is_complete_mpu = self.command == 'POST' and 'uploadId' in query
+                is_abort_mpu = self.command == 'DELETE' and 'uploadId' in query
+                if self.command == 'GET' and ('uploads' in query or 'uploadId' in query):
+                    self._count('list_multipart_rejected')
+                    self.close_connection = True
+                    self._error(501, 'NotImplemented')
+                    return
+                if is_create_mpu:
+                    self._count('multipart_create_requests')
+                elif is_upload_part:
+                    self._count('multipart_part_requests')
+                elif is_complete_mpu:
+                    self._count('multipart_complete_requests')
+                elif is_abort_mpu:
+                    self._count('multipart_abort_requests')
                 if self.headers.get('Range'):
                     self._count('range_requests')
                 try:
@@ -99,9 +125,14 @@ class S3CompatibilityProxy:
                         response = exc
                     with response:
                         result = response.read()
+                        if is_complete_mpu:
+                            stripped, n = XML_ETAG_RE.subn(b'', result)
+                            if n:
+                                self._count('etag_headers_removed')
+                                result = stripped
                         self.send_response(response.status)
                         for key, value in response.headers.items():
-                            if key.lower() == 'etag':
+                            if key.lower() == 'etag' and not is_upload_part:
                                 self._count('etag_headers_removed')
                             elif key.lower() not in ('connection', 'transfer-encoding', 'content-length', 'server', 'date'):
                                 self.send_header(key, value)

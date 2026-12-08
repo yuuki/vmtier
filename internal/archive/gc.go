@@ -19,6 +19,7 @@ import (
 // the archiver and the read gateway.
 type Collector struct {
 	Store   objectstore.Deleter
+	Aborter objectstore.MultipartAborter
 	Catalog catalog.ObjectLedger
 	// MinAge is how long a key stays pending before it may be claimed. It only
 	// keeps the collector from discarding attempts that are still running.
@@ -34,11 +35,13 @@ type Collector struct {
 }
 
 // CollectResult counts one pass. Claimed includes keys claimed by an earlier
-// pass whose deletion did not finish. More reports that the pass stopped at
-// its bounds with work left, so the caller should run another soon.
+// pass whose deletion did not finish. Aborted counts recorded multipart uploads
+// aborted during the pass. More reports that the pass stopped at its bounds
+// with work left, so the caller should run another soon.
 type CollectResult struct {
 	Retired int  `json:"retired"`
 	Claimed int  `json:"claimed"`
+	Aborted int  `json:"aborted,omitempty"`
 	Deleted int  `json:"deleted"`
 	More    bool `json:"more"`
 }
@@ -49,11 +52,12 @@ const (
 	defaultRetireBatch       = 64
 )
 
-// RunPass retires, then claims, deletes and forgets keys batch by batch until
-// none are left or MaxBatches ran. A key whose deletion fails stays claimed and
-// is deferred behind the other claimed keys, so it can never be published and
-// cannot block the rest; the pass reports the failure. A batch in which every
-// deletion fails ends the pass, since the store is then failing as a whole.
+// RunPass retires, then claims, aborts any recorded multipart uploads, deletes
+// and forgets keys batch by batch until none are left or MaxBatches ran. A key
+// whose abort or deletion fails stays claimed and is deferred behind the other
+// claimed keys, so it can never be published and cannot block the rest; the
+// pass reports the failure. A batch in which every deletion fails ends the
+// pass, since the store is then failing as a whole.
 func (c *Collector) RunPass(ctx context.Context) (CollectResult, error) {
 	var out CollectResult
 	batch, batches, err := c.bounds()
@@ -69,12 +73,13 @@ func (c *Collector) RunPass(ctx context.Context) (CollectResult, error) {
 	}
 	pass := deletePass{failedBefore: map[string]bool{}}
 	for i := range batches {
-		keys, err := c.Catalog.ClaimUnpublishedObjects(ctx, c.MinAge, batch)
+		claimed, err := c.claimBatch(ctx, batch)
 		if err != nil {
 			return out, pass.fail("claim unpublished objects", err)
 		}
-		out.Claimed += len(keys)
-		deleted, failed := c.deleteClaimed(ctx, keys, &pass)
+		out.Claimed += len(claimed)
+		deleted, failed, aborted := c.deleteClaimed(ctx, claimed, &pass)
+		out.Aborted += aborted
 		// Forget what was deleted, so that the next pass retries only the
 		// rest; a failed forget only repeats deletions.
 		if err := c.Catalog.ForgetDeletedObjects(ctx, deleted); err != nil {
@@ -84,7 +89,7 @@ func (c *Collector) RunPass(ctx context.Context) (CollectResult, error) {
 		if err := c.Catalog.DeferClaimedObjects(ctx, failed); err != nil {
 			return out, pass.fail("defer undeleted objects", err)
 		}
-		if ctx.Err() != nil || len(keys) < batch || (len(deleted) == 0 && len(failed) > 0) {
+		if ctx.Err() != nil || len(claimed) < batch || (len(deleted) == 0 && len(failed) > 0) {
 			return out, errors.Join(pass.failures...)
 		}
 		if i == batches-1 {
@@ -92,6 +97,29 @@ func (c *Collector) RunPass(ctx context.Context) (CollectResult, error) {
 		}
 	}
 	return out, errors.Join(pass.failures...)
+}
+
+func (c *Collector) claimBatch(ctx context.Context, limit int) ([]catalog.ClaimedObject, error) {
+	if mp, ok := c.Catalog.(catalog.MultipartLedger); ok {
+		return mp.ClaimUnpublishedObjectsWithUploads(ctx, c.MinAge, limit)
+	}
+	keys, err := c.Catalog.ClaimUnpublishedObjects(ctx, c.MinAge, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]catalog.ClaimedObject, len(keys))
+	for i, key := range keys {
+		out[i] = catalog.ClaimedObject{Key: key}
+	}
+	return out, nil
+}
+
+func (c *Collector) multipartAborter() objectstore.MultipartAborter {
+	if c.Aborter != nil {
+		return c.Aborter
+	}
+	aborter, _ := c.Store.(objectstore.MultipartAborter)
+	return aborter
 }
 
 // bounds returns the keys of one claim and the claims of one pass.
@@ -127,31 +155,51 @@ func (p *deletePass) fail(step string, err error) error {
 	return errors.Join(append(p.failures, fmt.Errorf("%s: %w", step, err))...)
 }
 
-// deleteClaimed deletes the objects of claimed keys and returns the keys it
-// deleted and those that failed. It stops early when ctx ends; the keys it did
-// not reach stay claimed for the next pass.
-func (c *Collector) deleteClaimed(ctx context.Context, keys []string, p *deletePass) (deleted, failed []string) {
-	deleted = make([]string, 0, len(keys))
-	for _, key := range keys {
+func (p *deletePass) recordFailure(key string, err error) {
+	p.failedBefore[key] = true
+	if len(p.failures) < maxReportedDeleteFailures {
+		p.failures = append(p.failures, err)
+	}
+}
+
+// deleteClaimed aborts any recorded multipart upload and deletes the object of
+// each claimed key, returning the keys it deleted, those that failed, and how
+// many multipart uploads were aborted. It stops early when ctx ends; the keys
+// it did not reach stay claimed for the next pass.
+func (c *Collector) deleteClaimed(ctx context.Context, claimed []catalog.ClaimedObject, p *deletePass) (deleted, failed []string, aborted int) {
+	deleted = make([]string, 0, len(claimed))
+	aborter := c.multipartAborter()
+	for _, item := range claimed {
 		if err := ctx.Err(); err != nil {
 			p.failures = append(p.failures, err)
 			break
 		}
 		// A key that failed earlier in this pass waits for the next one.
-		if p.failedBefore[key] {
-			failed = append(failed, key)
+		if p.failedBefore[item.Key] {
+			failed = append(failed, item.Key)
 			continue
 		}
-		if err := c.Store.Delete(ctx, key); err != nil {
-			failed, p.failedBefore[key] = append(failed, key), true
-			if len(p.failures) < maxReportedDeleteFailures {
-				p.failures = append(p.failures, fmt.Errorf("delete unpublished object %s: %w", key, err))
+		if item.UploadID != "" {
+			if aborter == nil {
+				failed = append(failed, item.Key)
+				p.recordFailure(item.Key, fmt.Errorf("abort multipart upload %s: blob store cannot abort multipart uploads", item.Key))
+				continue
 			}
+			if err := aborter.AbortMultipartUpload(ctx, item.Key, item.UploadID); err != nil {
+				failed = append(failed, item.Key)
+				p.recordFailure(item.Key, fmt.Errorf("abort multipart upload %s: %w", item.Key, err))
+				continue
+			}
+			aborted++
+		}
+		if err := c.Store.Delete(ctx, item.Key); err != nil {
+			failed = append(failed, item.Key)
+			p.recordFailure(item.Key, fmt.Errorf("delete unpublished object %s: %w", item.Key, err))
 			continue
 		}
-		deleted = append(deleted, key)
+		deleted = append(deleted, item.Key)
 	}
-	return deleted, failed
+	return deleted, failed, aborted
 }
 
 // retire retires windows below the retention boundary in bounded

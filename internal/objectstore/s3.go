@@ -33,19 +33,27 @@ type S3Config struct {
 	RequestsPerSecond     float64
 	MaxConcurrentRequests int
 	MaxQueuedRequests     int
+	// MultipartThresholdBytes enables S3 multipart upload for objects at or
+	// above this size; zero keeps single-PUT for all objects. MultipartPartBytes
+	// selects the part size (default min(8 MiB, threshold)).
+	MultipartThresholdBytes int64
+	MultipartPartBytes      int64
 }
 
-// S3 uses ordinary PutObject, GetObject and single-range GetObject, plus
-// DeleteObject for garbage collection only. It does not send conditional
-// headers or require ETags. Catalog publication is handled by a separate
-// authority, never by this data-plane client.
+// S3 uses ordinary PutObject (and opt-in multipart upload above a threshold),
+// GetObject and single-range GetObject, plus DeleteObject and
+// AbortMultipartUpload for cleanup. It does not send conditional headers or
+// rely on ETags for checksums or CAS. Catalog publication is handled by a
+// separate authority, never by this data-plane client.
 type S3 struct {
-	client         *s3.Client
-	bucket, prefix string
-	max            int64
-	timeout        time.Duration
-	stats          counters
-	budget         *requestBudget
+	client             *s3.Client
+	bucket, prefix     string
+	max                int64
+	multipartThreshold int64
+	multipartPartBytes int64
+	timeout            time.Duration
+	stats              counters
+	budget             *requestBudget
 }
 
 // Count HTTP attempts, including SDK retries, and bytes actually consumed by
@@ -65,6 +73,7 @@ func (b countedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	q := r.URL.Query()
 	switch r.Method {
 	case http.MethodGet:
 		if r.Header.Get("Range") != "" {
@@ -74,8 +83,21 @@ func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	case http.MethodPut:
 		t.stats.puts.Add(1)
+		if q.Has("uploadId") {
+			t.stats.mpParts.Add(1)
+		}
+	case http.MethodPost:
+		if q.Has("uploads") {
+			t.stats.mpCreates.Add(1)
+		} else if q.Has("uploadId") {
+			t.stats.mpCompletes.Add(1)
+		}
 	case http.MethodDelete:
-		t.stats.deletes.Add(1)
+		if q.Has("uploadId") {
+			t.stats.mpAborts.Add(1)
+		} else {
+			t.stats.deletes.Add(1)
+		}
 	}
 	if r.Body != nil {
 		r.Body = countedBody{r.Body, &t.stats.uploaded}
@@ -100,7 +122,15 @@ func NewS3(c S3Config) (*S3, error) {
 	if access == "" || secret == "" {
 		return nil, fmt.Errorf("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set")
 	}
-	store := &S3{bucket: c.Bucket, prefix: c.Prefix, max: c.MaxObjectBytes, timeout: c.Timeout, budget: budget}
+	store := &S3{
+		bucket:             c.Bucket,
+		prefix:             c.Prefix,
+		max:                c.MaxObjectBytes,
+		multipartThreshold: c.MultipartThresholdBytes,
+		multipartPartBytes: c.MultipartPartBytes,
+		timeout:            c.Timeout,
+		budget:             budget,
+	}
 	var transport http.RoundTripper = countedTransport{http.DefaultTransport, &store.stats}
 	if budget != nil {
 		transport = budgetTransport{base: transport, budget: budget}
@@ -163,6 +193,29 @@ func normalizeS3Limits(c *S3Config) error {
 	if c.MaxAttempts < 1 || c.MaxAttempts > 10 {
 		return fmt.Errorf("max attempts must be in [1,10]")
 	}
+	return normalizeS3Multipart(c)
+}
+
+func normalizeS3Multipart(c *S3Config) error {
+	if c.MultipartThresholdBytes == 0 {
+		if c.MultipartPartBytes != 0 {
+			return fmt.Errorf("multipart part bytes requires multipart threshold bytes")
+		}
+		return nil
+	}
+	if c.MultipartThresholdBytes < MinMultipartPartBytes || c.MultipartThresholdBytes > c.MaxObjectBytes {
+		return fmt.Errorf("multipart threshold bytes must be in [%d,%d]", MinMultipartPartBytes, c.MaxObjectBytes)
+	}
+	if c.MultipartPartBytes == 0 {
+		c.MultipartPartBytes = min(DefaultMultipartPartBytes, c.MultipartThresholdBytes)
+	}
+	maxPart := min(c.MultipartThresholdBytes, MaxMultipartPartBytes)
+	if c.MultipartPartBytes < MinMultipartPartBytes || c.MultipartPartBytes > maxPart {
+		return fmt.Errorf("multipart part bytes must be in [%d,%d]", MinMultipartPartBytes, maxPart)
+	}
+	if (c.MaxObjectBytes+c.MultipartPartBytes-1)/c.MultipartPartBytes > MaxMultipartParts {
+		return fmt.Errorf("multipart part count exceeds S3 limit %d", MaxMultipartParts)
+	}
 	return nil
 }
 
@@ -187,6 +240,8 @@ func s3Error(err error) error {
 		switch api.ErrorCode() {
 		case "NoSuchKey", "NotFound":
 			return fmt.Errorf("%w: %s", ErrNotFound, api.ErrorCode())
+		case "NoSuchUpload":
+			return fmt.Errorf("%w: %s", ErrUploadNotFound, api.ErrorCode())
 		}
 	}
 	return err
@@ -260,12 +315,10 @@ func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) ([]
 // Content-MD5 is an upload-integrity check, not the durable content identity;
 // archiver readback and Cold reads independently verify SHA-256.
 func (s *S3) Put(ctx context.Context, key string, data []byte) error {
-	if err := validKey(key); err != nil {
-		return err
-	}
-	if int64(len(data)) > s.max {
-		return fmt.Errorf("object exceeds %d byte limit", s.max)
-	}
+	return s.PutRecorded(ctx, key, data, nil)
+}
+
+func (s *S3) putSingle(ctx context.Context, key string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	digest := md5.Sum(data) //nolint:gosec // G401: S3 Content-MD5 compatibility; SHA-256 remains authoritative.
@@ -277,7 +330,11 @@ func (s *S3) Put(ctx context.Context, key string, data []byte) error {
 	return nil
 }
 
-var _ Deleter = (*S3)(nil)
+var (
+	_ Deleter           = (*S3)(nil)
+	_ MultipartUploader = (*S3)(nil)
+	_ MultipartAborter  = (*S3)(nil)
+)
 
 // Delete removes one object with an ordinary DeleteObject request, which the
 // request budget covers like every other attempt. S3 answers success for a

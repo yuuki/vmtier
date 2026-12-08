@@ -275,7 +275,7 @@ func (r *archiveRun) uploadStream(ctx context.Context, source Source, tenant pac
 		return catalog.Entry{}, err
 	}
 	// The JSON v2 catalog has no object ledger, so its orphans are not recorded.
-	ref, err := uploadPack(ctx, r.blobs, nil, r.cfg, idx, data)
+	ref, err := uploadPack(ctx, r.blobs, packLedgerHooks{}, r.cfg, idx, data)
 	if err != nil {
 		return catalog.Entry{}, err
 	}

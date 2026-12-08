@@ -230,8 +230,9 @@ old-vmtier catalog-backup -path .state/catalog-sqlite -id sakura-serve-001 \
 ```
 
 The upgrade takes the directory lock, adds what the stored schema lacks (including
-the `windows_end` index for multi-window compaction and retention in schema 4) and
-changes the schema version in one transaction, and prints the status. Repeating it
+the `windows_end` index in schema 4 and the ledger's multipart `upload_id` column
+in schema 5) and changes the schema version in one transaction, and prints the
+status. Repeating it
 verifies the state and recomputes the stream totals from the packs, which repairs
 them if they ever drift. Publication metadata is unchanged; the stream totals are
 filled from the committed packs. Objects left by attempts that
@@ -239,14 +240,14 @@ failed before schema 2 were never recorded and are not collected. Keys recorded
 before schema 3 keep no size: `vmtier_catalog_unpublished_objects_unsized` counts
 them until garbage collection forgets them. A release that predates the new schema
 refuses the upgraded directory; to roll back, restore the backup under a new ID with
-that release. This release also restores a schema 1, 2 or 3 backup with the same VM pin,
+that release. This release also restores a schema 1, 2, 3 or 4 backup with the same VM pin,
 upgrading the restored copy.
 
 ## Repository behavior
 
 - Explicit initialization, pinned catalog identity, and an exclusive state-directory
   lock. Missing, corrupt, wrong-ID, and unsupported-schema state are rejected.
-- SQLite schema 4 with WAL, FULL synchronization, foreign keys, and one connection
+- SQLite schema 5 with WAL, FULL synchronization, foreign keys, and one connection
   for short metadata transactions. S3 operations stay outside transactions.
 - An object ledger: keys are recorded before upload, publication and compaction consume
   their records, and garbage collection claims and forgets the records of failed

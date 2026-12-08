@@ -487,9 +487,7 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 	// independently verify compacted packs before the catalog transaction.
 	limits := normalizePackLimits(c.PackLimits)
 	cfg := Config{PackLimits: limits, Memory: c.Memory, Hook: c.Hook}
-	record := func(rctx context.Context, objects []catalog.PendingObject) error {
-		return c.Catalog.RecordPendingObjects(rctx, cand.tenant, objects)
-	}
+	hooks := newPackLedgerHooks(c.Catalog, cand.tenant)
 	var refs []catalog.PackRef
 	var newBytes int64
 	verified := newWindowVerifier(c.Memory, cand.start, cand.end)
@@ -499,7 +497,7 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 		if err := spanCtx.Err(); err != nil {
 			return err
 		}
-		ref, gotIndex, gotData, err := uploadAndReadBackPack(spanCtx, c.Store, record, cfg, idx, data)
+		ref, gotIndex, gotData, err := uploadAndReadBackPack(spanCtx, c.Store, hooks, cfg, idx, data)
 		if err != nil {
 			return err
 		}
@@ -735,11 +733,11 @@ func sameSampleFloat(a, b float64) bool {
 	return math.Float64bits(a) == math.Float64bits(b)
 }
 
-// uploadAndReadBackPack records pending keys, PUTs payload and index, reads
-// both back, compares every byte, and returns the read-back bytes for
-// independent decode verification without issuing a second GET.
-func uploadAndReadBackPack(ctx context.Context, blobs objectstore.BlobStore, record func(context.Context, []catalog.PendingObject) error, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, []byte, []byte, error) {
-	return uploadPackReadBack(ctx, blobs, record, cfg, idx, data)
+// uploadAndReadBackPack records pending keys (and any multipart upload ID),
+// PUTs payload and index, reads both back, compares every byte, and returns the
+// read-back bytes for independent decode verification without issuing a second GET.
+func uploadAndReadBackPack(ctx context.Context, blobs objectstore.BlobStore, hooks packLedgerHooks, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, []byte, []byte, error) {
+	return uploadPackReadBack(ctx, blobs, hooks, cfg, idx, data)
 }
 
 func verifyReadBackPack(tenant pack.Tenant, start, end int64, ref catalog.PackRef, indexData, packData []byte, verifier *windowVerifier) error {

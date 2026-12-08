@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SQLiteSchemaVersion     = 4
+	SQLiteSchemaVersion     = 5
 	SQLiteFile              = "catalog.db"
 	MaxPacksPerWindow       = 1024
 	SQLiteMaxPacksPerWindow = MaxPacksPerWindow
@@ -325,23 +325,6 @@ func scanCoverageRows(rows *sql.Rows, contract Contract, hasStart bool) ([]Strea
 		return nil, errors.New("missing configured stream coverage")
 	}
 	return out, nil
-}
-
-func scanStringRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err = rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
 }
 
 func scanRetiredWindows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]retiredWindow, error) {

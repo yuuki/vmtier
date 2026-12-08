@@ -27,7 +27,7 @@ measurement and release-qualification work. See
 
 | Area | Current implementation |
 | --- | --- |
-| Catalog | SQLite schema 4 or PostgreSQL schema 5; shared repository operations, bounded indexed selection (including multi-window spans), independent stream coverage, atomic window compaction, object ledger with object sizes for garbage collection, committed totals per stream; backend-specific migration/maintenance |
+| Catalog | SQLite schema 5 or PostgreSQL schema 6; shared repository operations, bounded indexed selection (including multi-window spans), independent stream coverage, atomic window compaction, object ledger with object sizes and multipart upload IDs for garbage collection, committed totals per stream; backend-specific migration/maintenance |
 | Service | SQLite directory ownership or PostgreSQL fenced archiver lease; age-based scheduler, opt-in compaction and orphan GC/retention workers, read RPC, failure metrics, per-process admission; PostgreSQL static aggregate S3 allocation |
 | Archive | Shared service pack rotation within one logical window, bounded cross-pack verification, incremental raw oracle, lossless window compaction with independent read-back verification, read-only capacity preflight; zero packs for verified empty windows |
 | Reader | Repository selection, byte-bounded LRU, bounded shared misses, adjacent Range GETs, logical query work admission |
@@ -395,9 +395,14 @@ closed. See [service configuration and metrics](serve.md) for operational detail
 
 Reduce request pressure through coalescing and caching before adding parallelism.
 Keep normal PUT, Content-MD5, application SHA-256, and TLS verification. Conditional
-PUT, ETag CAS, LIST-based discovery, multipart upload, and object locks are not
-required. Opt-in garbage collection adds ordinary DeleteObject for keys the catalog
-recorded and claimed. No lifecycle rule may delete referenced objects.
+PUT, ETag CAS, LIST-based discovery, and object locks are not required. Opt-in
+multipart upload ([ADR 0016](adr/0016-s3-multipart-upload.md)) adds
+`CreateMultipartUpload`, `UploadPart` (with Content-MD5), `CompleteMultipartUpload`,
+and `AbortMultipartUpload` above `store.multipart_threshold_bytes`, still verified
+by whole-object length and SHA-256 read-back without trusting multipart ETags.
+Opt-in garbage collection adds ordinary `DeleteObject` and `AbortMultipartUpload`
+for keys the catalog recorded and claimed. No lifecycle rule may delete referenced
+objects (an `AbortIncompleteMultipartUpload`-only rule may complement GC).
 
 ## Operations and recovery
 
@@ -551,10 +556,11 @@ separately from the fast recent-only Hot reconstruction by the opt-in
 - Disk-backed sample verification, arbitrary high cardinality, and unbounded queries.
 - New postings/binary indexes, compaction, downsampling, and another storage format.
 - Automatic backfill and deletion/tombstones. Garbage collection of failed
-  attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)) and Cold
-  retention ([ADR 0007](adr/0007-cold-retention.md)) are implemented through the
-  catalog's object ledger; compaction (#45), downsampling (#46) and multipart
-  upload (#47) are tracked separately.
+  attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)), Cold
+  retention ([ADR 0007](adr/0007-cold-retention.md)), window compaction
+  ([ADR 0015](adr/0015-window-compaction.md)), and opt-in S3 multipart upload
+  ([ADR 0016](adr/0016-s3-multipart-upload.md)) are implemented through the
+  catalog's object ledger; downsampling (#46) is tracked separately.
 - Removing tenants or sources, resharding, and transparent cross-version VM upgrades.
 - Kubernetes operators, a web UI, and another public query language/API.
 

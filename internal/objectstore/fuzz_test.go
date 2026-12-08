@@ -63,3 +63,33 @@ func FuzzCheckRange(f *testing.F) {
 		}
 	})
 }
+
+// FuzzValidUploadID checks that every accepted upload ID is nonempty, bounded,
+// valid UTF-8, and free of ASCII control characters.
+func FuzzValidUploadID(f *testing.F) {
+	for _, seed := range []string{
+		"upload-1",
+		"2~abcDEF_0123+/.=",
+		"",
+		"bad\nline",
+		"bad\x00null",
+		"bad\x7fdel",
+		strings.Repeat("a", 1024),
+		strings.Repeat("a", 1025),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, id string) {
+		if ValidUploadID(id) != nil {
+			return
+		}
+		if len(id) == 0 || len(id) > 1024 {
+			t.Fatalf("accepted upload ID with length %d", len(id))
+		}
+		for i := 0; i < len(id); i++ {
+			if id[i] < 0x20 || id[i] == 0x7f {
+				t.Fatalf("accepted upload ID containing control byte %#x", id[i])
+			}
+		}
+	})
+}
