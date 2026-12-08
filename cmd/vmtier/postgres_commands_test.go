@@ -72,7 +72,7 @@ func TestPostgresCLIInitializationAndOnlineInspection(t *testing.T) {
 	if _, err := openConfiguredRepository(ctx, &c); err == nil {
 		t.Fatal("uninitialized database opened")
 	}
-	init := []string{"catalog-init", "-backend", "postgres", "-config", file, "-id", c.Catalog.ID}
+	init := []string{"catalog", "init", "-config", file}
 	if err := run(init); err != nil {
 		t.Fatal(err)
 	}
@@ -93,22 +93,26 @@ func TestPostgresCLIInitializationAndOnlineInspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"inspect", "-config", file},
-		{"catalog-inspect", "-backend", "postgres", "-config", file},
-		{"catalog-inspect", "-backend", "postgres", "-config", file, "-tenant", "1:2", "-start", "3600000", "-end", "7200000", "-max-windows", "1"},
-		{"catalog-upgrade", "-backend", "postgres", "-config", file},
+		{"status", "-config", file},
+		{"plan", "-config", file, "-tenant", "1:2", "-start", "3600000", "-end", "7200000", "-max-windows", "1"},
+		{"catalog", "upgrade", "-config", file},
 	} {
 		if err := run(args); err != nil {
 			t.Fatalf("online command %v: %v", args, err)
 		}
 	}
+	wrong := c
+	wrong.Catalog.ID = "wrong"
+	wrongFile := filepath.Join(t.TempDir(), "wrong.json")
+	writeCLIConfig(t, wrongFile, wrong)
 	for _, args := range [][]string{
-		{"catalog-init", "-backend", "postgres", "-config", file, "-id", "wrong"},
-		{"catalog-inspect", "-backend", "postgres", "-config", file, "-id", "wrong"},
-		{"catalog-backup", "-backend", "postgres", "-config", file, "-out", "unused"},
-		{"catalog-restore", "-backend", "postgres", "-config", file, "-backup", "unused"},
-		{"archive", "-config", file},
-		{"gateway", "-config", file},
+		{"catalog", "init", "-config", file, "-id", "wrong"},
+		{"status", "-config", wrongFile},
+		{"catalog", "upgrade", "-config", wrongFile},
+		{"catalog", "backup", "-config", file, "-out", "unused"},
+		{"catalog", "restore", "-config", file, "-backup", "unused"},
+		{"legacy", "archive", "-config", file},
+		{"legacy", "gateway", "-config", file},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("unsafe command accepted: %v", args)

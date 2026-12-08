@@ -59,8 +59,7 @@ in `/etc/vmtier/vmtier.env`. Run [capacity preflight](preflight.md), then
 initialize the catalog as the service user and start the unit:
 
 ```sh
-runuser -u vmtier -- /usr/local/bin/vmtier catalog-init -backend sqlite \
-  -config /etc/vmtier/serve.json -path /var/lib/vmtier/catalog-sqlite -id sakura-serve-001
+runuser -u vmtier -- /usr/local/bin/vmtier catalog init -config /etc/vmtier/serve.json
 systemctl daemon-reload
 systemctl enable --now vmtier
 curl --fail http://127.0.0.1:8490/health
@@ -69,12 +68,12 @@ journalctl -u vmtier
 
 The unit runs `serve` as `vmtier` with the file system read-only except
 `/var/lib/vmtier`. `systemctl stop` sends SIGTERM, which drains work and releases
-the catalog lock; stop the unit before offline `inspect`, `verify`, or backup and
+the catalog lock; stop the unit before offline `status`, `verify`, or backup and
 restore, which take the same lock. A local object store outside `/var/lib/vmtier`
 (development only) also needs its directory in `ReadWritePaths=`. For PostgreSQL,
 start from `examples/serve-postgres.json`, set the variable named by
-`catalog.dsn_env` in the environment file, and run `catalog-init -backend postgres`
-with that variable set instead. Then [connect the query frontend](#connect-the-query-frontend).
+`catalog.dsn_env` in the environment file, and run the same `catalog init`
+with that variable set. Then [connect the query frontend](#connect-the-query-frontend).
 
 ## Run a disposable demo
 
@@ -138,8 +137,7 @@ With the edited configuration and the example path/ID:
 
 ```sh
 mkdir -p .state
-.bin/vmtier catalog-init -backend sqlite -config serve.json \
-  -path .state/catalog-sqlite -id sakura-serve-001
+.bin/vmtier catalog init -config serve.json
 .bin/vmtier serve -config serve.json \
   -listen 127.0.0.1:8489 -http 127.0.0.1:8490
 ```

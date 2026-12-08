@@ -256,7 +256,7 @@ func (q queryRower) QueryRowContext(ctx context.Context, query string, args ...a
 
 // Drifted stream totals are derived data: they block neither Cold retention
 // nor a restore, the capacity observation refuses negative ones instead of
-// reporting them, and catalog-upgrade recomputes them in place.
+// reporting them, and catalog upgrade recomputes them in place.
 func TestSQLiteDriftedStreamTotalsBlockNothing(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -277,7 +277,7 @@ func TestSQLiteDriftedStreamTotalsBlockNothing(t *testing.T) {
 	if n, err := s.RetireWindows(ctx, retentionEnding(time.Now().UnixMilli(), 2), 10); err != nil || n != 2 {
 		t.Fatalf("retirement with drifted totals: %d %v", n, err)
 	}
-	if got, err := s.Capacity(ctx); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if got, err := s.Capacity(ctx); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		t.Fatalf("negative totals reported: %+v %v", got, err)
 	}
 	if err := s.Backup(ctx, root+"/backup"); err != nil {
@@ -307,7 +307,7 @@ func TestSQLiteDriftedStreamTotalsBlockNothing(t *testing.T) {
 	}
 	defer repaired.Close()
 	if after := sqliteStatus(t, repaired); !reflect.DeepEqual(after, before) || after.Generation != 4 {
-		t.Fatalf("catalog-upgrade changed the state: %+v %+v", before, after)
+		t.Fatalf("catalog upgrade changed the state: %+v %+v", before, after)
 	}
 	if got, err := repaired.Capacity(ctx); err != nil || !reflect.DeepEqual(got.Streams, want) {
 		t.Fatalf("repaired totals: %+v %v", got.Streams, err)
@@ -332,7 +332,7 @@ func TestPostgresDriftedStreamTotalsBlockNothing(t *testing.T) {
 	if n, err := p.RetireWindows(ctx, retentionEnding(now, 2), 10); err != nil || n != 2 {
 		t.Fatalf("retirement with drifted totals: %d %v", n, err)
 	}
-	if got, err := p.Capacity(ctx); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if got, err := p.Capacity(ctx); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		t.Fatalf("negative totals reported: %+v %v", got, err)
 	}
 	before := postgresStatus(t, ctx, p)
@@ -340,7 +340,7 @@ func TestPostgresDriftedStreamTotalsBlockNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if after := postgresStatus(t, ctx, p); !reflect.DeepEqual(after, before) {
-		t.Fatalf("catalog-upgrade changed the state: %+v %+v", before, after)
+		t.Fatalf("catalog upgrade changed the state: %+v %+v", before, after)
 	}
 	if got, err := p.Capacity(ctx); err != nil || !reflect.DeepEqual(got.Streams, driftFixtureRemainder()) {
 		t.Fatalf("repaired totals: %+v %v", got.Streams, err)

@@ -313,7 +313,7 @@ class _PostgresE2ERunner:
         if self.args.migrate_sqlite:
             self._import_sqlite_catalog()
         else:
-            self.procs.command_stats([self.binary, 'catalog-init', '-backend', 'postgres', '-config', self.config, '-id', 'ha-e2e'],
+            self.procs.command_stats([self.binary, 'catalog', 'init', '-config', self.config],
                                      self.work / 'catalog-init.log', self.env)
 
     def _import_sqlite_catalog(self):
@@ -323,8 +323,7 @@ class _PostgresE2ERunner:
         sqlite_cfg['catalog'] = {'type': 'sqlite', 'path': str(self.sqlite_dir), 'id': 'ha-sqlite-source'}
         sqlite_cfg['service'] = {'archive_interval': '100ms'}
         sqlite_config.write_text(json.dumps(sqlite_cfg, indent=2) + '\n')
-        self.procs.command_stats([self.binary, 'catalog-init', '-backend', 'sqlite', '-config', sqlite_config,
-                                  '-path', self.sqlite_dir, '-id', 'ha-sqlite-source'],
+        self.procs.command_stats([self.binary, 'catalog', 'init', '-config', sqlite_config],
                                  self.work / 'sqlite-init.log', self.env)
         sqlite_rpc, sqlite_http = free_port(), free_port()
         self.source.unavailable_tenants = {self.tenants[1]}
@@ -341,8 +340,8 @@ class _PostgresE2ERunner:
         self.source_snapshot = snapshot(self.sqlite_dir / 'catalog.db')
         self.source.unavailable = True
         puts_before = self.proxy.snapshot()['put_requests']
-        self.procs.command_stats([self.binary, 'catalog-import-postgres', '-config', self.config,
-                                  '-from', self.sqlite_dir, '-source-id', 'ha-sqlite-source'],
+        self.procs.command_stats([self.binary, 'catalog', 'import', '-config', self.config,
+                                  '-from', self.sqlite_dir, '-from-id', 'ha-sqlite-source'],
                                  self.work / 'sqlite-to-postgres-import.log', self.env)
         imported = json.loads(self.sql(
             "SELECT json_build_object('state',(SELECT row_to_json(s) FROM catalog_state s),"

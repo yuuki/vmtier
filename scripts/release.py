@@ -684,19 +684,20 @@ def smoke(args):
                   'hot_retention': '240h', 'lateness': '30m', 'safety_margin': '30m', 'window': '1h',
                   'lateness_enforced': True, 'coverage_start_ms': 3600000}
         write_json(tmp / 'config.json', config)
-        run([binary, 'catalog-init', '-backend', 'sqlite', '-config', tmp / 'config.json', '-path', catalog,
-             '-id', 'release-smoke'])
-        status = json.loads(run([binary, 'catalog-inspect', '-path', catalog, '-id', 'release-smoke'], capture=True))
+        run([binary, 'catalog', 'init', '-config', tmp / 'config.json'])
+        status = json.loads(run([binary, 'status', '-config', tmp / 'config.json'], capture=True))
         if status.get('id') != 'release-smoke' or status.get('generation') != 0:
             raise ReleaseError(f'unexpected SQLite catalog status {status}')
         # A current catalog upgrades as a no-op that verifies and prints its state.
-        upgraded = json.loads(run([binary, 'catalog-upgrade', '-path', catalog, '-id', 'release-smoke'], capture=True))
+        upgraded = json.loads(run([binary, 'catalog', 'upgrade', '-config', tmp / 'config.json'], capture=True))
         if upgraded != status:
-            raise ReleaseError(f'catalog-upgrade changed a current SQLite catalog: {upgraded}')
+            raise ReleaseError(f'catalog upgrade changed a current SQLite catalog: {upgraded}')
         write_json(tmp / 'grown.json', {**config, 'tenants': ['1:2', '3:4']})
-        grown = json.loads(run([binary, 'catalog-add-streams', '-config', tmp / 'grown.json'], capture=True))
+        grown = json.loads(run([binary, 'catalog', 'add-streams', '-config', tmp / 'grown.json'], capture=True))
         if [s.get('tenant') for s in grown.get('added', [])] != ['3:4'] or len(grown['status'].get('coverage', [])) != 2:
-            raise ReleaseError(f'unexpected catalog-add-streams result {grown}')
+            raise ReleaseError(f'unexpected catalog add-streams result {grown}')
+        if json.loads(run([binary, 'status', '-config', tmp / 'grown.json'], capture=True)) != grown['status']:
+            raise ReleaseError('status differs from the catalog status that add-streams printed')
         compacted = json.loads(run([binary, 'compact', '-config', tmp / 'grown.json', '-window', '2h', '-min-age', '0s'], capture=True))
         if compacted.get('spans') != 0 or compacted.get('replaced_windows') != 0:
             raise ReleaseError(f'unexpected compact result on empty catalog {compacted}')

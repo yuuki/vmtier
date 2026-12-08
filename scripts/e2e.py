@@ -113,7 +113,7 @@ class _E2ERunner:
         }
 
     def start_catalog(self, label):
-        return self.procs.start(label, [self.bin_path, 'catalog', '-path', self.catalog_path, '-id', self.catalog_id,
+        return self.procs.start(label, [self.bin_path, 'legacy', 'catalog-server', '-path', self.catalog_path, '-id', self.catalog_id,
                                         '-http', f'127.0.0.1:{self.catalog_port}'],
                                 self.catalog_url + '/v1/catalog', self.test_env)
 
@@ -121,7 +121,7 @@ class _E2ERunner:
         return request(self.catalog_url + '/v1/catalog')
 
     def start_gateway(self, label):
-        return self.procs.start(label, [self.bin_path, 'gateway', '-config', self.cfg_path,
+        return self.procs.start(label, [self.bin_path, 'legacy', 'gateway', '-config', self.cfg_path,
                                         '-listen', f'127.0.0.1:{self.gateway_port}', '-http', f'127.0.0.1:{self.gateway_http}'],
                                 f'http://127.0.0.1:{self.gateway_http}/ready', self.test_env)
 
@@ -130,7 +130,7 @@ class _E2ERunner:
         first = self.start if first is None else first
         last = self.boundary if last is None else last
         return self.procs.command_stats(
-            [self.bin_path, 'archive', '-config', config, '-start', str(first), '-end', str(last)],
+            [self.bin_path, 'legacy', 'archive', '-config', config, '-start', str(first), '-end', str(last)],
             self.work / f'{label}.log', self.test_env, success)
 
     def _setup_environment_and_store(self):
@@ -176,7 +176,7 @@ class _E2ERunner:
         self.catalog_port = free_port()
         self.catalog_url = f'http://127.0.0.1:{self.catalog_port}'
         self.catalog_id = 'vmtier-e2e-authority'
-        self.procs.command_stats([self.bin_path, 'catalog-init', '-path', self.catalog_path, '-id', self.catalog_id],
+        self.procs.command_stats([self.bin_path, 'legacy', 'init', '-path', self.catalog_path, '-id', self.catalog_id],
                                  self.work / 'catalog-init.log', self.test_env)
         self.catalog_process = self.start_catalog('catalog-service')
         initial_manifest = json.loads(self.catalog_get())
@@ -221,7 +221,7 @@ class _E2ERunner:
         self.archive(self.work / 'missing-source.json', label='missing-source', success=False)
         self.reports['checks'].append('unreachable export source rejected before coverage commit')
         self.source_proxy.interrupt = True
-        interrupted = self.procs.start('archive-interrupted', [self.bin_path, 'archive', '-config', self.cfg_path,
+        interrupted = self.procs.start('archive-interrupted', [self.bin_path, 'legacy', 'archive', '-config', self.cfg_path,
                                        '-start', str(self.start), '-end', str(self.boundary)], env=self.test_env)
         assert self.source_proxy.started.wait(10), 'Archive never reached injected native stream pause'
         interrupted.kill()
@@ -251,9 +251,9 @@ class _E2ERunner:
         self.reports['checks'].append('age-selected native export uploaded, verified and committed')
         self.reports['archive_repeat'] = self.archive(label='archive-repeat')
         assert self.catalog_get() == self.manifest_bytes, 'Replay changed committed catalog'
-        self.procs.command_stats([self.bin_path, 'archive', '-config', self.cfg_path], self.work / 'archive-automatic.log', self.test_env)
+        self.procs.command_stats([self.bin_path, 'legacy', 'archive', '-config', self.cfg_path], self.work / 'archive-automatic.log', self.test_env)
         assert self.catalog_get() == self.manifest_bytes, 'Automatic scheduler re-exported committed coverage'
-        self.procs.command_stats([self.bin_path, 'inspect', '-config', self.cfg_path], self.work / 'inspect.log', self.test_env)
+        self.procs.command_stats([self.bin_path, 'status', '-config', self.cfg_path], self.work / 'inspect.log', self.test_env)
         self.reports['checks'].append('same archive windows replay safely and verify succeeds')
         shifted_cfg = dict(self.cfg, coverage_start_ms=self.start + 3600000)
         (self.work / 'shifted-origin.json').write_text(json.dumps(shifted_cfg))
@@ -435,7 +435,7 @@ class _E2ERunner:
         self.procs.stop(self.catalog_process)
         unavailable_catalog_path = self.work / 'catalog-authority-held'
         self.catalog_path.rename(unavailable_catalog_path)
-        self.procs.command_stats([self.bin_path, 'catalog', '-path', self.catalog_path, '-id', self.catalog_id,
+        self.procs.command_stats([self.bin_path, 'legacy', 'catalog-server', '-path', self.catalog_path, '-id', self.catalog_id,
                                   '-http', f'127.0.0.1:{self.catalog_port}'],
                                  self.work / 'catalog-missing.log', self.test_env, expect_success=False)
         assert not self.catalog_path.exists(), 'Missing authority was silently initialized'

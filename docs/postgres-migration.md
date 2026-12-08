@@ -1,6 +1,6 @@
 # Move a stopped SQLite catalog to PostgreSQL
 
-`catalog-import-postgres` copies metadata into a fresh PostgreSQL catalog under a
+`catalog import` with a PostgreSQL configuration copies metadata into a fresh PostgreSQL catalog under a
 new identity. It preserves the archive contract, blob locator, per-stream coverage,
 window generations and digests, ordered pack descriptors, and explicit empty
 windows. Existing S3 objects are neither downloaded nor rewritten by the importer.
@@ -24,22 +24,22 @@ acquires the same lifetime directory lock as SQLite `serve`; a running owner mak
 the command fail. It retains ownership through source validation, import, and
 destination verification.
 
-Do **not** run PostgreSQL `catalog-init` first: the import creates schema and state
+Do **not** run `catalog init` on the PostgreSQL configuration first: the import creates schema and state
 atomically and refuses an existing destination.
 
 ```sh
-.bin/vmtier catalog-import-postgres \
+.bin/vmtier catalog import \
   -config postgres.json \
   -from .state/sqlite-catalog \
-  -source-id OLD-SQLITE-ID \
+  -from-id OLD-SQLITE-ID \
   -timeout 30m
-.bin/vmtier inspect -config postgres.json
-.bin/vmtier catalog-inspect -backend postgres -config postgres.json \
+.bin/vmtier status -config postgres.json
+.bin/vmtier plan -config postgres.json \
   -tenant 1:2 -start START-MS -end END-MS
 ```
 
 The timeout defaults to 30 minutes and must be positive and at most 24 hours.
-The configuration's ID identifies the new PostgreSQL authority; `-source-id`
+The configuration's ID identifies the new PostgreSQL authority; `-from-id`
 pins the old authority. Contract, identity, and locator mismatches fail before
 destination mutation. PostgreSQL runtime requires shared S3, so the CLI does not
 silently reinterpret local filesystem blobs as shared storage.

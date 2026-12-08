@@ -166,14 +166,14 @@ compare queries during an upgrade.
 | Old S3 catalog | No automatic compatibility or migration; initialize the independent authority explicitly. |
 
 The service supports SQLite schema 4 or PostgreSQL schema 5, upgraded explicitly
-from earlier schemas with `catalog-upgrade`; the retained JSON
+from earlier schemas with `catalog upgrade`; the retained JSON
 catalog format is v2. All use pack/native format v1 with the pinned VM identity.
 Offline v2 import checks referenced indexes and copies metadata without rewriting
 objects; see [SQLite maintenance](sqlite-catalog.md). The
 [PostgreSQL importer](postgres-migration.md) copies a stopped SQLite catalog under
-a new ID without rewriting objects. SQLite `inspect` and `verify` are offline;
+a new ID without rewriting objects. SQLite `status` and `verify` are offline;
 PostgreSQL supports online inspection and verification with allocated S3 budget.
-Standalone `archive` and `gateway` reject both service catalog types.
+`legacy archive` and `legacy gateway` reject both service catalog types.
 
 Both service writers rotate bounded packs within one logical window and publish
 zero packs for a verified empty window; the retained JSON v2 writer emits one pack

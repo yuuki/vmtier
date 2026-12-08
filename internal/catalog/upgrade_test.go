@@ -106,7 +106,7 @@ func TestSQLiteUpgradeOfReleasedSchema1(t *testing.T) {
 	root := t.TempDir()
 	old := filepath.Join(root, "old")
 	createReleasedSQLite(t, old, "released", hourContract())
-	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if s != nil {
 			s.Close()
 		}
@@ -264,7 +264,7 @@ func postgresShape(t *testing.T, ctx context.Context, db *sql.DB) []string {
 func TestPostgresUpgradeOfReleasedSchema2(t *testing.T) {
 	ctx, dsn, db := postgresTestDatabase(t)
 	createReleasedPostgres(t, ctx, db, "released", hourContract())
-	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if p != nil {
 			p.Close()
 		}
@@ -464,7 +464,7 @@ func TestSQLiteUpgradeOfReleasedSchema2(t *testing.T) {
 	root := t.TempDir()
 	old := filepath.Join(root, "old")
 	createReleasedSQLite2(t, old, "released", hourContract())
-	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if s != nil {
 			s.Close()
 		}
@@ -591,7 +591,7 @@ func createReleasedPostgres3(t *testing.T, ctx context.Context, db *sql.DB, id s
 func TestPostgresUpgradeOfReleasedSchema3(t *testing.T) {
 	ctx, dsn, db := postgresTestDatabase(t)
 	createReleasedPostgres3(t, ctx, db, "released", hourContract())
-	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if p != nil {
 			p.Close()
 		}
@@ -661,7 +661,7 @@ func createReleasedPostgres4(t *testing.T, ctx context.Context, db *sql.DB, id s
 func TestPostgresUpgradeOfReleasedSchema4(t *testing.T) {
 	ctx, dsn, db := postgresTestDatabase(t)
 	createReleasedPostgres4(t, ctx, db, "released", hourContract())
-	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if p, err := OpenPostgres(ctx, dsn, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if p != nil {
 			p.Close()
 		}

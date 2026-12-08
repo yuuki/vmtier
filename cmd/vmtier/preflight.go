@@ -36,7 +36,7 @@ func parsePreflightOptions(args []string) (preflightOptions, error) {
 	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds")
 	fs.StringVar(&opt.tenant, "tenant", "", "configured tenant (required when more than one)")
 	fs.StringVar(&opt.source, "source", "", "configured source ID (required when more than one)")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return opt, err
 	}
 	if fs.NArg() != 0 || opt.file == "" || opt.start == 0 || opt.end == 0 {

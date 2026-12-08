@@ -159,7 +159,7 @@ It validates Content-MD5 on PUTs. At completion the suite checks that there were
 conditional requests, that ETags were removed, that Range GETs occurred, and that
 every PUT carried valid Content-MD5. This is not a test against Sakura Object Storage.
 
-For both backends, the suite explicitly runs `catalog-init` in a directory separate
+For both backends, the suite explicitly runs `legacy init` in a directory separate
 from blob storage, then starts an HTTP catalog service in another process.
 Archive and gateway operations use that HTTP authority; S3 stores only packs and
 indexes. Catalog generation publication uses the service's local persistent state,

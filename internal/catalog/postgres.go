@@ -294,7 +294,7 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err != nil {
 		return out, postgresStateError(err)
 	}
-	if err = populateStatusMetadata(&out, p.id, version, generation, retired, cb, bb, "explicit catalog-upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, p.id, version, generation, retired, cb, bb, "explicit catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	out.Coverage, err = p.readCoverage(ctx, tx, out.Contract, version)

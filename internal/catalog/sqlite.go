@@ -369,7 +369,7 @@ func readSQLiteStatusVersion(ctx context.Context, q sqliteQueryer, expectedID st
 	if err != nil {
 		return out, fmt.Errorf("read initialized SQLite catalog: %w", err)
 	}
-	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog-upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM coverage ORDER BY tenant,source_id`)

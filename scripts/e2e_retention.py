@@ -640,12 +640,10 @@ class _RetentionE2ERunner:
         self.exhausted_config_path.write_text(json.dumps(self.exhausted_cfg, indent=2) + '\n')
 
         self.procs.command_stats(
-            [self.binary, 'catalog-init', '-backend', 'sqlite', '-config', self.main_config_path,
-             '-path', self.main_catalog_dir, '-id', self.main_catalog_id],
+            [self.binary, 'catalog', 'init', '-config', self.main_config_path],
             self.work / 'catalog-init-main.log', self.env)
         self.procs.command_stats(
-            [self.binary, 'catalog-init', '-backend', 'sqlite', '-config', self.exhausted_config_path,
-             '-path', self.exhausted_catalog_dir, '-id', self.exhausted_catalog_id],
+            [self.binary, 'catalog', 'init', '-config', self.exhausted_config_path],
             self.work / 'catalog-init-exhausted.log', self.env)
 
         self.main_rpc, self.main_http = free_port(), free_port()

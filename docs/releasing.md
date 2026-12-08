@@ -34,11 +34,16 @@ pre-releases (`v0.1.0-rc.1`) and do not describe them as production-supported.
 
 [Garbage collection](serve.md#garbage-collection) of objects from failed attempts
 and [Cold retention](serve.md#cold-retention) are opt-in and off by default.
-`catalog-add-streams` [adds tenants or sources](serve.md#add-tenants-or-sources) to
+`catalog add-streams` [adds tenants or sources](serve.md#add-tenants-or-sources) to
 a catalog. Unit, integration, TLA+, and Lean checks cover these three features,
 but no stock-VM differential suite exercises them yet. HA, backfill, other VM
 versions, and other platforms are outside the first-release scope. PostgreSQL
 database HA and old-primary fencing remain operator responsibilities.
+
+Releases after `v0.1.0-rc.3` use two-level commands
+([ADR 0016](adr/0016-two-level-commands.md)): the one-level names of
+`v0.1.0-rc.3`, such as `catalog-init` and `inspect`, no longer exist, and
+deployment scripts must change to the [replacements](commands.md#removed-names).
 
 Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster` and use
 SQLite catalog schema 3 and PostgreSQL catalog schema 4, which record object
@@ -46,12 +51,12 @@ sizes in the object ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))
 and committed totals per stream ([ADR 0012](adr/0012-stream-totals.md)).
 `v0.1.0-rc.3` pinned `v1.155.0-cluster` and used SQLite schema 2 and PostgreSQL
 schema 3. A later release refuses the catalogs, backups, and packs that
-`v0.1.0-rc.3` or an earlier release created, and `catalog-upgrade` cannot convert
+`v0.1.0-rc.3` or an earlier release created, and `catalog upgrade` cannot convert
 them: it keeps the catalog's VM pin and refuses another one. Keep the old
 deployment and its objects, initialize a new catalog ID, and archive again into a
 separate state directory and object prefix, as
 [upgrading from v1.155.0-cluster](compatibility.md#upgrading-from-v11550-cluster)
-describes. `catalog-upgrade`
+describes. `catalog upgrade`
 ([SQLite](sqlite-catalog.md#upgrade-an-earlier-schema),
 [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle)) upgrades only an
 older schema that already has the `v1.156.0-cluster` pin.

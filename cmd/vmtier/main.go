@@ -27,83 +27,32 @@ import (
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	if err := run(os.Args[1:]); err != nil {
+	err := run(os.Args[1:])
+	// A request for help has printed the usage and is not a failure.
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		slog.Error("vmtier failed", "error", err)
 		os.Exit(1)
 	}
 }
-func run(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: vmtier serve|compact|archive|preflight|gateway|inspect|verify -config FILE; catalog-init|catalog|catalog-inspect|catalog-import|catalog-import-postgres|catalog-backup|catalog-restore|catalog-upgrade|catalog-add-streams; version")
-	}
-	switch args[0] {
-	case "preflight":
-		return runPreflightCommand(args)
-	case "serve":
-		return runServeCommand(args)
-	case "compact":
-		return runCompactCommand(args)
-	case "catalog-import-postgres":
-		return runPostgresImport(args)
-	case "catalog-add-streams":
-		return runAddStreams(args)
-	case "catalog-inspect", "catalog-import", "catalog-backup", "catalog-restore", "catalog-upgrade":
-		return runCatalogMaintenance(args)
-	case "catalog", "catalog-init":
-		return runCatalog(args)
-	case "version":
-		writeVersion(os.Stdout, currentBuild())
-		return nil
-	case "archive", "gateway", "inspect", "verify":
-		return runConfigured(args)
-	default:
-		return fmt.Errorf("unsupported operation %q; writes/deletes/backfill/GC are not implemented", args[0])
-	}
-}
 
 type configuredOptions struct {
-	file, listen, httpAddr string
-	start, end             int64
+	listen, httpAddr string
+	start, end       int64
 }
 
-func parseConfiguredOptions(args []string) (configuredOptions, error) {
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	var opt configuredOptions
-	fs.StringVar(&opt.file, "config", "", "JSON configuration")
-	fs.Int64Var(&opt.start, "start", 0, "inclusive epoch milliseconds")
-	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds")
-	fs.StringVar(&opt.listen, "listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
-	fs.StringVar(&opt.httpAddr, "http", "127.0.0.1:8490", "health and metrics listener")
-	if err := fs.Parse(args[1:]); err != nil {
-		return opt, err
-	}
-	if fs.NArg() != 0 {
-		return opt, errors.New("unexpected positional arguments")
-	}
-	return opt, nil
-}
-
-// runConfigured runs the operations configured by -config FILE. A SQLite
-// catalog supports only offline inspect and verify, and a PostgreSQL catalog
-// only online inspect and verify.
-func runConfigured(args []string) error {
-	opt, err := parseConfiguredOptions(args)
-	if err != nil {
-		return err
-	}
-	c, err := config.Read(opt.file)
-	if err != nil {
-		return err
-	}
+// runConfiguredOperation runs inspect, verify, archive or gateway on the
+// configured catalog. A SQLite catalog supports only offline inspect and
+// verify, and a PostgreSQL catalog only online inspect and verify.
+func runConfiguredOperation(operation string, c *config.Config, opt configuredOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if c.Catalog.Type == "sqlite" {
-		return runSQLiteOffline(ctx, args[0], c)
+		return runSQLiteOffline(ctx, operation, c)
 	}
 	if c.Catalog.Type == "postgres" {
-		return runPostgresMaintenance(ctx, args[0], c)
+		return runPostgresMaintenance(ctx, operation, c)
 	}
-	return runJSONConfigured(ctx, args[0], c, opt)
+	return runJSONConfigured(ctx, operation, c, opt)
 }
 
 func runJSONConfigured(ctx context.Context, operation string, c *config.Config, opt configuredOptions) error {
@@ -330,61 +279,24 @@ func gatewayMux(c *config.Config, s objectstore.BlobStore, reader *cold.Reader, 
 			ready = 0
 		}
 		fmt.Fprintf(w, "vmtier_ready %d\n", ready)
-		for t, end := range coverage {
-			fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
-		}
+		writeTenantCoverageMetrics(w, c, reader, coverage)
 	})
 	return mux
 }
 
-type catalogOptions struct {
-	path, id, backend, configuration, addr string
-	narg                                   int
+// writeTenantCoverageMetrics writes the coverage end, archive lag and
+// retention headroom of each tenant.
+func writeTenantCoverageMetrics(w io.Writer, c *config.Config, reader *cold.Reader, coverage map[string]int64) {
+	for t, end := range coverage {
+		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
+	}
 }
 
-func parseCatalogOptions(args []string) (catalogOptions, error) {
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	var opt catalogOptions
-	fs.StringVar(&opt.path, "path", "", "persistent local catalog directory")
-	fs.StringVar(&opt.id, "id", "", "pinned catalog identity")
-	fs.StringVar(&opt.backend, "backend", "json", "catalog-init backend: json, sqlite or postgres")
-	fs.StringVar(&opt.configuration, "config", "", "validated policy/blob configuration for catalog initialization")
-	fs.StringVar(&opt.addr, "http", "127.0.0.1:8491", "catalog API listener (trusted network)")
-	if err := fs.Parse(args[1:]); err != nil {
-		return opt, err
-	}
-	opt.narg = fs.NArg()
-	return opt, nil
+type catalogOptions struct {
+	path, id, addr string
 }
 
 // Catalog state is initialized explicitly and never recreated on service restart.
-func runCatalog(args []string) error {
-	opt, err := parseCatalogOptions(args)
-	if err != nil {
-		return err
-	}
-	if opt.backend == "postgres" {
-		if args[0] != "catalog-init" || opt.narg != 0 || opt.configuration == "" || opt.id == "" || opt.path != "" {
-			return errors.New("PostgreSQL initialization requires catalog-init -backend postgres -config FILE -id ID, with no path")
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return initializePostgres(ctx, opt.configuration, opt.id)
-	}
-	if opt.narg != 0 || opt.path == "" || opt.id == "" {
-		return errors.New("catalog requires -path and -id, with no positional arguments")
-	}
-	if args[0] == "catalog-init" && opt.backend == "sqlite" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return initializeSQLite(ctx, opt.configuration, opt.path, opt.id)
-	}
-	if opt.backend != "json" || opt.configuration != "" {
-		return errors.New("only catalog-init supports -backend sqlite -config FILE; the catalog HTTP service uses JSON v2")
-	}
-	return runJSONCatalog(args[0] == "catalog-init", opt)
-}
-
 func runJSONCatalog(initialize bool, opt catalogOptions) error {
 	local, err := catalog.NewLocal(opt.path, opt.id, initialize)
 	if err != nil {

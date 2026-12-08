@@ -236,7 +236,7 @@ func TestSQLiteUpgradeOfReleasedSchema3(t *testing.T) {
 	root := t.TempDir()
 	old := filepath.Join(root, "old")
 	createReleasedSQLite3(t, old, "released", hourContract())
-	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if s, err := OpenSQLite(ctx, old, "released"); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		if s != nil {
 			s.Close()
 		}

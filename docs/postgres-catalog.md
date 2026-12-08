@@ -26,9 +26,9 @@ maintenance, rollout, and endpoint requirements.
 
 ```sh
 export VMTIER_POSTGRES_DSN='postgres://USER@DB-ENDPOINT/DATABASE?sslmode=verify-full'
-.bin/vmtier catalog-init -backend postgres -config postgres.json -id CATALOG-ID
+.bin/vmtier catalog init -config postgres.json
 .bin/vmtier serve -config postgres.json -listen 127.0.0.1:8489 -http 127.0.0.1:8490
-.bin/vmtier inspect -config postgres.json
+.bin/vmtier status -config postgres.json
 .bin/vmtier verify -config postgres.json
 ```
 
@@ -63,7 +63,7 @@ from an older VM pin, such as v1.155.0, to v1.156.0. Stop writers of the older s
 which moves schema 1, 2, 3 or 4 to 5 in one transaction:
 
 ```sh
-.bin/vmtier catalog-upgrade -backend postgres -config postgres.json
+.bin/vmtier catalog upgrade -config postgres.json
 ```
 
 The upgrade preserves published metadata and identity, initializes an unowned
@@ -78,14 +78,14 @@ reject the new schema. Back up before upgrading; no automatic schema downgrade i
 provided. Objects of attempts that failed before schema 3 were never recorded
 and are not collected.
 
-PostgreSQL inspection and payload verification can run online. Verification checks
+PostgreSQL `status`, `plan` and payload verification can run online. Verification checks
 a bounded prefix of the initially observed coverage and shares the operator's S3
 request budget allocation; later publications are checked by a subsequent run.
-SQLite `catalog-backup`/`catalog-restore` do not back up PostgreSQL. Use PostgreSQL
+`catalog backup` and `catalog restore` are SQLite only and refuse a PostgreSQL configuration. Use PostgreSQL
 native backups and WAL/PITR, test restoration, and fence the old authority before
 cutover. A backup alone cannot recover expired Hot history or missing S3 objects.
 
-`catalog-add-streams -config FILE` adds tenants or sources online. A process still
+`catalog add-streams -config FILE` adds tenants or sources online. A process still
 configured without them keeps serving, archiving and reporting readiness for the
 streams it knows, because the stored contract covers its configuration. Roll every
 replica to the new configuration promptly: only a replica configured with a new
@@ -95,11 +95,11 @@ archiver lease. See [adding tenants or sources](serve.md#add-tenants-or-sources)
 Pending object keys record the database incarnation they were written in, so a
 catalog restored with point-in-time recovery or from a dump never collects the
 objects of attempts that the original may still publish; see
-[garbage collection](serve.md#garbage-collection). Concurrent `catalog-upgrade`
+[garbage collection](serve.md#garbage-collection). Concurrent `catalog upgrade`
 runs, for example one per replica, wait for each other.
 
 To move an existing stopped SQLite service without rewriting objects, use
-[`catalog-import-postgres`](postgres-migration.md). It creates a fresh destination
+[`catalog import`](postgres-migration.md). It creates a fresh destination
 under a new identity and verifies metadata equivalence before committing.
 
 ## Repository behavior

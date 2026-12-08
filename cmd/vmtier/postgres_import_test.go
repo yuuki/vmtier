@@ -77,7 +77,7 @@ func TestPostgresCLIImportsStoppedSQLiteWithoutBlobAccess(t *testing.T) {
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"catalog-import-postgres", "-config", file, "-from", dir, "-source-id", "sqlite-source", "-timeout", "1m"}
+	args := []string{"catalog", "import", "-config", file, "-from", dir, "-from-id", "sqlite-source", "-timeout", "1m"}
 	output, err := capturePostgresImport(t, args)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestPostgresCLIImportsStoppedSQLiteWithoutBlobAccess(t *testing.T) {
 func TestPostgresCLIImportRefusesLiveSQLiteOwner(t *testing.T) {
 	ctx, c, file, dsn := postgresCLIConfig(t)
 	dir, _ := postgresImportCLISource(t, ctx, c)
-	if err := runPostgresImport([]string{"catalog-import-postgres", "-config", file, "-from", dir, "-source-id", "sqlite-source"}); err == nil || !strings.Contains(err.Error(), "already in use") {
+	if err := run([]string{"catalog", "import", "-config", file, "-from", dir, "-from-id", "sqlite-source"}); err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("import did not reject live SQLite owner: %v", err)
 	}
 	assertPostgresImportDestinationMissing(t, ctx, dsn, c.Catalog.ID)
@@ -146,7 +146,7 @@ func TestPostgresCLIImportRejectsMismatchBeforeInitialization(t *testing.T) {
 				c.Catalog.ID = sourceID
 			}
 			writeCLIConfig(t, file, c)
-			if err := runPostgresImport([]string{"catalog-import-postgres", "-config", file, "-from", dir, "-source-id", sourceID}); err == nil {
+			if err := run([]string{"catalog", "import", "-config", file, "-from", dir, "-from-id", sourceID}); err == nil {
 				t.Fatalf("import accepted %s mismatch", name)
 			}
 			assertPostgresImportDestinationMissing(t, ctx, dsn, c.Catalog.ID)
@@ -155,23 +155,31 @@ func TestPostgresCLIImportRejectsMismatchBeforeInitialization(t *testing.T) {
 }
 
 func TestPostgresCLIImportRequiresExplicitBoundedArguments(t *testing.T) {
-	for _, args := range [][]string{
-		nil,
-		{"catalog-import-postgres"},
-		{"catalog-import-postgres", "-config", "missing", "-from", "missing"},
-		{"catalog-import-postgres", "-config", "missing", "-source-id", "source"},
-		{"catalog-import-postgres", "-config", "missing", "-from", "missing", "-source-id", "source", "extra"},
-		{"catalog-import-postgres", "-config", "missing", "-from", "missing", "-source-id", "source", "-timeout", "0"},
-		{"catalog-import-postgres", "-config", "missing", "-from", "missing", "-source-id", "source", "-timeout", "-1s"},
-		{"catalog-import-postgres", "-config", "missing", "-from", "missing", "-source-id", "source", "-timeout", "25h"},
-	} {
-		if err := runPostgresImport(args); err == nil {
-			t.Fatalf("import accepted arguments %v", args)
-		}
+	// The configuration is valid but names no reachable database: every case
+	// must fail on its arguments, before the source or the DSN is used.
+	c, _ := sqliteCLIConfig(t, t.TempDir(), true)
+	c.Catalog = config.Catalog{Type: "postgres", ID: "postgres-cli", DSNEnv: "VMTIER_PG_CLI_UNSET_DSN"}
+	c.Service.MaxReplicas = 1
+	c.Store.RequestsPerSecond, c.Store.MaxConcurrentRequests, c.Store.MaxQueuedRequests = 20, 2, 8
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
-	_, file := sqliteCLIConfig(t, t.TempDir(), false)
-	if err := runPostgresImport([]string{"catalog-import-postgres", "-config", file, "-from", "missing", "-source-id", "source"}); err == nil || !strings.Contains(err.Error(), "catalog.type=postgres") {
-		t.Fatalf("import accepted a non-PostgreSQL configuration: %v", err)
+	file := filepath.Join(t.TempDir(), "postgres.json")
+	writeCLIConfig(t, file, c)
+	for want, args := range map[string][]string{
+		"-config FILE":         {"catalog", "import"},
+		"-from DIR":            {"catalog", "import", "-config", file, "-from", "missing"},
+		"-from-id ID":          {"catalog", "import", "-config", file, "-from-id", "source"},
+		"positional":           {"catalog", "import", "-config", file, "-from", "missing", "-from-id", "source", "extra"},
+		"new catalog ID":       {"catalog", "import", "-config", file, "-from", "missing", "-from-id", c.Catalog.ID},
+		"timeout must":         {"catalog", "import", "-config", file, "-from", "missing", "-from-id", "source", "-timeout", "0"},
+		"timeout must be":      {"catalog", "import", "-config", file, "-from", "missing", "-from-id", "source", "-timeout", "-1s"},
+		"at most 24h":          {"catalog", "import", "-config", file, "-from", "missing", "-from-id", "source", "-timeout", "25h"},
+		"not defined: -source": {"catalog", "import", "-config", file, "-from", "missing", "-source-id", "source"},
+	} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("import arguments %v: want %q, got %v", args, want, err)
+		}
 	}
 }
 

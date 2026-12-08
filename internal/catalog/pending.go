@@ -25,12 +25,12 @@ const (
 )
 
 // schemaVersionError explains a catalog of another schema: an older one needs
-// catalog-upgrade, a newer one a newer release.
+// catalog upgrade, a newer one a newer release.
 func schemaVersionError(stored, supported int) error {
 	if stored > supported {
 		return fmt.Errorf("catalog schema %d is newer than schema %d of this release; use a release that supports it", stored, supported)
 	}
-	return fmt.Errorf("unsupported catalog schema %d; explicit catalog-upgrade to schema %d or migration required", stored, supported)
+	return fmt.Errorf("unsupported catalog schema %d; explicit catalog upgrade to schema %d or migration required", stored, supported)
 }
 
 // validLedgerState reports whether a stored ledger state is known. Retired keys
