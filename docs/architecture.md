@@ -57,7 +57,7 @@ fail queries rather than returning successful partial data.
 | [`cmd/vmtier`](../cmd/vmtier) | CLI dispatch, service lifecycle/scheduler, health/metrics, offline commands |
 | [`internal/config`](../internal/config) | Strict JSON decoding, policy validation, effective limits, client construction |
 | [`internal/archive`](../internal/archive) | Export, independent oracle verification, packing/publication pipeline, preflight, garbage collection |
-| [`internal/catalog`](../internal/catalog) | SQLite/PostgreSQL repositories, leases, migration/maintenance, and retained JSON v2 local/HTTP authority |
+| [`internal/catalog`](../internal/catalog) | SQLite/PostgreSQL repositories, leases, migration and maintenance |
 | [`internal/pack`](../internal/pack) | Native pack/index format, validation, rotation, codec version pins |
 | [`internal/cold`](../internal/cold) | Coverage checks, selection, cache, range reads, query work accounting |
 | [`internal/gateway`](../internal/gateway) | vmstorage-compatible read RPCs, result conversion and admission |
@@ -65,14 +65,3 @@ fail queries rather than returning successful partial data.
 | [`internal/objectstore`](../internal/objectstore) | Local/S3 blob access, request budget, I/O statistics |
 | [`scripts`](../scripts) | Bootstrap/build, stock-VM differential fixtures, qualification, evidence packaging |
 | [`examples`](../examples) | Editable configuration templates; intentionally invalid until policy is set |
-
-## Retained JSON v2 runtime
-
-`legacy archive`, `legacy gateway`, and the HTTP `legacy catalog-server` service remain separate-process tools.
-Their writer uses one pack per window and the JSON catalog has a 10,000-entry
-lifetime limit. Both service backends use multiple packs and indexed selections
-without that lifetime cap. The [offline importer](sqlite-catalog.md#import-json-v2) preserves
-existing objects while creating a new SQLite authority; a subsequent
-[SQLite-to-PostgreSQL import](postgres-migration.md) preserves them again. See
-[command reference](commands.md) for the backend boundary and
-[legacy deployment](legacy-json-v2.md) for its procedures.

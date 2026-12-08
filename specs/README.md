@@ -374,7 +374,7 @@ Not verified:
 - **Byte-level limits.** Read, decoded, response and plan byte limits, series and
   block limits, and pack and index formats are not modeled; the Go tests and
   fuzz targets cover them.
-- **The legacy JSON v2 catalog**, `catalog-backup`/`catalog-restore`, migration and
+- **`catalog backup` and `catalog restore`**, migration and
   copies of a PostgreSQL catalog sharing a bucket (ADR 0006's incarnations),
   PostgreSQL failover, and the SQLite directory lock.
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.

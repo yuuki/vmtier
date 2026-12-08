@@ -103,14 +103,6 @@ func sourceServer(t *testing.T, cfg Config, mode string) (*httptest.Server, *ato
 	}))
 	return s, calls
 }
-func localStore(t *testing.T) *objectstore.Local {
-	t.Helper()
-	s, e := objectstore.NewLocal(t.TempDir(), 64<<20)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return s
-}
 func TestAgeAndSafetyValidation(t *testing.T) {
 	cfg := baseConfig("http://localhost:8481")
 	if e := cfg.Validate(testNow); e != nil {
@@ -128,47 +120,117 @@ func TestAgeAndSafetyValidation(t *testing.T) {
 		})
 	}
 }
-func TestRunCommitAndIdempotentRestart(t *testing.T) {
+
+// oneWindowNow is a pass time at which exactly one window of baseConfig is old
+// enough to archive: [cfg.StartMS, cfg.EndMS), the window sourceServer serves.
+var oneWindowNow = testNow.Add(-time.Hour)
+
+// restartedArchiver shares the stores of a but none of its retry deadlines,
+// as a restarted process does.
+func restartedArchiver(a *Archiver, cfg Config) *Archiver {
+	return &Archiver{Store: a.Store, Catalog: a.Catalog, Config: cfg}
+}
+
+// requireCoverage fails unless the catalog holds the given number of
+// publications and every stream's coverage ends at end.
+func requireCoverage(t *testing.T, repo catalog.Repository, generation uint64, end int64) {
+	t.Helper()
+	state, err := repo.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Generation != generation {
+		t.Fatalf("generation %d, want %d", state.Generation, generation)
+	}
+	for _, stream := range state.Coverage {
+		if stream.End != end {
+			t.Fatalf("coverage of %s/%s ends at %d, want %d", stream.Tenant, stream.SourceID, stream.End, end)
+		}
+	}
+}
+
+// pendingObjects counts the ledger's recorded keys that no window references.
+func pendingObjects(t *testing.T, repo catalog.Repository) int64 {
+	t.Helper()
+	counts, err := repo.UnpublishedObjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Retired != 0 || counts.Deleting != 0 || counts.Foreign != 0 {
+		t.Fatalf("unexpected ledger states: %+v", counts)
+	}
+	return counts.Pending
+}
+
+// requireFreshKeys fails if a published key of the tenant belongs to an
+// earlier attempt, or if nothing is published.
+func requireFreshKeys(t *testing.T, repo catalog.Repository, cfg Config, earlier map[string]int) {
+	t.Helper()
+	published := publishedObjects(t, repo, cfg, cfg.Tenants[0])
+	if len(published) == 0 {
+		t.Fatal("nothing was published")
+	}
+	for _, key := range published {
+		if _, reused := earlier[key]; reused {
+			t.Fatalf("publication reused the key %s of an earlier attempt", key)
+		}
+	}
+}
+
+func TestRunPassCommitAndIdempotentRestart(t *testing.T) {
 	cfg := baseConfig("")
 	server, calls := sourceServer(t, cfg, "")
 	defer server.Close()
 	cfg.Sources[0].URL = server.URL
-	store := localStore(t)
-	controls := localCatalog(t)
+	a, path := newSQLiteArchiver(t, cfg)
 	ctx := context.Background()
-	r, e := Run(ctx, store, controls, cfg, testNow)
+	r, e := a.RunPass(ctx, oneWindowNow)
 	if e != nil {
 		t.Fatal(e)
 	}
 	if r.CommittedWindows != 1 || r.Samples != 3 || r.Entries != 1 {
 		t.Fatalf("unexpected result %+v", r)
 	}
-	m, _, e := catalog.Load(ctx, controls)
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
+	plan, e := a.Catalog.Select(ctx, catalog.Selection{Tenant: "7:3", Start: cfg.StartMS, End: cfg.EndMS})
 	if e != nil {
 		t.Fatal(e)
 	}
-	if m.Generation != 1 || len(m.Entries) != 1 {
-		t.Fatal(m)
+	if plan.Generation != 1 || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 1 {
+		t.Fatalf("unexpected publication %+v", plan)
 	}
-	e0 := m.Entries[0]
-	b, e := store.Get(ctx, e0.IndexKey)
+	w0 := plan.Windows[0]
+	b, e := a.Store.Get(ctx, w0.Packs[0].IndexKey)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if pack.Sum(b) != e0.IndexSHA256 {
+	if pack.Sum(b) != w0.Packs[0].IndexSHA256 {
 		t.Fatal("index checksum not bound")
 	}
-	if e0.Start != cfg.StartMS || e0.End != cfg.EndMS {
+	if w0.Start != cfg.StartMS || w0.End != cfg.EndMS || w0.Tenant != "7:3" || w0.SourceID != "hot-a" {
 		t.Fatal("coverage differs")
 	}
+	if pendingObjects(t, a.Catalog) != 0 {
+		t.Fatal("publication left ledger records")
+	}
 	before := calls.Load()
-	r, e = Run(ctx, store, controls, cfg, testNow)
+	if e = a.Catalog.Close(); e != nil {
+		t.Fatal(e)
+	}
+	db, e := catalog.OpenSQLite(ctx, path, "archive-test")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r.SkippedWindows != 1 || calls.Load() != before {
+	defer db.Close()
+	puts := a.Store.(*objectstore.Local).Stats().Puts
+	r, e = (&Archiver{Store: a.Store, Catalog: db, Config: cfg}).RunPass(ctx, oneWindowNow)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if r.CommittedWindows != 0 || calls.Load() != before || a.Store.(*objectstore.Local).Stats().Puts != puts {
 		t.Fatal("restart reexported committed window")
 	}
+	requireCoverage(t, db, 1, cfg.EndMS)
 }
 func TestFailureNeverAdvancesCoverage(t *testing.T) {
 	for _, mode := range []string{"truncated", "record-boundary", "partial", "bad-count"} {
@@ -177,14 +239,18 @@ func TestFailureNeverAdvancesCoverage(t *testing.T) {
 			s, _ := sourceServer(t, cfg, mode)
 			defer s.Close()
 			cfg.Sources[0].URL = s.URL
-			store := localStore(t)
-			controls := localCatalog(t)
-			if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
-				t.Fatal("failure accepted")
+			a, _ := newSQLiteArchiver(t, cfg)
+			r, e := a.RunPass(context.Background(), oneWindowNow)
+			if e == nil || r.CommittedWindows != 0 {
+				t.Fatalf("failure accepted: %+v %v", r, e)
 			}
-			m, _, e := catalog.Load(context.Background(), controls)
-			if e != nil || len(m.Entries) != 0 {
-				t.Fatalf("coverage advanced: %+v, %v", m, e)
+			requireCoverage(t, a.Catalog, 0, cfg.CoverageStart)
+			if published := publishedObjects(t, a.Catalog, cfg, "7:3"); len(published) != 0 {
+				t.Fatalf("coverage advanced: %v", published)
+			}
+			// Whatever the attempt uploaded stays a recorded, unpublished orphan.
+			if puts := a.Store.(*objectstore.Local).Stats().Puts; pendingObjects(t, a.Catalog) < int64(puts) {
+				t.Fatalf("%d uploads are not all recorded in the ledger", puts)
 			}
 		})
 	}
@@ -194,56 +260,91 @@ func TestEmptyWindowCommitsVerifiedCoverage(t *testing.T) {
 	s, calls := sourceServer(t, cfg, "empty")
 	defer s.Close()
 	cfg.Sources[0].URL = s.URL
-	store := localStore(t)
-	controls := localCatalog(t)
-	r, e := Run(context.Background(), store, controls, cfg, testNow)
+	a, _ := newSQLiteArchiver(t, cfg)
+	r, e := a.RunPass(context.Background(), oneWindowNow)
 	if e != nil {
 		t.Fatal(e)
 	}
+	// The export and all three independent checks ran for the empty window.
 	if r.Samples != 0 || r.CommittedWindows != 1 || calls.Load() != 4 {
 		t.Fatalf("empty coverage not fully verified %+v calls=%d", r, calls.Load())
 	}
+	requireCoverage(t, a.Catalog, 1, cfg.EndMS)
 }
 func TestCrashRecovery(t *testing.T) {
-	for _, stage := range []string{"exported", "uploaded", "verified", "committed"} {
+	for _, stage := range []string{"uploaded", "exported", "verified", "committed"} {
 		t.Run(stage, func(t *testing.T) {
 			cfg := baseConfig("")
-			s, _ := sourceServer(t, cfg, "")
+			s, calls := sourceServer(t, cfg, "")
 			defer s.Close()
 			cfg.Sources[0].URL = s.URL
-			store := localStore(t)
-			controls := localCatalog(t)
+			reached := false
 			cfg.Hook = func(got string) error {
 				if got == stage {
+					reached = true
 					return errors.New("simulated stop")
 				}
 				return nil
 			}
-			if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
+			a, path := newSQLiteArchiver(t, cfg)
+			blobs := &observedBlobs{BlobStore: a.Store, puts: map[string]int{}}
+			a.Store = blobs
+			ctx := context.Background()
+			r, e := a.RunPass(ctx, oneWindowNow)
+			if e == nil || !reached {
 				t.Fatal("hook failure not returned")
 			}
-			m, _, e := catalog.Load(context.Background(), controls)
-			if e != nil {
-				t.Fatal(e)
+			committed := stage == "committed"
+			var generation uint64
+			end, orphans := cfg.CoverageStart, int64(2)
+			if committed {
+				generation, end, orphans = 1, cfg.EndMS, 0
 			}
-			expected := 0
-			if stage == "committed" {
-				expected = 1
+			if r.CommittedWindows != int(generation) {
+				t.Fatalf("incorrect result before recovery: %+v", r)
 			}
-			if len(m.Entries) != expected {
+			requireCoverage(t, a.Catalog, generation, end)
+			if got := len(publishedObjects(t, a.Catalog, cfg, "7:3")); got != int(generation)*2 {
 				t.Fatal("incorrect publication before recovery")
 			}
-			cfg.Hook = nil
-			r, e := Run(context.Background(), store, controls, cfg, testNow)
+			// The crashed attempt uploaded its pack; every key is in the ledger.
+			crashed := blobs.snapshot()
+			if len(crashed) != 2 || pendingObjects(t, a.Catalog) != orphans {
+				t.Fatalf("crashed attempt: uploads %v, ledger %d, want %d", crashed, pendingObjects(t, a.Catalog), orphans)
+			}
+			before := calls.Load()
+			if e = a.Catalog.Close(); e != nil {
+				t.Fatal(e)
+			}
+			db, e := catalog.OpenSQLite(ctx, path, "archive-test")
 			if e != nil {
 				t.Fatal(e)
 			}
-			if stage == "committed" && r.SkippedWindows != 1 {
-				t.Fatal("committed recovery did not use checkpoint")
+			defer db.Close()
+			cfg.Hook = nil
+			r, e = (&Archiver{Store: blobs, Catalog: db, Config: cfg}).RunPass(ctx, oneWindowNow)
+			if e != nil {
+				t.Fatal(e)
 			}
-			m, _, e = catalog.Load(context.Background(), controls)
-			if e != nil || len(m.Entries) != 1 || m.Generation != 1 {
-				t.Fatalf("bad resumed generation %+v %v", m, e)
+			if committed {
+				if r.CommittedWindows != 0 || calls.Load() != before || len(blobs.snapshot()) != 2 {
+					t.Fatal("committed recovery did not use checkpoint")
+				}
+			} else {
+				if r.CommittedWindows != 1 || r.Samples != 3 {
+					t.Fatalf("recovery did not publish the window: %+v", r)
+				}
+				// The retry used fresh keys; the crashed attempt stays an orphan.
+				requireFreshKeys(t, db, cfg, crashed)
+				for key, n := range blobs.snapshot() {
+					if n != 1 {
+						t.Fatalf("key %s was written %d times", key, n)
+					}
+				}
+			}
+			requireCoverage(t, db, 1, cfg.EndMS)
+			if pendingObjects(t, db) != orphans {
+				t.Fatalf("ledger holds %d unpublished keys, want %d", pendingObjects(t, db), orphans)
 			}
 		})
 	}
@@ -277,78 +378,121 @@ func (s faultBlobs) Get(c context.Context, k string) ([]byte, error) {
 	return b, e
 }
 
+// faultCatalog injects one fault into every publication transaction.
 type faultCatalog struct {
-	catalog.Store
+	catalog.Repository
 	stage string
 }
 
-func (s faultCatalog) Publish(c context.Context, expected uint64, next *catalog.Manifest) error {
-	if s.stage == "conflict" {
-		return catalog.ErrConflict
+func (c faultCatalog) PublishWindow(ctx context.Context, expected uint64, p catalog.Publication) (uint64, error) {
+	if c.stage == "conflict" {
+		return expected, catalog.ErrConflict
 	}
-	e := s.Store.Publish(c, expected, next)
-	if e == nil && s.stage == "ambiguous" {
-		return errors.New("response lost after publication")
+	next, e := c.Repository.PublishWindow(ctx, expected, p)
+	if e == nil && c.stage == "ambiguous" {
+		return expected, errors.New("response lost after publication")
 	}
-	return e
+	return next, e
 }
 func TestObjectFailuresAndAmbiguousCommit(t *testing.T) {
 	for _, stage := range []string{"put", "ambiguous-put", "get", "corrupt", "conflict", "ambiguous"} {
 		t.Run(stage, func(t *testing.T) {
 			cfg := baseConfig("")
-			s, _ := sourceServer(t, cfg, "")
+			s, calls := sourceServer(t, cfg, "")
 			defer s.Close()
 			cfg.Sources[0].URL = s.URL
-			store := localStore(t)
-			controls := localCatalog(t)
-			if _, e := Run(context.Background(), faultBlobs{store, stage}, faultCatalog{controls, stage}, cfg, testNow); e == nil {
-				t.Fatal("expected failure")
+			a, _ := newSQLiteArchiver(t, cfg)
+			store, repo := a.Store, a.Catalog
+			// The outer observer also sees the keys of PUTs that fail.
+			attempted := &observedBlobs{BlobStore: faultBlobs{store, stage}, puts: map[string]int{}}
+			a.Store, a.Catalog = attempted, faultCatalog{repo, stage}
+			ctx := context.Background()
+			r, e := a.RunPass(ctx, oneWindowNow)
+			if e == nil || r.CommittedWindows != 0 {
+				t.Fatalf("expected failure: %+v %v", r, e)
 			}
-			m, _, e := catalog.Load(context.Background(), controls)
-			if e != nil {
-				t.Fatal(e)
+			if stage == "conflict" && !errors.Is(e, catalog.ErrConflict) {
+				t.Fatalf("conflict was not reported: %v", e)
 			}
-			expected := 0
+			var generation uint64
+			end, orphans := cfg.CoverageStart, int64(2)
 			if stage == "ambiguous" {
-				expected = 1
+				generation, end, orphans = 1, cfg.EndMS, 0
 			}
-			if len(m.Entries) != expected {
+			requireCoverage(t, repo, generation, end)
+			if got := len(publishedObjects(t, repo, cfg, "7:3")); got != int(generation)*2 {
 				t.Fatal("unexpected publication")
 			}
-			r, e := Run(context.Background(), store, controls, cfg, testNow)
+			// Both keys were recorded before the first PUT, whatever failed later.
+			if pendingObjects(t, repo) != orphans {
+				t.Fatalf("ledger holds %d unpublished keys, want %d", pendingObjects(t, repo), orphans)
+			}
+			before := calls.Load()
+			retried := &observedBlobs{BlobStore: store, puts: map[string]int{}}
+			r, e = (&Archiver{Store: retried, Catalog: repo, Config: cfg}).RunPass(ctx, oneWindowNow)
 			if e != nil {
 				t.Fatal(e)
 			}
-			if stage == "ambiguous" && r.SkippedWindows != 1 {
-				t.Fatal("ambiguous commit failed recovery")
+			if stage == "ambiguous" {
+				// The retry reloads coverage first and finds the window committed.
+				if r.CommittedWindows != 0 || calls.Load() != before || len(retried.snapshot()) != 0 {
+					t.Fatal("ambiguous commit failed recovery")
+				}
+			} else {
+				if r.CommittedWindows != 1 || len(retried.snapshot()) != 2 {
+					t.Fatalf("retry did not publish: %+v", r)
+				}
+				requireFreshKeys(t, repo, cfg, attempted.snapshot())
+			}
+			requireCoverage(t, repo, 1, cfg.EndMS)
+			if pendingObjects(t, repo) != orphans {
+				t.Fatalf("retry changed the failed attempt's ledger records: %d, want %d", pendingObjects(t, repo), orphans)
 			}
 		})
 	}
 }
 
-func TestIncompleteSourceSetAndTopologyChange(t *testing.T) {
+// Streams advance independently, but a tenant is covered only as far as its
+// least advanced source: a source that cannot be archived holds the tenant's
+// coverage back, and a changed source endpoint is refused before any export.
+func TestIncompleteSourceSetAndSourceEndpointChange(t *testing.T) {
 	cfg := baseConfig("")
-	s, _ := sourceServer(t, cfg, "")
+	s, calls := sourceServer(t, cfg, "")
 	defer s.Close()
 	cfg.Sources[0].URL = s.URL
-	store := localStore(t)
-	controls := localCatalog(t)
-	goodSource := cfg.Sources[0]
 	cfg.Sources = append(cfg.Sources, Source{"missing", "http://127.0.0.1:1"})
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
-		t.Fatal("missing source accepted")
+	a, _ := newSQLiteArchiver(t, cfg)
+	ctx := context.Background()
+	r, e := a.RunPass(ctx, oneWindowNow)
+	if e == nil || r.CommittedWindows != 1 {
+		t.Fatalf("missing source accepted: %+v %v", r, e)
 	}
-	m, _, _ := catalog.Load(context.Background(), controls)
-	if len(m.Entries) > 0 {
-		t.Fatal("partial source set published")
+	state, e := a.Catalog.Status(ctx)
+	if e != nil || state.Generation != 1 {
+		t.Fatalf("unexpected publications: %+v %v", state, e)
 	}
-	cfg.Sources = []Source{goodSource}
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e != nil {
-		t.Fatal(e)
+	for _, stream := range state.Coverage {
+		want := cfg.CoverageStart
+		if stream.SourceID == "hot-a" {
+			want = cfg.EndMS
+		}
+		if stream.End != want {
+			t.Fatalf("wrong stream advanced: %+v", stream)
+		}
 	}
-	cfg.Sources[0].URL += "/changed"
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
-		t.Fatal("topology fingerprint change accepted")
+	plan, e := a.Catalog.Select(ctx, catalog.Selection{Tenant: "7:3", Start: cfg.StartMS, End: cfg.EndMS})
+	if e != nil || plan.CoverageEnd != cfg.CoverageStart {
+		t.Fatalf("partial source set published as tenant coverage: %+v %v", plan, e)
+	}
+	before := calls.Load()
+	changed := cfg
+	changed.Sources = append([]Source{}, cfg.Sources...)
+	changed.Sources[0].URL += "/changed"
+	if _, e = restartedArchiver(a, changed).RunPass(ctx, testNow); e == nil || !strings.Contains(e.Error(), "catalog contract differs") {
+		t.Fatalf("source endpoint change accepted: %v", e)
+	}
+	if calls.Load() != before {
+		t.Fatal("changed source endpoint was exported")
 	}
 }
 func TestCountVerifierDedupAndStale(t *testing.T) {
@@ -384,14 +528,17 @@ func TestCountVerifierDedupAndStale(t *testing.T) {
 			b = append(b, name...)
 			b = encoding.MarshalUint32(b, uint32(len(payload)))
 			b = append(b, payload...)
-			idx, data, err := pack.Build(bytes.NewReader(b), pack.Tenant{}, cfg.StartMS, cfg.EndMS, pack.Limits{})
-			if err != nil {
+			// Collect the samples as the archive pipeline does for a window.
+			verifier := newWindowVerifier(nil, cfg.StartMS, cfg.EndMS)
+			build := func(maxSamples int) error {
+				_, err := pack.BuildPacksMeasured(bytes.NewReader(b), pack.Tenant{}, cfg.StartMS, cfg.EndMS, pack.Limits{}, catalog.MaxPacksPerWindow, maxSamples, verifier.addPack)
+				return err
+			}
+			if err := build(100); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := extractSamples(idx, data, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
+			verifier.deduplicate()
+			rows := verifier.samples
 			if len(rows) != 1 {
 				t.Fatalf("unexpected series count: %d", len(rows))
 			}
@@ -403,75 +550,54 @@ func TestCountVerifierDedupAndStale(t *testing.T) {
 					t.Fatalf("wrong duplicate winner: got %v, want %v", samples[0].value, tc.winner)
 				}
 			}
-			counts, err := sampleCounts(idx, data, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, got := range counts {
+			for _, got := range countsOf(rows) {
 				if got != tc.counts {
 					t.Fatalf("dedup stale mismatch: got %+v, want %+v", got, tc.counts)
 				}
 			}
-			if _, err = sampleCounts(idx, data, 1); err == nil {
+			if err := build(1); err == nil {
 				t.Fatal("verification expansion bound ignored")
 			}
 		})
 	}
 }
 
-func TestFixedTenantSetAndWindowAlignment(t *testing.T) {
+// A catalog's contract fixes the tenant set, the coverage origin and the
+// window; a configuration that the stored contract does not cover is refused
+// before any export.
+func TestTenantSetAndWindowAlignmentChangesRejected(t *testing.T) {
 	cfg := baseConfig("")
-	s, _ := sourceServer(t, cfg, "")
+	s, calls := sourceServer(t, cfg, "")
 	defer s.Close()
 	cfg.Sources[0].URL = s.URL
-	store := localStore(t)
-	controls := localCatalog(t)
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e != nil {
+	a, _ := newSQLiteArchiver(t, cfg)
+	ctx := context.Background()
+	if _, e := a.RunPass(ctx, oneWindowNow); e != nil {
 		t.Fatal(e)
 	}
-	cfg.Tenants = append(cfg.Tenants, "9:0")
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
-		t.Fatal("changed tenant set accepted")
-	}
-	cfg.Tenants = []string{"7:3"}
-	cfg.StartMS++
-	if _, e := Run(context.Background(), store, controls, cfg, testNow); e == nil {
-		t.Fatal("overlapping window alignment accepted")
-	}
-}
-
-func localCatalog(t *testing.T) *catalog.Local {
-	t.Helper()
-	s, e := catalog.NewLocal(t.TempDir(), "archive-tests", true)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return s
-}
-
-// slowReadCatalog delays every catalog read, as a slow catalog service would.
-type slowReadCatalog struct {
-	catalog.Store
-	delay time.Duration
-}
-
-func (c slowReadCatalog) Read(ctx context.Context) (*catalog.Manifest, error) {
-	time.Sleep(c.delay)
-	return c.Store.Read(ctx)
-}
-
-func TestRunCountsCatalogLoadAgainstRetention(t *testing.T) {
-	cfg := baseConfig("")
-	server, calls := sourceServer(t, cfg, "")
-	defer server.Close()
-	cfg.Sources[0].URL = server.URL
-	// The window leaves the safety margin 50ms after testNow.
-	cfg.Retention = 4*time.Hour + 50*time.Millisecond
-	controls := slowReadCatalog{Store: localCatalog(t), delay: 100 * time.Millisecond}
-	if _, err := Run(context.Background(), localStore(t), controls, cfg, testNow); err == nil {
-		t.Fatal("safety margin that elapsed during the catalog load accepted")
-	}
-	if calls.Load() != 0 {
-		t.Fatal("window exported after its safety margin elapsed")
+	before := calls.Load()
+	puts := a.Store.(*objectstore.Local).Stats().Puts
+	for name, tc := range map[string]struct {
+		mutate func(*Config)
+		reason string
+	}{
+		"added tenant":      {func(c *Config) { c.Tenants = append([]string{}, "7:3", "9:0") }, "catalog contract differs"},
+		"misaligned origin": {func(c *Config) { c.CoverageStart++ }, "window aligned"},
+		"shifted origin":    {func(c *Config) { c.CoverageStart += c.Window.Milliseconds() }, "catalog contract differs"},
+		"changed window":    {func(c *Config) { c.Window /= 2 }, "catalog contract differs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := cfg
+			tc.mutate(&changed)
+			// A later pass time makes the next window eligible, so only the
+			// contract check prevents an export.
+			if _, e := restartedArchiver(a, changed).RunPass(ctx, testNow); e == nil || !strings.Contains(e.Error(), tc.reason) {
+				t.Fatalf("changed configuration accepted: %v", e)
+			}
+			if calls.Load() != before || a.Store.(*objectstore.Local).Stats().Puts != puts {
+				t.Fatal("refused configuration exported or uploaded")
+			}
+			requireCoverage(t, a.Catalog, 1, cfg.EndMS)
+		})
 	}
 }

@@ -21,10 +21,10 @@ class PackageEvidenceTest(unittest.TestCase):
             root = Path(temporary)
             cache_dir = root / '.cache'
             files = {
-                'ci-local/results.json': b'{"status":"passed"}\n',
-                'ci-local/objects-offline/tenants/1:2/attempts/a.json': b'\x00\xffpayload\n',
-                'ci-local/.hidden': b'hidden evidence',
-                'ci-s3/vmselect.log': b'partial log before suite failure\n',
+                'ci-serve-local/results.json': b'{"status":"passed"}\n',
+                'ci-serve-local/objects-offline/tenants/1:2/attempts/a.json': b'\x00\xffpayload\n',
+                'ci-serve-local/.hidden': b'hidden evidence',
+                'ci-serve-s3/vmselect.log': b'partial log before suite failure\n',
                 'unrelated/not-evidence': b'not part of the artifact',
             }
             for name, contents in files.items():
@@ -32,19 +32,19 @@ class PackageEvidenceTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(contents)
             # A suite may have made its work directory but produced no files.
-            (cache_dir / 'ci-serve-local').mkdir()
+            (cache_dir / 'ci-recovery-local').mkdir()
             archive_path = self.run_packager(cache_dir)
             self.assertNotIn(':', archive_path.name)
             with tarfile.open(archive_path) as archive:
                 names = archive.getnames()
-                self.assertIn('ci-serve-local', names)
+                self.assertIn('ci-recovery-local', names)
                 self.assertFalse(any(name.startswith('unrelated') for name in names))
                 archive.extractall(root / 'extracted', filter='data')
             for name, contents in files.items():
                 self.assertEqual((cache_dir / name).read_bytes(), contents)
                 if name.startswith('ci-'):
                     self.assertEqual((root / 'extracted' / name).read_bytes(), contents)
-            self.assertFalse((cache_dir / 'ci-serve-s3').exists())
+            self.assertFalse((cache_dir / 'ci-postgres-ha').exists())
 
     def test_missing_work_directories_produce_uploadable_empty_archive(self):
         with tempfile.TemporaryDirectory() as temporary:

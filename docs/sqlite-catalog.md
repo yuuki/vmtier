@@ -6,14 +6,12 @@ remain offline during import and its old supervisor must stay disabled afterward
 
 SQLite is the catalog backend for the single-owner [`serve` runtime](serve.md).
 The service owns the repository, archive scheduler, and read RPC gateway for its
-lifetime. Catalog initialization, import, backup, restore, inspection, and payload
+lifetime. Catalog initialization, backup, restore, inspection, and payload
 verification are **offline operations**: stop `serve` before opening its state
 directory with another command.
 
 Use `catalog.type="sqlite"` with an explicit state path and ID for `serve`, `status`,
-and `verify`. `legacy archive` and `legacy gateway` reject SQLite configurations; they
-remain part of the legacy JSON v2 deployment. The catalog HTTP service also remains
-a JSON v2 tool. SQLite has no public catalog HTTP API.
+and `verify`. SQLite has no catalog HTTP API.
 
 The [stage 1 validation](sqlite-catalog-validation.md) records the original repository
 and offline-command checks. The [evidence index](evidence.md) links subsequent
@@ -29,7 +27,6 @@ work is tracked in the [first-release design](design.md).
 | Read the status and compare it with the configuration | `status -config FILE` | None |
 | Read a bounded reference plan | `plan -config FILE -tenant T -start MS -end MS` | None |
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
-| Migrate a stopped local JSON v2 catalog | `catalog import` | Required to validate indexes |
 | Create or restore a consistent backup | `catalog backup`, `catalog restore` | None |
 | Upgrade schema 1, 2 or 3 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
 | Add tenants or sources | [`catalog add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
@@ -46,7 +43,7 @@ inside configuration files.
 
 Catalogs and packs also pin the VM release and revision. A dependency upgrade to a
 new VM pin requires the [VM upgrade procedure](compatibility.md#codec-and-upgrades);
-SQLite backup/restore or JSON import does not change that compatibility contract.
+SQLite backup/restore does not change that compatibility contract.
 
 Use normal bootstrap/build commands. Bootstrap downloads and verifies the pinned
 `go-sqlite3 v1.14.53` module through the committed Go module checksums and
@@ -115,55 +112,15 @@ S3 requests; allow enough Hot headroom for maintenance and subsequent catch-up.
 Default selection caps are 4,096 windows, 4,096 packs, and 16 MiB of descriptors.
 Internal API maxima are 100,000 windows/packs and 64 MiB of plan budget. One window
 has at most 1,024 references, each subject to 64 MiB data / 16 MiB index limits.
-These are resource bounds, not performance guarantees. SQLite does not retain the
-old 10,000-entry archive lifetime limit.
+These are resource bounds, not performance guarantees.
 
-## Import JSON v2
+## Migrate a JSON v2 catalog
 
-Stop the old archiver and catalog service, retaining their state and objects for
-rollback. The importer reads the local v2 directory, not its HTTP API. Write the
-new SQLite service configuration first: here `serve.json` has
-`catalog.type="sqlite"`, `catalog.path=".state/imported-sqlite"` and
-`catalog.id="catalog-sqlite-002"`, and preserves the source's archive policy,
-tenants, sources and blob location. `-from-id` pins the source identity, and the
-configured policy must match the source. The destination must not exist, its
-parent must already exist, and its new ID must differ from the source ID.
-
-```sh
-mkdir -p .state
-.bin/vmtier catalog import -config serve.json \
-  -from .state/json-catalog -from-id OLD-JSON-ID
-.bin/vmtier status -config serve.json
-```
-
-The importer checks every referenced index's checksum, codec, tenant, and logical
-window, one index at a time. It records the index's data checksum/size without a full
-historical payload scrub. Existing objects are not rewritten. Each v2 entry becomes
-a one-pack window, including legacy zero-byte empty packs. SQLite generations count
-imported stream windows; they do not continue the old authority's generation counter.
-Coverage and references are the migration invariants.
-
-Unbound state, policy mismatch, gaps, bad indexes, and existing destinations fail.
-Staging remains private until the whole import succeeds. Gap repair and all-S3 v1
-migration are not automated. Keep the old writer stopped during the import: v2's
-file adapter does not provide a lifetime process lock.
-
-To cut over after inspection:
-
-1. Use the configuration of the import. It preserves the imported archive
-   contract and blob locator, including source IDs and URLs, tenants, timing,
-   coverage start, and object-store location.
-2. Keep the old writer stopped and start `vmtier serve -config FILE` against the
-   imported state. The scheduler resumes from each stream's committed coverage.
-   Missing eligible windows can be caught up only while Hot still provides them
-   within the configured retention safety margin.
-3. Check `/ready`, coverage, Cold-only queries, and Hot/Cold boundary queries before
-   switching the query frontend to the new listener or considering a retention
-   change. vmtier never changes Hot retention itself.
-
-If the old JSON deployment is resumed instead, the imported database is only a
-point-in-time snapshot. Import fresh state under a new ID before a later cutover.
-Retain the old authority and objects until rollback and recovery needs are resolved.
+This version cannot read a JSON v2 catalog. Import it with release `v0.1.0-rc.4`
+and then run `catalog upgrade` with the current binary, as
+[ADR 0017](adr/0017-remove-json-v2.md#migration-path) describes. A window from
+that import references one pack, which can be a zero-byte data pack for an empty
+window. These windows stay valid and readable.
 
 ## Offline backup and restore
 
@@ -266,11 +223,10 @@ upgrading the restored copy.
   Different content for a committed window and reuse of published keys are rejected.
 - Indexed, bounded tenant/time selection. The returned references outlive the short
   transaction because published objects are immutable and never deleted.
-- Offline v2 import, consistent backup, and restore to a fresh directory and new ID.
+- Consistent backup, and restore to a fresh directory and new ID.
 
-The repository deliberately does not implement the old whole-manifest `catalog.Store`
-interface. Its operations are `CreateSQLite`, `OpenSQLite`, `UpgradeSQLite`, `Status`,
-`PublishWindow`, `Select`, the object ledger, `ImportV2`, `Backup`, and `RestoreSQLite`. Publication assumes the caller
+The repository's operations are `CreateSQLite`, `OpenSQLite`, `UpgradeSQLite`, `Status`,
+`PublishWindow`, `Select`, the object ledger, `Backup`, and `RestoreSQLite`. Publication assumes the caller
 has verified source completeness and uploaded objects. The catalog does not contact
 VM or independently prove that an empty publication represents an empty source.
 

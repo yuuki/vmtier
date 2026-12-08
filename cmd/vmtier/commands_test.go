@@ -54,7 +54,7 @@ func TestHelpListsCommandsAndIsNotAFailure(t *testing.T) {
 		}
 	}
 	group := captureHelp(t, "catalog", "-h")
-	if !strings.Contains(group, "\n  catalog import -config FILE -from DIR -from-id ID [-timeout D]\n") || strings.Contains(group, "\n  serve") || strings.Contains(group, "\n  legacy") {
+	if !strings.Contains(group, "\n  catalog import -config FILE -from DIR -from-id ID [-timeout D]\n") || strings.Contains(group, "\n  serve") {
 		t.Fatalf("catalog usage:\n%s", group)
 	}
 	if flags := captureHelp(t, "catalog", "backup", "-h"); !strings.Contains(flags, "usage: vmtier catalog backup -config FILE -out DIR\n") || !strings.Contains(flags, "-out") || !strings.Contains(flags, "-config") {
@@ -91,8 +91,16 @@ func TestRemovedCommandsFailAndNameTheirReplacement(t *testing.T) {
 			}
 		}
 	}
+	// The names of the JSON v2 runtime have no replacement command.
+	for old := range removedCommands {
+		for _, args := range [][]string{{old}, {old, "-h"}, {old, "init", "-path", dir, "-id", "new"}, {old, "-config", "unused"}} {
+			if err := run(args); err == nil || errors.Is(err, flag.ErrHelp) || !strings.Contains(err.Error(), "JSON v2 runtime, which was removed") {
+				t.Fatalf("%v: %v", args, err)
+			}
+		}
+	}
 	// The JSON v2 authority used to be "catalog -path DIR -id ID".
-	if err := run([]string{"catalog", "-path", dir, "-id", "new"}); err == nil || !strings.Contains(err.Error(), "legacy catalog-server") {
+	if err := run([]string{"catalog", "-path", dir, "-id", "new"}); err == nil || !strings.Contains(err.Error(), "subcommand before its flags") {
 		t.Fatalf("old catalog authority: %v", err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -169,12 +177,11 @@ func TestSQLiteCatalogLifecycleUsesOnlyTheConfiguration(t *testing.T) {
 	}
 }
 
-// Every case runs against an initialized SQLite catalog and a committed JSON
-// v2 source, so that only the named defect can make the command fail.
+// Every case runs against an initialized SQLite catalog, so that only the
+// named defect can make the command fail.
 func TestCommandsRejectForeignFlagsAndBackends(t *testing.T) {
 	root := t.TempDir()
-	c, jsonFile := sqliteCLIConfig(t, root, false)
-	writeV2Fixture(t, c)
+	c, _ := sqliteCLIConfig(t, root, false)
 	file, dir := sqliteCatalogConfig(t, root, c, "sqlite", "sqlite-1")
 	if err := run([]string{"catalog", "init", "-config", file}); err != nil {
 		t.Fatal(err)
@@ -184,7 +191,6 @@ func TestCommandsRejectForeignFlagsAndBackends(t *testing.T) {
 	if err := run([]string{"catalog", "backup", "-config", file, "-out", backup}); err != nil {
 		t.Fatal(err)
 	}
-	const plan = "3600000"
 	for _, tc := range []struct {
 		want string
 		args []string
@@ -196,30 +202,14 @@ func TestCommandsRejectForeignFlagsAndBackends(t *testing.T) {
 		{"not defined: -start", []string{"verify", "-config", file, "-start", "1"}},
 		{"plan requires -tenant", []string{"plan", "-config", file}},
 		{"greater than -start", []string{"plan", "-config", file, "-tenant", "1:2", "-start", "2", "-end", "1"}},
-		{"does not support catalog.type=local", []string{"plan", "-config", jsonFile, "-tenant", "1:2", "-start", plan, "-end", "7200000"}},
 		{"not defined: -id", []string{"catalog", "init", "-config", newFile, "-id", "sqlite-new"}},
 		{"not defined: -backend", []string{"catalog", "init", "-config", newFile, "-backend", "sqlite"}},
-		{"legacy init", []string{"catalog", "init", "-config", jsonFile}},
-		{"does not support catalog.type=local", []string{"catalog", "upgrade", "-config", jsonFile}},
 		{"requires -out DIR", []string{"catalog", "backup", "-config", file}},
-		{"does not support catalog.type=local", []string{"catalog", "backup", "-config", jsonFile, "-out", filepath.Join(root, "other-backup")}},
 		{"requires -backup DIR", []string{"catalog", "restore", "-config", newFile}},
-		{"does not support catalog.type=local", []string{"catalog", "restore", "-config", jsonFile, "-backup", backup}},
-		{"requires -from DIR and -from-id ID", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path}},
-		{"requires -from DIR and -from-id ID", []string{"catalog", "import", "-config", newFile, "-from-id", c.Catalog.ID}},
-		{"new catalog ID", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path, "-from-id", "sqlite-new"}},
-		{"only to a PostgreSQL destination", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path, "-from-id", c.Catalog.ID, "-timeout", "1m"}},
-		{"does not support catalog.type=local", []string{"catalog", "import", "-config", jsonFile, "-from", c.Catalog.Path, "-from-id", "other"}},
-		{"requires -path DIR and -id ID", []string{"legacy", "init", "-id", "new"}},
-		{"not defined: -http", []string{"legacy", "init", "-path", newDir, "-id", "new", "-http", "127.0.0.1:0"}},
-		{"not defined: -backend", []string{"legacy", "init", "-path", newDir, "-id", "new", "-backend", "sqlite"}},
-		{"use vmtier serve", []string{"legacy", "archive", "-config", file}},
-		{"not defined: -listen", []string{"legacy", "archive", "-config", jsonFile, "-listen", "127.0.0.1:0"}},
-		{"use vmtier serve", []string{"legacy", "gateway", "-config", file}},
-		{"not defined: -start", []string{"legacy", "gateway", "-config", jsonFile, "-start", "1"}},
+		{"does not support catalog.type=sqlite", []string{"catalog", "import", "-config", newFile, "-from", dir, "-from-id", "sqlite-1"}},
+		{"JSON v2 runtime, which was removed", []string{"legacy", "init", "-path", newDir, "-id", "new"}},
 		{"version takes no arguments", []string{"version", "extra"}},
 		{"not defined: -config", []string{"version", "-config", file}},
-		{"subcommand before its flags", []string{"legacy", "-path", newDir, "-id", "new"}},
 	} {
 		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%v: want %q, got %v", tc.args, tc.want, err)
@@ -276,64 +266,5 @@ func TestStatusAndRestoreCompareTheConfiguration(t *testing.T) {
 		if _, err := os.Stat(restoredDir); !os.IsNotExist(err) {
 			t.Fatalf("rejected restore left state: %v", err)
 		}
-	}
-}
-
-func TestCatalogImportMovesV2IntoTheConfiguredSQLiteCatalog(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	c, _ := sqliteCLIConfig(t, root, false)
-	start, end, dataKey := writeV2Fixture(t, c)
-	file, dest := sqliteCatalogConfig(t, root, c, "sqlite", "imported")
-	if err := run([]string{"catalog", "import", "-config", file, "-from", c.Catalog.Path, "-from-id", "wrong-source"}); err == nil {
-		t.Fatal("import opened a source with another ID")
-	}
-	changed := c
-	changed.ArchiveAge = "4h"
-	changedFile, changedDest := sqliteCatalogConfig(t, root, changed, "changed", "imported")
-	if err := run([]string{"catalog", "import", "-config", changedFile, "-from", c.Catalog.Path, "-from-id", c.Catalog.ID}); err == nil {
-		t.Fatal("import accepted a different archive policy")
-	}
-	for _, dir := range []string{dest, changedDest} {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("rejected import left live state: %v", err)
-		}
-	}
-	if err := run([]string{"catalog", "import", "-config", file, "-from", c.Catalog.Path, "-from-id", c.Catalog.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"plan", "-config", file, "-tenant", "1:2", "-start", "3600000", "-end", "7200000"}); err != nil {
-		t.Fatal(err)
-	}
-	s, err := catalog.OpenSQLite(ctx, dest, "imported")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	plan, err := s.Select(ctx, catalog.Selection{Tenant: "1:2", Start: start, End: end})
-	if err != nil || plan.CoverageEnd != end || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 1 || plan.Windows[0].Packs[0].DataKey != dataKey {
-		t.Fatalf("imported window differs: %+v, %v", plan, err)
-	}
-}
-
-func TestLegacyGroupRunsJSONCatalogCommands(t *testing.T) {
-	root := t.TempDir()
-	c, file := sqliteCLIConfig(t, root, false)
-	init := []string{"legacy", "init", "-path", c.Catalog.Path, "-id", c.Catalog.ID}
-	if err := run([]string{"legacy", "catalog-server", "-path", c.Catalog.Path, "-id", c.Catalog.ID, "-http", "127.0.0.1:0"}); err == nil {
-		t.Fatal("missing state silently initialized")
-	}
-	if err := run(init); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(init); err == nil {
-		t.Fatal("existing catalog overwritten by initialization")
-	}
-	if err := run([]string{"legacy", "catalog-server", "-path", c.Catalog.Path, "-id", "wrong-id", "-http", "127.0.0.1:0"}); err == nil {
-		t.Fatal("wrong identity opened")
-	}
-	// status reads a JSON v2 catalog through the same configuration.
-	if err := run([]string{"status", "-config", file}); err != nil {
-		t.Fatal(err)
 	}
 }

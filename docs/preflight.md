@@ -27,9 +27,8 @@ representative interval satisfying the candidate policy at execution time. Both
 endpoints are required. One invocation accepts exactly one logical window and one
 configured tenant/source. Tenant and source flags may be omitted when each has
 only one configured value. Repeat for other busy streams/windows, including
-replicated or unusually large native records. The existing JSON v2 writer remains
-a single-pack pipeline; this command sizes the shared SQLite/PostgreSQL service
-archive pipeline.
+replicated or unusually large native records. This command sizes the shared
+SQLite/PostgreSQL service archive pipeline.
 
 The command uses `service.archive_timeout` as its complete attempt deadline
 (default two minutes). It does not offer larger pack or sample limits than the

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
+	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
@@ -92,16 +93,27 @@ func TestPhysicalSampleCapBeforeOracleDeduplication(t *testing.T) {
 	// Repeated native blocks consume the physical-sample budget even though the
 	// independent raw matrix contains only three deduplicated timestamps.
 	native = append(native, native[16:]...)
-	idx, data, err := pack.Build(bytes.NewReader(native), pack.Tenant{}, 1000, 2000, pack.Limits{})
-	if err != nil {
-		t.Fatal(err)
+	// Collect the samples as the archive pipeline does for a window.
+	build := func(maxSamples int) (map[string][]sample, error) {
+		verifier := newWindowVerifier(nil, 1000, 2000)
+		_, err := pack.BuildPacksMeasured(bytes.NewReader(native), pack.Tenant{}, 1000, 2000, pack.Limits{}, catalog.MaxPacksPerWindow, maxSamples, verifier.addPack)
+		verifier.deduplicate()
+		return verifier.samples, err
 	}
-	if _, err = extractSamples(idx, data, 4); err == nil {
+	if _, err := build(4); err == nil {
 		t.Fatal("replicated physical samples bypassed verifier bound")
 	}
-	rows, err := extractSamples(idx, data, 8)
+	// The cap counts every exported sample: two blocks of five, of which
+	// one each lies at the exclusive window end.
+	if _, err := build(9); err == nil {
+		t.Fatal("physical sample cap ignored samples outside the window")
+	}
+	rows, err := build(10)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("series: %d", len(rows))
 	}
 	for _, values := range rows {
 		if len(values) != 3 {

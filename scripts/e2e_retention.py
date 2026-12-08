@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in natural Hot retention transition validation against unmodified stock VM.
 
-Unlike the fast reconstructed-Hot suites (e2e.py, e2e_serve.py, e2e_recovery.py),
+Unlike the fast reconstructed-Hot suites (e2e_serve.py, e2e_recovery.py),
 this harness keeps one persistent stock vmstorage data directory running with a
 real -retentionPeriod (minimum 24h) while wall-clock time naturally expires an
 archived interval. No Hot storage replacement or production clock override is
@@ -31,7 +31,6 @@ from e2e_common import (
     Processes,
     api,
     assert_cold_excludes_young,
-    assert_no_legacy_catalog,
     assert_stream_totals,
     check_metadata,
     check_required_binaries,
@@ -700,7 +699,6 @@ class _RetentionE2ERunner:
             'exhausted_generation': self.initial_exhausted_snap['state']['generation'],
             'exhausted_coverage': self.initial_exhausted_snap['coverage'],
         }
-        assert_no_legacy_catalog(self.object_get)
         self.report['checks'].append(
             'initial SQLite archival publishes [start, expired_end) for main tenants and window 0 for exhausted-headroom tenant before retention advances')
 

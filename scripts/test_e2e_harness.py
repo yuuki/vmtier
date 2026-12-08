@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from e2e import Processes, assert_stream_totals, coverage_ranges, fixture_horizon
+from e2e_common import Processes, assert_stream_totals, coverage_ranges, fixture_horizon
 
 
 class CoverageTotalsTest(unittest.TestCase):

@@ -30,7 +30,6 @@ from e2e_common import (
     api,
     assert_cold_delete_unsupported,
     assert_cold_excludes_young,
-    assert_no_legacy_catalog,
     assert_stream_totals,
     check_metadata,
     check_required_binaries,
@@ -376,7 +375,6 @@ class _ServeE2ERunner:
             'pack': sum(len(self.object_get(p['data_key'])) for p in self.stable['packs']),
             'index': sum(len(self.object_get(p['index_key'])) for p in self.stable['packs']),
         }
-        assert_no_legacy_catalog(self.object_get)
 
     def _verify_ownership_and_cold_spike(self):
         # The supported offline APIs and a second daemon must honor lifetime ownership.
@@ -411,6 +409,7 @@ class _ServeE2ERunner:
         # These changes remain syntactically valid but violate the pinned authority.
         variants = [('archive_age', dict(self.cfg, archive_age=f'{self.age_ms + 60000}ms')),
                     ('lateness', dict(self.cfg, lateness='45m')),
+                    ('coverage-start', dict(self.cfg, coverage_start_ms=self.start + 3600000)),
                     ('source', dict(self.cfg, sources=[{'id': 'hot', 'url': f'http://127.0.0.1:{free_port()}'}]))]
         changed_store = dict(self.store)
         changed_store['path' if self.args.backend == 'local' else 'prefix'] = (
@@ -424,7 +423,7 @@ class _ServeE2ERunner:
             assert snapshot(self.database) == self.stable
         self.process = self.start_service('serve-restarted-after-hot-removal')
         assert snapshot(self.database) == self.stable and self.source_proxy.native_requests == self.exports
-        self.report['checks'].append('restart preserves coverage and avoids reexport; changed policy/source/blob locator/identity are rejected')
+        self.report['checks'].append('restart preserves coverage and avoids reexport; changed policy/coverage origin/source/blob locator/identity are rejected')
 
         self.top_select = free_port()
         start_tiered_select(self.procs, 'tiered-select', self.top_select,
@@ -554,6 +553,19 @@ class _ServeE2ERunner:
         self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
                                  self.work / 'verify-after-stop.log', self.env)
         self.report['checks'].append('clean shutdown releases ownership for offline backup/verify and leaves completed windows unchanged')
+        # The offline scrub must find the same damage that fails a query.
+        for label, content in [('missing', None), ('truncated', original[:8]),
+                               ('checksum', bytes([original[0] ^ 1]) + original[1:])]:
+            self.object_set(damaged_key, content)
+            try:
+                self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
+                                         self.work / f'verify-{label}.log', self.env, False)
+            finally:
+                self.object_set(damaged_key, original)
+        self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
+                                 self.work / 'verify-restored.log', self.env)
+        assert snapshot(self.database) == self.stable
+        self.report['checks'].append('offline verify fails on a missing/truncated/checksum-invalid payload and passes again on the restored bytes')
 
     def _verify_compaction(self):
         self.procs.command_stats([self.binary, 'compact', '-config', self.config_path, '-window', '2h', '-min-age', '0s'],

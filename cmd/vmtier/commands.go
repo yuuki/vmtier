@@ -39,11 +39,7 @@ func init() {
 		{"catalog add-streams", "-config FILE", "add the configuration's new tenants and sources", prefixed(runAddStreams)},
 		{"catalog backup", "-config FILE -out DIR", "back up a stopped SQLite catalog", runCatalogBackup},
 		{"catalog restore", "-config FILE -backup DIR", "restore a backup as the configured new SQLite catalog", runCatalogRestore},
-		{"catalog import", "-config FILE -from DIR -from-id ID [-timeout D]", "import a stopped catalog into the configured new catalog", runCatalogImport},
-		{"legacy init", "-path DIR -id ID", "create a JSON v2 catalog", runLegacyInit},
-		{"legacy catalog-server", "-path DIR -id ID [-http ADDR]", "run the JSON v2 catalog HTTP authority", runLegacyCatalogServer},
-		{"legacy archive", "-config FILE [-start MS -end MS]", "run one JSON v2 archive pass", runLegacyArchive},
-		{"legacy gateway", "-config FILE [-listen ADDR] [-http ADDR]", "run the JSON v2 read RPC", runLegacyGateway},
+		{"catalog import", "-config FILE -from DIR -from-id ID [-timeout D]", "import a stopped SQLite catalog into the configured new PostgreSQL catalog", runCatalogImport},
 		{"version", "", "print the build, schema and VM versions", runVersion},
 	}
 }
@@ -60,15 +56,13 @@ func runVersion(name string, args []string) error {
 	return nil
 }
 
-var commandGroups = []string{"catalog", "legacy"}
+var commandGroups = []string{"catalog"}
 
 // replacedCommands maps the one-level names from before ADR 0016, which no
 // longer exist, to what replaces them. It only improves the error message.
 var replacedCommands = map[string]string{
 	"inspect":                 "status",
-	"archive":                 "legacy archive",
-	"gateway":                 "legacy gateway",
-	"catalog-init":            "catalog init (legacy init for JSON v2)",
+	"catalog-init":            "catalog init",
 	"catalog-inspect":         "status (plan for a query plan)",
 	"catalog-upgrade":         "catalog upgrade",
 	"catalog-backup":          "catalog backup",
@@ -77,6 +71,10 @@ var replacedCommands = map[string]string{
 	"catalog-import-postgres": "catalog import",
 	"catalog-add-streams":     "catalog add-streams",
 }
+
+// removedCommands are the names of the JSON v2 runtime, which ADR 0017
+// removed without a replacement command. It only improves the error message.
+var removedCommands = map[string]bool{"legacy": true, "archive": true, "gateway": true}
 
 // helpOutput receives the usage that -h requests.
 var helpOutput io.Writer = os.Stdout
@@ -156,11 +154,7 @@ func run(args []string) error {
 			return flag.ErrHelp
 		}
 		if strings.HasPrefix(rest[0], "-") {
-			hint := ""
-			if group == "catalog" {
-				hint = "; the JSON v2 authority is vmtier legacy catalog-server"
-			}
-			return fmt.Errorf("%s requires a subcommand before its flags; vmtier %s -h lists them%s", group, group, hint)
+			return fmt.Errorf("%s requires a subcommand before its flags; vmtier %s -h lists them", group, group)
 		}
 		name, rest = group+" "+rest[0], rest[1:]
 	}
@@ -168,6 +162,9 @@ func run(args []string) error {
 		if c.name == name {
 			return c.run(name, rest)
 		}
+	}
+	if removedCommands[name] {
+		return fmt.Errorf("%s belonged to the JSON v2 runtime, which was removed; vmtier serve archives and serves a SQLite or PostgreSQL catalog", name)
 	}
 	if replacement, ok := replacedCommands[name]; ok {
 		return fmt.Errorf("%s was replaced by vmtier %s", name, replacement)
@@ -204,9 +201,6 @@ func errBackend(name string, c *config.Config, supported string) error {
 // openStoredCatalog opens the SQLite or PostgreSQL catalog that c names,
 // without comparing the stored contract with c.
 func openStoredCatalog(name string, c *config.Config) (context.Context, context.CancelFunc, catalog.Repository, error) {
-	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
-		return nil, nil, nil, errBackend(name, c, "sqlite or postgres")
-	}
 	ctx, stop := signalContext()
 	// A SQLite open checks the whole database file and has no deadline, as in
 	// serve; an online PostgreSQL read is bounded.
@@ -231,9 +225,6 @@ func runStatus(name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
-		return runConfiguredOperation("inspect", c, configuredOptions{})
-	}
 	ctx, closeCatalog, db, err := openStoredCatalog(name, c)
 	if err != nil {
 		return err
@@ -254,7 +245,7 @@ func runVerifyCommand(name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runConfiguredOperation("verify", c, configuredOptions{})
+	return runConfiguredOperation("verify", c)
 }
 
 func runPlan(name string, args []string) error {
@@ -297,7 +288,7 @@ func runCatalogInit(name string, args []string) error {
 	case "postgres":
 		return initializePostgres(ctx, c)
 	}
-	return errBackend(name, c, "sqlite or postgres (vmtier legacy init creates a JSON v2 catalog)")
+	return errBackend(name, c, "sqlite or postgres")
 }
 
 func runCatalogUpgrade(name string, args []string) error {
@@ -362,18 +353,20 @@ func runCatalogRestore(name string, args []string) error {
 	return restoreSQLite(ctx, *backup, c.Catalog.Path, c.Catalog.ID)
 }
 
-// runCatalogImport imports a stopped catalog into the new catalog of the
-// configuration: a JSON v2 directory into SQLite, or a SQLite directory into
-// PostgreSQL.
+// runCatalogImport imports a stopped SQLite catalog into the new PostgreSQL
+// catalog of the configuration.
 func runCatalogImport(name string, args []string) error {
 	fs, file := configFlags(name)
 	opt := postgresImportOptions{}
-	fs.StringVar(&opt.from, "from", "", "stopped source catalog directory (JSON v2 for a SQLite destination, SQLite for PostgreSQL)")
+	fs.StringVar(&opt.from, "from", "", "stopped source SQLite catalog directory")
 	fs.StringVar(&opt.sourceID, "from-id", "", "catalog ID of the source")
-	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "maximum import duration to PostgreSQL (positive, at most 24h)")
+	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "maximum import duration (positive, at most 24h)")
 	c, err := readConfigFlags(fs, file, args)
 	if err != nil {
 		return err
+	}
+	if c.Catalog.Type != "postgres" {
+		return errBackend(name, c, "postgres (the destination of a SQLite catalog)")
 	}
 	if opt.from == "" || opt.sourceID == "" {
 		return errors.New("catalog import requires -from DIR and -from-id ID")
@@ -381,78 +374,8 @@ func runCatalogImport(name string, args []string) error {
 	if opt.sourceID == c.Catalog.ID {
 		return errors.New("catalog import requires a new catalog ID in the configuration")
 	}
-	timeoutSet := false
-	fs.Visit(func(f *flag.Flag) { timeoutSet = timeoutSet || f.Name == "timeout" })
-	switch c.Catalog.Type {
-	case "sqlite":
-		if timeoutSet {
-			return errors.New("catalog import -timeout applies only to a PostgreSQL destination")
-		}
-		ctx, stop := signalContext()
-		defer stop()
-		return importSQLite(ctx, c, opt.from, opt.sourceID, c.Catalog.Path, c.Catalog.ID)
-	case "postgres":
-		if err := validateImportTimeout(opt.timeout); err != nil {
-			return err
-		}
-		return importPostgres(c, opt)
-	}
-	return errBackend(name, c, "sqlite or postgres")
-}
-
-func legacyCatalogFlags(name string, args []string, server bool) (catalogOptions, error) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	var opt catalogOptions
-	fs.StringVar(&opt.path, "path", "", "persistent local catalog directory")
-	fs.StringVar(&opt.id, "id", "", "pinned catalog identity")
-	if server {
-		fs.StringVar(&opt.addr, "http", "127.0.0.1:8491", "catalog API listener (trusted network)")
-	}
-	if err := parseFlags(fs, args); err != nil {
-		return opt, err
-	}
-	if fs.NArg() != 0 || opt.path == "" || opt.id == "" {
-		return opt, fmt.Errorf("%s requires -path DIR and -id ID, with no positional arguments", name)
-	}
-	return opt, nil
-}
-
-func runLegacyInit(name string, args []string) error {
-	opt, err := legacyCatalogFlags(name, args, false)
-	if err != nil {
+	if err := validateImportTimeout(opt.timeout); err != nil {
 		return err
 	}
-	return runJSONCatalog(true, opt)
-}
-
-func runLegacyCatalogServer(name string, args []string) error {
-	opt, err := legacyCatalogFlags(name, args, true)
-	if err != nil {
-		return err
-	}
-	return runJSONCatalog(false, opt)
-}
-
-func runLegacyArchive(name string, args []string) error {
-	fs, file := configFlags(name)
-	var opt configuredOptions
-	fs.Int64Var(&opt.start, "start", 0, "inclusive epoch milliseconds")
-	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds")
-	c, err := readConfigFlags(fs, file, args)
-	if err != nil {
-		return err
-	}
-	return runConfiguredOperation("archive", c, opt)
-}
-
-func runLegacyGateway(name string, args []string) error {
-	fs, file := configFlags(name)
-	var opt configuredOptions
-	fs.StringVar(&opt.listen, "listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
-	fs.StringVar(&opt.httpAddr, "http", "127.0.0.1:8490", "health and metrics listener")
-	c, err := readConfigFlags(fs, file, args)
-	if err != nil {
-		return err
-	}
-	return runConfiguredOperation("gateway", c, opt)
+	return importPostgres(c, opt)
 }

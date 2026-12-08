@@ -9,8 +9,6 @@ vmselect. Its deployment model has deliberate trust boundaries, documented in
 - The vmselect RPC listener is not an authentication boundary. Run it on a
   trusted network and authorize tenants at the HTTP entry point of stock
   vmselect.
-- The legacy JSON v2 catalog HTTP API is an internal API with one shared bearer
-  token; put it behind authenticated TLS.
 - The catalog (SQLite directory or PostgreSQL database) is authoritative, and
   object contents are verified against the SHA-256 checksums it records.
 

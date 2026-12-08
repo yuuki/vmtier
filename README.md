@@ -112,7 +112,6 @@ See [guarantees and limits](docs/limits.md) before deployment.
 - [Architecture and source map](docs/architecture.md).
 - [Testing](docs/testing.md), [releases](docs/releasing.md), [contributing](CONTRIBUTING.md),
   and [security reporting](SECURITY.md).
-- [Legacy JSON v2 deployment](docs/legacy-json-v2.md).
 
 Licensed under [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and
 [third-party notices](THIRD_PARTY_NOTICES.md) for dependency attribution.

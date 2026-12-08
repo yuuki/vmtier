@@ -182,23 +182,6 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// verifiedExport exports one window as a single pack and verifies it.
-func verifiedExport(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64) (*pack.Index, []byte, uint64, error) {
-	idx, data, err := export(ctx, cfg, source, tenant, start, end)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
-	}
-	samples, err := extractSamples(idx, data, cfg.MaxSamples)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	total, err := verifySamples(ctx, cfg, source, tenant, start, end, samples)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return idx, data, total, nil
-}
-
 // A fresh attempt namespace prevents a retry from modifying published objects.
 // A non-nil record runs before the first PUT, outside any catalog transaction,
 // with the exact lengths that the PUTs will store.
