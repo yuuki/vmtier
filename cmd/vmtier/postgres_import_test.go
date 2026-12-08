@@ -117,6 +117,41 @@ func TestPostgresCLIImportsStoppedSQLiteWithoutBlobAccess(t *testing.T) {
 	}
 }
 
+func TestCatalogImportMovesStoppedSQLiteIntoTheConfiguredPostgres(t *testing.T) {
+	ctx, c, file, dsn := postgresCLIConfig(t)
+	dir, source := postgresImportCLISource(t, ctx, c)
+	before, err := source.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"catalog", "import", "-config", file, "-from", dir, "-from-id", "wrong-source"},
+		{"catalog", "import", "-config", file, "-from", dir, "-from-id", c.Catalog.ID},
+		{"catalog", "import", "-config", file, "-from", dir, "-from-id", "sqlite-source", "-timeout", "25h"},
+	} {
+		if err := run(args); err == nil {
+			t.Fatalf("import accepted %v", args)
+		}
+		assertPostgresImportDestinationMissing(t, ctx, dsn, c.Catalog.ID)
+	}
+	output, err := capturePostgresImport(t, []string{"catalog", "import", "-config", file, "-from", dir, "-from-id", "sqlite-source", "-timeout", "1m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported catalog.Status
+	if err := json.Unmarshal(output, &reported); err != nil {
+		t.Fatalf("import did not print JSON catalog status: %v", err)
+	}
+	want := before
+	want.ID, want.SchemaVersion = c.Catalog.ID, catalog.PostgreSQLSchemaVersion
+	if !reflect.DeepEqual(reported, want) {
+		t.Fatalf("import reported different metadata: got=%+v want=%+v", reported, want)
+	}
+}
+
 func TestPostgresCLIImportRefusesLiveSQLiteOwner(t *testing.T) {
 	ctx, c, file, dsn := postgresCLIConfig(t)
 	dir, _ := postgresImportCLISource(t, ctx, c)

@@ -29,7 +29,7 @@ func runServeCommand(args []string) error {
 	file := fs.String("config", "", "SQLite or PostgreSQL service configuration")
 	listen := fs.String("listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
 	httpAddr := fs.String("http", "127.0.0.1:8490", "health and metrics listener")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *file == "" {

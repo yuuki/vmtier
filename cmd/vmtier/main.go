@@ -27,35 +27,11 @@ import (
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	if err := run(os.Args[1:]); err != nil {
+	err := run(os.Args[1:])
+	// A request for help has printed the usage and is not a failure.
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		slog.Error("vmtier failed", "error", err)
 		os.Exit(1)
-	}
-}
-func run(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: vmtier serve|archive|preflight|gateway|inspect|verify -config FILE; catalog-init|catalog|catalog-inspect|catalog-import|catalog-import-postgres|catalog-backup|catalog-restore|catalog-upgrade|catalog-add-streams; version")
-	}
-	switch args[0] {
-	case "preflight":
-		return runPreflightCommand(args)
-	case "serve":
-		return runServeCommand(args)
-	case "catalog-import-postgres":
-		return runPostgresImport(args)
-	case "catalog-add-streams":
-		return runAddStreams(args)
-	case "catalog-inspect", "catalog-import", "catalog-backup", "catalog-restore", "catalog-upgrade":
-		return runCatalogMaintenance(args)
-	case "catalog", "catalog-init":
-		return runCatalog(args)
-	case "version":
-		writeVersion(os.Stdout, currentBuild())
-		return nil
-	case "archive", "gateway", "inspect", "verify":
-		return runConfigured(args)
-	default:
-		return fmt.Errorf("unsupported operation %q; writes/deletes/backfill/GC are not implemented", args[0])
 	}
 }
 
@@ -72,7 +48,7 @@ func parseConfiguredOptions(args []string) (configuredOptions, error) {
 	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds")
 	fs.StringVar(&opt.listen, "listen", "127.0.0.1:8489", "trusted vmselect RPC listener")
 	fs.StringVar(&opt.httpAddr, "http", "127.0.0.1:8490", "health and metrics listener")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return opt, err
 	}
 	if fs.NArg() != 0 {
@@ -81,9 +57,7 @@ func parseConfiguredOptions(args []string) (configuredOptions, error) {
 	return opt, nil
 }
 
-// runConfigured runs the operations configured by -config FILE. A SQLite
-// catalog supports only offline inspect and verify, and a PostgreSQL catalog
-// only online inspect and verify.
+// runConfigured runs a deprecated one-level operation configured by -config FILE.
 func runConfigured(args []string) error {
 	opt, err := parseConfiguredOptions(args)
 	if err != nil {
@@ -93,15 +67,22 @@ func runConfigured(args []string) error {
 	if err != nil {
 		return err
 	}
+	return runConfiguredOperation(args[0], c, opt)
+}
+
+// runConfiguredOperation runs inspect, verify, archive or gateway on the
+// configured catalog. A SQLite catalog supports only offline inspect and
+// verify, and a PostgreSQL catalog only online inspect and verify.
+func runConfiguredOperation(operation string, c *config.Config, opt configuredOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if c.Catalog.Type == "sqlite" {
-		return runSQLiteOffline(ctx, args[0], c)
+		return runSQLiteOffline(ctx, operation, c)
 	}
 	if c.Catalog.Type == "postgres" {
-		return runPostgresMaintenance(ctx, args[0], c)
+		return runPostgresMaintenance(ctx, operation, c)
 	}
-	return runJSONConfigured(ctx, args[0], c, opt)
+	return runJSONConfigured(ctx, operation, c, opt)
 }
 
 func runJSONConfigured(ctx context.Context, operation string, c *config.Config, opt configuredOptions) error {
@@ -348,7 +329,7 @@ func parseCatalogOptions(args []string) (catalogOptions, error) {
 	fs.StringVar(&opt.backend, "backend", "json", "catalog-init backend: json, sqlite or postgres")
 	fs.StringVar(&opt.configuration, "config", "", "validated policy/blob configuration for catalog initialization")
 	fs.StringVar(&opt.addr, "http", "127.0.0.1:8491", "catalog API listener (trusted network)")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return opt, err
 	}
 	opt.narg = fs.NArg()
@@ -375,7 +356,11 @@ func runCatalog(args []string) error {
 	if args[0] == "catalog-init" && opt.backend == "sqlite" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return initializeSQLite(ctx, opt.configuration, opt.path, opt.id)
+		c, err := config.Read(opt.configuration)
+		if err != nil {
+			return err
+		}
+		return initializeSQLite(ctx, c, opt.path, opt.id)
 	}
 	if opt.backend != "json" || opt.configuration != "" {
 		return errors.New("only catalog-init supports -backend sqlite -config FILE; the catalog HTTP service uses JSON v2")

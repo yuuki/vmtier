@@ -105,16 +105,17 @@ func TestSQLiteCommandsRejectMissingStateAndBadArguments(t *testing.T) {
 	}
 }
 
-func TestSQLiteCLIImportsV2AndSelectsCommittedWindow(t *testing.T) {
+// writeV2Fixture commits one window with an empty pack to a new JSON v2
+// catalog at c.Catalog.Path and returns the window and its data key.
+func writeV2Fixture(t *testing.T, c config.Config) (start, end int64, dataKey string) {
+	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	c, file := sqliteCLIConfig(t, root, false)
 	legacy, err := catalog.NewLocal(c.Catalog.Path, c.Catalog.ID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	contract, _ := sqliteConfiguration(&c)
-	start, end := c.CoverageStart, c.CoverageStart+contract.WindowMS
+	start, end = c.CoverageStart, c.CoverageStart+contract.WindowMS
 	// An empty export still has a complete native header and a verified index.
 	native := vmencoding.MarshalInt64(nil, start)
 	native = vmencoding.MarshalInt64(native, end-1)
@@ -148,6 +149,14 @@ func TestSQLiteCLIImportsV2AndSelectsCommittedWindow(t *testing.T) {
 	if err = legacy.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return start, end, dataKey
+}
+
+func TestSQLiteCLIImportsV2AndSelectsCommittedWindow(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	c, file := sqliteCLIConfig(t, root, false)
+	start, end, dataKey := writeV2Fixture(t, c)
 	dest := filepath.Join(root, "sqlite")
 	args := []string{"catalog-import", "-from", c.Catalog.Path, "-config", file, "-path", dest, "-id", "imported"}
 	// A changed policy cannot silently reinterpret the legacy coverage.

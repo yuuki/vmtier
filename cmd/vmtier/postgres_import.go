@@ -28,16 +28,20 @@ func parsePostgresImportOptions(args []string) (postgresImportOptions, error) {
 	fs.StringVar(&opt.from, "from", "", "stopped SQLite catalog directory")
 	fs.StringVar(&opt.sourceID, "source-id", "", "expected SQLite catalog ID")
 	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "maximum metadata import duration (positive, at most 24h)")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return opt, err
 	}
 	if fs.NArg() != 0 || opt.file == "" || opt.from == "" || opt.sourceID == "" {
 		return opt, errors.New("catalog-import-postgres requires -config FILE -from SQLITE_DIRECTORY -source-id ID, with no positional arguments")
 	}
-	if opt.timeout <= 0 || opt.timeout > 24*time.Hour {
-		return opt, errors.New("catalog-import-postgres timeout must be positive and at most 24h")
+	return opt, validateImportTimeout(opt.timeout)
+}
+
+func validateImportTimeout(timeout time.Duration) error {
+	if timeout <= 0 || timeout > 24*time.Hour {
+		return errors.New("catalog import timeout must be positive and at most 24h")
 	}
-	return opt, nil
+	return nil
 }
 
 func validatePostgresImportSource(ctx context.Context, source *catalog.SQLite, c *config.Config) error {
@@ -70,6 +74,12 @@ func runPostgresImport(args []string) error {
 	if c.Catalog.Type != "postgres" {
 		return errors.New("catalog-import-postgres requires catalog.type=postgres")
 	}
+	return importPostgres(c, opt)
+}
+
+// importPostgres imports the stopped SQLite catalog of opt into the fresh
+// PostgreSQL catalog that c configures.
+func importPostgres(c *config.Config, opt postgresImportOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, opt.timeout)

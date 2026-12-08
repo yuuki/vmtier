@@ -21,7 +21,7 @@ import (
 func runAddStreams(args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	file := fs.String("config", "", "configuration listing the existing and the new tenants and sources")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *file == "" {

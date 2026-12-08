@@ -16,11 +16,7 @@ import (
 )
 
 // SQLite management is offline and refuses a directory owned by serve.
-func initializeSQLite(ctx context.Context, file, dir, id string) error {
-	c, err := config.Read(file)
-	if err != nil {
-		return err
-	}
+func initializeSQLite(ctx context.Context, c *config.Config, dir, id string) error {
 	contract, blob := sqliteConfiguration(c)
 	s, err := catalog.CreateSQLite(ctx, dir, id, contract, blob)
 	if err != nil {
@@ -54,7 +50,7 @@ func runCatalogMaintenance(args []string) error {
 	if err := f.define(fs, args[0]); err != nil {
 		return err
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if *backend == "postgres" {
@@ -82,7 +78,11 @@ func runSQLiteMaintenance(ctx context.Context, operation, path, id string, f mai
 		if f.from == "" || f.configuration == "" {
 			return errors.New("catalog-import requires -from and -config")
 		}
-		return importSQLite(ctx, f.configuration, f.from, path, id)
+		c, err := config.Read(f.configuration)
+		if err != nil {
+			return err
+		}
+		return importSQLite(ctx, c, f.from, c.Catalog.ID, path, id)
 	case "catalog-restore":
 		if f.backup == "" {
 			return errors.New("catalog-restore requires -backup and a new -id")
@@ -207,13 +207,11 @@ func inspectSQLite(ctx context.Context, dir, id string, q planQuery) error {
 	return inspectRepository(ctx, s, q)
 }
 
-func importSQLite(ctx context.Context, file, from, dest, id string) error {
-	c, err := config.Read(file)
-	if err != nil {
-		return err
-	}
+// importSQLite imports the stopped JSON v2 catalog directory from, whose ID
+// must be sourceID, into a new SQLite catalog id at dest.
+func importSQLite(ctx context.Context, c *config.Config, from, sourceID, dest, id string) error {
 	// The supplied ID pins the stopped source; no HTTP source is contacted.
-	legacy, err := catalog.NewLocal(from, c.Catalog.ID, false)
+	legacy, err := catalog.NewLocal(from, sourceID, false)
 	if err != nil {
 		return err
 	}
@@ -230,7 +228,7 @@ func importSQLite(ctx context.Context, file, from, dest, id string) error {
 		return errors.New("source catalog contract differs from configured policy; refusing import")
 	}
 	if id == m.ID {
-		return errors.New("catalog-import requires a new catalog ID")
+		return errors.New("catalog import requires a new catalog ID")
 	}
 	blobs, err := c.OpenBlobs()
 	if err != nil {
