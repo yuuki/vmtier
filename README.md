@@ -13,8 +13,9 @@ Apache-2.0-licensed project, not an official VictoriaMetrics product.
 
 **Status: under development.** `vmtier serve` supports a single-owner SQLite
 deployment or a PostgreSQL catalog with multiple Cold read gateways and one
-leased, fenced archiver. Local differential, recovery, and HA tests are available;
-real Sakura Object Storage, natural retention expiry, and release qualification remain open.
+leased, fenced archiver. Local differential, recovery, opt-in natural Hot
+retention, and HA tests are available; real Sakura Object Storage, external
+ingress lateness, and release qualification remain open.
 See [validation evidence](docs/evidence.md) for measured scope and provenance.
 
 Compatibility is pinned to **VictoriaMetrics OSS v1.156.0-cluster**, commit

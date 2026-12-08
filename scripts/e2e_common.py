@@ -469,24 +469,33 @@ class SourceProxy:
 
 
 class Cluster:
-    def __init__(self, processes, name, replicas):
+    def __init__(self, processes, name, replicas, retention_period='30d'):
         self.processes, self.name, self.replicas = processes, name, replicas
+        self.retention_period = retention_period
         self.storage_http = [free_port() for _ in range(replicas)]
         self.storage_write = [free_port() for _ in range(replicas)]
         self.storage_read = [free_port() for _ in range(replicas)]
         self.insert, self.select = free_port(), free_port()
         self.procs = []
+        self.storage_dirs = []
+        self.storage_procs = []
 
     def start(self, generation):
+        self.storage_dirs = []
+        self.storage_procs = []
         for i in range(self.replicas):
             name = f'{self.name}-storage-{i}-{generation}'
-            self.procs.append(self.processes.start(name, [ROOT / '.bin/vmstorage',
+            data_dir = self.processes.work / name
+            proc = self.processes.start(name, [ROOT / '.bin/vmstorage',
                 f'-httpListenAddr=127.0.0.1:{self.storage_http[i]}',
                 f'-vminsertAddr=127.0.0.1:{self.storage_write[i]}',
                 f'-vmselectAddr=127.0.0.1:{self.storage_read[i]}',
-                f'-storageDataPath={self.processes.work / name}', '-retentionPeriod=30d',
+                f'-storageDataPath={data_dir}', f'-retentionPeriod={self.retention_period}',
                 '-dedup.minScrapeInterval=1ms', '-inmemoryDataFlushInterval=1s',
-                '-memory.allowedBytes=128MiB'], f'http://127.0.0.1:{self.storage_http[i]}/health'))
+                '-memory.allowedBytes=128MiB'], f'http://127.0.0.1:{self.storage_http[i]}/health')
+            self.procs.append(proc)
+            self.storage_dirs.append(data_dir)
+            self.storage_procs.append(proc)
         self.procs.append(self.processes.start(f'{self.name}-insert-{generation}', [ROOT / '.bin/vminsert',
             f'-httpListenAddr=127.0.0.1:{self.insert}',
             '-storageNode=' + ','.join(f'127.0.0.1:{p}' for p in self.storage_write),
@@ -504,6 +513,7 @@ class Cluster:
         for p in reversed(self.procs):
             self.processes.stop(p)
         self.procs.clear()
+        self.storage_procs.clear()
 
 
 def start_select(processes, name, port, nodes, labels_api_duration=None):
