@@ -278,11 +278,11 @@ func (p *Postgres) retireWindowsTx(ctx context.Context, retention time.Duration,
 	if err = tx.QueryRowContext(ctx, `SELECT `+postgresNowMS).Scan(&now); err != nil {
 		return 0, err
 	}
-	last, ok := retirementBound(state.Contract, now, retention)
+	before, ok := retirementBound(state.Contract, now, retention)
 	if !ok {
 		return 0, nil
 	}
-	windows, err := p.retiredWindows(ctx, tx, last, limit)
+	windows, err := p.retiredWindows(ctx, tx, before, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -300,13 +300,14 @@ func (p *Postgres) retireWindowsTx(ctx context.Context, retention time.Duration,
 	if len(windows) == 0 {
 		return 0, nil
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+p.table("catalog_state")+` SET retired_windows=retired_windows+$1 WHERE singleton=1`, len(windows)); err != nil {
+	retiredBase := retiredBaseWindowCount(state.Contract, windows)
+	if _, err = tx.ExecContext(ctx, `UPDATE `+p.table("catalog_state")+` SET retired_windows=retired_windows+$1 WHERE singleton=1`, retiredBase); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	return len(windows), nil
+	return int(retiredBase), nil
 }
 
 func (p *Postgres) applyRetirements(ctx context.Context, tx *sql.Tx, windows []retiredWindow, starts map[string]int64, incarnation string) error {
@@ -349,10 +350,11 @@ func (p *Postgres) settleAfterRetirement(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// retiredWindows reads up to limit windows that start at or before last,
-// oldest first, through the start index.
-func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, last int64, limit int) ([]retiredWindow, error) {
-	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE start_ms<=$1 ORDER BY start_ms,tenant,source_id LIMIT $2`, last, limit)
+// retiredWindows reads up to limit windows that end at or before before,
+// oldest end first, through the end-time index. Within any stream spans are
+// contiguous and non-overlapping, so end order equals start order.
+func (p *Postgres) retiredWindows(ctx context.Context, tx *sql.Tx, before int64, limit int) ([]retiredWindow, error) {
+	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM `+p.table("windows")+` WHERE end_ms<=$1 ORDER BY end_ms,start_ms,tenant,source_id LIMIT $2`, before, limit)
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack

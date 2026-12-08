@@ -42,11 +42,24 @@ func validateRetirement(retention time.Duration, limit int) error {
 	return nil
 }
 
-// retirementBound is the latest window start that a retirement at nowMS may
-// remove, and false when the boundary has not passed the coverage origin.
+// retirementBound returns the exclusive window end at or before which Cold
+// retention retires windows at nowMS, and false when the boundary has not
+// passed the coverage origin. A compacted span [start,end) is retired only once
+// its entire interval lies at or before this boundary, so coverage.start_ms
+// never exceeds RetentionBoundary (spec/lean, retention_complete).
 func retirementBound(c Contract, nowMS int64, retention time.Duration) (int64, bool) {
 	before := RetentionBoundary(nowMS, retention.Milliseconds(), c.WindowMS)
-	return before - c.WindowMS, before > c.CoverageStart
+	return before, before > c.CoverageStart
+}
+
+// retiredBaseWindowCount returns the number of base contract windows covered
+// by windows, for catalog_state.retired_windows and retention metrics.
+func retiredBaseWindowCount(c Contract, windows []retiredWindow) int64 {
+	var total int64
+	for _, w := range windows {
+		total += (w.end - w.start) / c.WindowMS
+	}
+	return total
 }
 
 // retiredWindow is a stored window chosen for retirement.

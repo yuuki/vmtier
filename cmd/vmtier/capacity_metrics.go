@@ -91,6 +91,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	if stats != nil {
 		stats.windowFailures.write(w)
 		stats.orphanGC.write(w)
+		stats.compaction.write(w)
 		memory := stats.archiveMemory.Snapshot()
 		fmt.Fprintf(w, "vmtier_archive_verifier_bytes %d\nvmtier_archive_verifier_peak_bytes %d\nvmtier_archive_pack_bytes %d\nvmtier_archive_pack_peak_bytes %d\n", memory.VerifierBytes, memory.VerifierPeakBytes, memory.PackBytes, memory.PackPeakBytes)
 	}

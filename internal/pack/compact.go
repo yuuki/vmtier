@@ -1,0 +1,288 @@
+package pack
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+
+	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
+	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+)
+
+// maxCompactedBlockRows matches stock VictoriaMetrics' default block row count
+// and stays below the pinned portable decoder bound (maxRows = 16384).
+const maxCompactedBlockRows = 8192
+
+// DecimalSample is one clipped sample in VictoriaMetrics' native decimal
+// representation (Value * 10^Scale, or a decimal special sentinel such as
+// StaleNaN or Inf). Carrying the original (Value, Scale) avoids lossy
+// decimal -> float64 -> decimal re-approximation during compaction.
+type DecimalSample struct {
+	Timestamp int64
+	Value     int64
+	Scale     int16
+}
+
+// Float64 converts the sample to the exact float64 value that stock
+// VictoriaMetrics serves for this portable block row.
+func (s DecimalSample) Float64() float64 {
+	return decimal.ToFloat(s.Value, s.Scale)
+}
+
+// DecimalSampleFromFloat converts a float64 (including decimal.StaleNaN and
+// Inf) into VM's decimal representation. Tests and synthetic fixtures use it;
+// production compaction extracts DecimalSample directly from source blocks.
+func DecimalSampleFromFloat(ts int64, f float64) DecimalSample {
+	v, scale := decimal.FromFloat(f)
+	return DecimalSample{Timestamp: ts, Value: v, Scale: scale}
+}
+
+// CompactedSeries holds one series' clipped, deduplicated samples for a
+// compacted logical span [start, end). Samples must have non-decreasing
+// timestamps inside [start, end).
+type CompactedSeries struct {
+	Labels     map[string]string
+	NativeName []byte
+	Samples    []DecimalSample
+}
+
+// ExtractBlockSamples verifies a single pack block and returns its rows
+// clipped to [idx.Start, idx.End) in VM's native decimal representation.
+func ExtractBlockSamples(idx *Index, seriesIndex, blockIndex int, data []byte) ([]DecimalSample, error) {
+	_, b, err := selectBlockRef(idx, seriesIndex, blockIndex)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != b.Length || b.Length > 1<<20 || Sum(data) != b.SHA256 {
+		return nil, errors.New("block length or checksum mismatch")
+	}
+	pb, err := decodePortable(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(pb.ts) != b.Rows || pb.ts[0] != b.MinTimestamp || pb.ts[len(pb.ts)-1] != b.MaxTimestamp {
+		return nil, errors.New("block directory disagrees with payload")
+	}
+	lo := sort.Search(len(pb.ts), func(i int) bool { return pb.ts[i] >= idx.Start })
+	hi := sort.Search(len(pb.ts), func(i int) bool { return pb.ts[i] >= idx.End })
+	if lo == hi {
+		return nil, nil
+	}
+	out := make([]DecimalSample, hi-lo)
+	for i := lo; i < hi; i++ {
+		out[i-lo] = DecimalSample{Timestamp: pb.ts[i], Value: pb.values[i], Scale: pb.scale}
+	}
+	return out, nil
+}
+
+// BuildCompactedPacks encodes clipped, deduplicated series for [start, end)
+// into one or more format-v1 packs, rotating within limits and maxPacks.
+// Every emitted block is round-trip verified through the pinned portable
+// decoder so scale calibration or block-size limits never alter a sample.
+// An empty series slice emits no packs.
+func BuildCompactedPacks(tenant Tenant, start, end int64, series []CompactedSeries, limits Limits, maxPacks int, emit func(*Index, []byte) error) (BuildStats, error) {
+	var stats BuildStats
+	l, err := limits.normalized()
+	if err != nil {
+		return stats, err
+	}
+	if start >= end || maxPacks < 1 || maxPacks > 1024 || emit == nil {
+		return stats, errors.New("invalid compacted pack coverage, callback, or pack bounds")
+	}
+	ordered, err := prepareCompactedSeries(tenant, start, end, series, l)
+	if err != nil {
+		return stats, err
+	}
+	if len(ordered) == 0 {
+		return stats, nil
+	}
+	rot := &packRotation{
+		tenant:   tenant,
+		start:    start,
+		end:      end,
+		limits:   l,
+		maxPacks: maxPacks,
+		emit:     emit,
+		stats:    &stats,
+	}
+	rot.builder = rot.newBuilder()
+	for _, item := range ordered {
+		blocks, err := encodeCompactedBlocks(item.series.Samples, l.MaxBlockBytes)
+		if err != nil {
+			return stats, fmt.Errorf("encode compacted series: %w", err)
+		}
+		for _, blk := range blocks {
+			stats.PhysicalSamples += blk.ref.Rows
+			stats.Records++
+			stats.NativeInputBytes += blk.ref.Length
+			if err := rot.place(item.key, item.series.Labels, item.series.NativeName, blk.payload, blk.ref); err != nil {
+				return stats, err
+			}
+		}
+	}
+	if err := rot.flush(); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+type preparedCompactedSeries struct {
+	key    string
+	series CompactedSeries
+}
+
+func prepareCompactedSeries(tenant Tenant, start, end int64, series []CompactedSeries, l Limits) ([]preparedCompactedSeries, error) {
+	seen := make(map[string][]byte, len(series))
+	out := make([]preparedCompactedSeries, 0, len(series))
+	for _, s := range series {
+		if len(s.Samples) == 0 {
+			continue
+		}
+		lb, err := validateSeries(Series{Labels: s.Labels, NativeName: s.NativeName}, tenant, l)
+		if err != nil {
+			return nil, err
+		}
+		key := string(lb)
+		if prev, dup := seen[key]; dup {
+			if !bytes.Equal(prev, s.NativeName) {
+				return nil, errors.New("inconsistent native name ordering for identical labels")
+			}
+			return nil, errors.New("duplicate compacted series entry")
+		}
+		seen[key] = s.NativeName
+		if err := validateCompactedSamples(start, end, s.Samples); err != nil {
+			return nil, err
+		}
+		out = append(out, preparedCompactedSeries{key: key, series: s})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
+	return out, nil
+}
+
+func validateCompactedSamples(start, end int64, samples []DecimalSample) error {
+	for i, s := range samples {
+		if s.Timestamp < start || s.Timestamp >= end {
+			return errors.New("compacted sample timestamp outside target span")
+		}
+		if i > 0 && s.Timestamp < samples[i-1].Timestamp {
+			return errors.New("compacted sample timestamps are not ordered")
+		}
+		f := s.Float64()
+		if math.IsNaN(f) && !decimal.IsStaleNaN(f) {
+			return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
+		}
+	}
+	return nil
+}
+
+type encodedPortableBlock struct {
+	payload []byte
+	ref     BlockRef
+}
+
+// encodeCompactedBlocks encodes one series' ordered samples into portable
+// blocks of at most maxCompactedBlockRows rows and maxBlockBytes bytes. Any
+// chunk whose decimal calibration would round a sample or exceed maxBlockBytes
+// is split until every decoded sample matches bit-for-bit.
+func encodeCompactedBlocks(samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
+	var out []encodedPortableBlock
+	for lo := 0; lo < len(samples); lo += maxCompactedBlockRows {
+		hi := min(lo+maxCompactedBlockRows, len(samples))
+		var err error
+		out, err = appendLosslessPortableBlocks(out, samples[lo:hi], maxBlockBytes)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func appendLosslessPortableBlocks(out []encodedPortableBlock, samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
+	payload, ok, err := tryEncodePortableBlock(samples, maxBlockBytes)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		ref := BlockRef{
+			Length:       int64(len(payload)),
+			MinTimestamp: samples[0].Timestamp,
+			MaxTimestamp: samples[len(samples)-1].Timestamp,
+			Rows:         len(samples),
+			SHA256:       Sum(payload),
+		}
+		return append(out, encodedPortableBlock{payload: payload, ref: ref}), nil
+	}
+	if len(samples) <= 1 {
+		return nil, errors.New("single sample cannot be encoded losslessly within block limits")
+	}
+	mid := len(samples) / 2
+	out, err = appendLosslessPortableBlocks(out, samples[:mid], maxBlockBytes)
+	if err != nil {
+		return nil, err
+	}
+	return appendLosslessPortableBlocks(out, samples[mid:], maxBlockBytes)
+}
+
+// tryEncodePortableBlock calibrates samples onto a single VM decimal scale,
+// marshals them as one portable block, and verifies through decodePortable
+// that every timestamp and float64 value round-trips bit-for-bit within
+// maxBlockBytes. It returns ok=false when splitting the chunk can resolve a
+// size or decimal-scale mismatch.
+func tryEncodePortableBlock(samples []DecimalSample, maxBlockBytes int64) ([]byte, bool, error) {
+	ts := make([]int64, len(samples))
+	vals := make([]int64, len(samples))
+	scale := samples[0].Scale
+	sameScale := true
+	for i, s := range samples {
+		ts[i] = s.Timestamp
+		vals[i] = s.Value
+		if s.Scale != scale {
+			sameScale = false
+		}
+	}
+	if !sameScale {
+		scale = samples[0].Scale
+		for i := 1; i < len(samples); i++ {
+			scale = decimal.CalibrateScale(vals[:i], scale, vals[i:i+1], samples[i].Scale)
+		}
+	}
+	var b storage.Block
+	b.Init(&storage.TSID{}, ts, vals, scale, 64)
+	payload := b.MarshalPortable(nil)
+	if int64(len(payload)) > maxBlockBytes {
+		return nil, false, nil
+	}
+	pb, err := decodePortable(payload)
+	if err != nil {
+		return nil, false, fmt.Errorf("round-trip decode portable block: %w", err)
+	}
+	if len(pb.ts) != len(samples) {
+		return nil, false, nil
+	}
+	decoded := decimal.AppendDecimalToFloat(nil, pb.values, pb.scale)
+	for i, s := range samples {
+		if pb.ts[i] != s.Timestamp || !sameCompactedValue(decoded[i], s.Float64()) {
+			return nil, false, nil
+		}
+	}
+	return payload, true, nil
+}
+
+func sameCompactedValue(a, b float64) bool {
+	if math.IsNaN(a) || math.IsNaN(b) {
+		return decimal.IsStaleNaN(a) && decimal.IsStaleNaN(b)
+	}
+	if a == 0 && b == 0 {
+		return true
+	}
+	return math.Float64bits(a) == math.Float64bits(b)
+}
+
+// CanonicalSeriesKey returns the canonical JSON encoding of labels used to
+// identify a series dictionary entry across packs.
+func CanonicalSeriesKey(labels map[string]string) ([]byte, error) {
+	return json.Marshal(labels)
+}

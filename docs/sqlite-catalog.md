@@ -223,35 +223,36 @@ then upgrade in place:
 
 ```sh
 old-vmtier catalog-backup -path .state/catalog-sqlite -id sakura-serve-001 \
-  -out .state/backups/before-schema-3
+  -out .state/backups/before-schema-4
 .bin/vmtier catalog-upgrade -path .state/catalog-sqlite -id sakura-serve-001
 ```
 
-The upgrade takes the directory lock, adds what the stored schema lacks and changes
-the schema version in one transaction, and prints the status. Repeating it verifies
-the state and recomputes the stream totals from the packs, which repairs them if
-they ever drift. Publication metadata is unchanged; the stream totals are filled
-from the committed packs. Objects left by attempts that
+The upgrade takes the directory lock, adds what the stored schema lacks (including
+the `windows_end` index for multi-window compaction and retention in schema 4) and
+changes the schema version in one transaction, and prints the status. Repeating it
+verifies the state and recomputes the stream totals from the packs, which repairs
+them if they ever drift. Publication metadata is unchanged; the stream totals are
+filled from the committed packs. Objects left by attempts that
 failed before schema 2 were never recorded and are not collected. Keys recorded
 before schema 3 keep no size: `vmtier_catalog_unpublished_objects_unsized` counts
 them until garbage collection forgets them. A release that predates the new schema
 refuses the upgraded directory; to roll back, restore the backup under a new ID with
-that release. This release also restores a schema 1 or 2 backup with the same VM pin,
+that release. This release also restores a schema 1, 2 or 3 backup with the same VM pin,
 upgrading the restored copy.
 
 ## Repository behavior
 
 - Explicit initialization, pinned catalog identity, and an exclusive state-directory
   lock. Missing, corrupt, wrong-ID, and unsupported-schema state are rejected.
-- SQLite schema 3 with WAL, FULL synchronization, foreign keys, and one connection
+- SQLite schema 4 with WAL, FULL synchronization, foreign keys, and one connection
   for short metadata transactions. S3 operations stay outside transactions.
-- An object ledger: keys are recorded before upload, publication consumes their
-  records, and garbage collection claims and forgets the records of attempts that
-  never published. A claimed key can no longer be published.
-- Cold retention: a stream's windows are contiguous from its `start_ms`, which
-  begins at the coverage origin and only advances when the oldest windows are
-  retired; `retired_windows` counts them, so the generation equals the remaining
-  windows plus the retired ones.
+- An object ledger: keys are recorded before upload, publication and compaction consume
+  their records, and garbage collection claims and forgets the records of failed
+  attempts and superseded or retired windows. A claimed key can no longer be published.
+- Cold retention and compaction: a stream's windows are contiguous spans from its
+  `start_ms`, which begins at the coverage origin and only advances when the oldest
+  spans are retired; `retired_windows` counts retired base windows, so remaining base
+  windows plus `retired_windows` never exceeds `generation`.
 - Immutable archive contract and blob locator: an absolute local path or S3
   endpoint/region/bucket/prefix, without credentials.
 - Atomic publication per tenant/source/window, with multiple packs or an explicit

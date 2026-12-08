@@ -13,7 +13,7 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-const PostgreSQLSchemaVersion = 4
+const PostgreSQLSchemaVersion = 5
 
 // Postgres stores catalog metadata in an explicitly initialized PostgreSQL
 // schema. It permits independent clients; publication is serialized by a row
@@ -84,7 +84,8 @@ CREATE TABLE %[1]s.packs (
 ` + postgresLeaseSchema + postgresPendingSchema
 
 // postgresPendingSchema is the object ledger added by schema 3, with the
-// object sizes of schema 4. A NULL size is a key recorded before schema 4.
+// object sizes of schema 4 and the end-time index of schema 5. A NULL size is
+// a key recorded before schema 4.
 const postgresPendingSchema = `
 CREATE TABLE %[1]s.pending_objects (
  object_key TEXT PRIMARY KEY CHECK (octet_length(object_key) BETWEEN 1 AND 1024),
@@ -95,7 +96,11 @@ CREATE TABLE %[1]s.pending_objects (
 );
 CREATE INDEX pending_objects_age ON %[1]s.pending_objects (state, created_ms);
 CREATE INDEX windows_start ON %[1]s.windows (start_ms);
-`
+` + postgresCompactionUpgrade
+
+// postgresCompactionUpgrade adds the end-time index of schema 5 so Cold
+// retention retires multi-window compacted spans without scanning all windows.
+const postgresCompactionUpgrade = `CREATE INDEX windows_end ON %[1]s.windows (end_ms, start_ms, tenant, source_id);`
 
 // postgresObjectBytesColumn records the size of a ledger key's object, bounded
 // like a pack descriptor.
@@ -517,10 +522,21 @@ func (p *Postgres) Select(ctx context.Context, sel Selection) (QueryPlan, error)
 	return out, tx.Commit()
 }
 
-// selectWindows adds the stored windows of one source that start in
-// [lower,upper] to the plan, with their publication digests.
-func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, sourceID string, lower, upper int64) error {
-	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms>=$3 AND start_ms<=$4 ORDER BY start_ms LIMIT $5`, plan.sel.Tenant, sourceID, lower, upper, plan.windowLimit())
+// selectWindows adds the stored windows of one source that overlap
+// [selStart, upper+1) to the plan, with their publication digests. Because
+// spans are contiguous and non-overlapping, at most one span with
+// start_ms <= selStart can straddle selStart; one index seek finds its
+// start_ms without scanning earlier history.
+func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, sourceID string, selStart, upper int64) error {
+	lower := selStart
+	var prev int64
+	err := plan.tx.QueryRowContext(ctx, `SELECT start_ms FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms<=$3 ORDER BY start_ms DESC LIMIT 1`, plan.sel.Tenant, sourceID, selStart).Scan(&prev)
+	if err == nil {
+		lower = prev
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms>=$3 AND start_ms<=$4 AND end_ms>$5 ORDER BY start_ms LIMIT $6`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
 	if err != nil {
 		return err
 	}

@@ -203,17 +203,22 @@ func verifiedExport(ctx context.Context, cfg Config, source Source, tenant pack.
 // A non-nil record runs before the first PUT, outside any catalog transaction,
 // with the exact lengths that the PUTs will store.
 func uploadPack(ctx context.Context, blobs objectstore.BlobStore, record func(context.Context, []catalog.PendingObject) error, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, error) {
+	ref, _, _, err := uploadPackReadBack(ctx, blobs, record, cfg, idx, data)
+	return ref, err
+}
+
+func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, record func(context.Context, []catalog.PendingObject) error, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, []byte, []byte, error) {
 	var ref catalog.PackRef
 	indexData, err := pack.MarshalIndex(idx, cfg.PackLimits)
 	if err != nil {
-		return ref, err
+		return ref, nil, nil, err
 	}
 	packBytes := int64(cap(data)+cap(indexData)) + pack.IndexMemoryEstimate(idx)
 	cfg.Memory.setPack(packBytes)
 	defer cfg.Memory.setPack(0)
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
-		return ref, fmt.Errorf("allocate unique archive attempt: %w", err)
+		return ref, nil, nil, fmt.Errorf("allocate unique archive attempt: %w", err)
 	}
 	prefix := fmt.Sprintf("tenants/%s/attempts/%s/%s", idx.Tenant.String(), hex.EncodeToString(nonce[:]), pack.Sum(indexData))
 	ref = catalog.PackRef{
@@ -223,31 +228,35 @@ func uploadPack(ctx context.Context, blobs objectstore.BlobStore, record func(co
 	}
 	if record != nil {
 		if err = record(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {
-			return ref, fmt.Errorf("record pending objects: %w", err)
+			return ref, nil, nil, fmt.Errorf("record pending objects: %w", err)
 		}
 	}
 	if err = blobs.Put(ctx, ref.DataKey, data); err != nil {
-		return ref, fmt.Errorf("upload payload: %w", err)
+		return ref, nil, nil, fmt.Errorf("upload payload: %w", err)
 	}
 	if err = blobs.Put(ctx, ref.IndexKey, indexData); err != nil {
-		return ref, fmt.Errorf("upload index: %w", err)
+		return ref, nil, nil, fmt.Errorf("upload index: %w", err)
 	}
 	if err = hook(cfg, "uploaded"); err != nil {
-		return ref, err
+		return ref, nil, nil, err
 	}
-	for _, item := range []struct {
-		key  string
-		data []byte
-	}{{ref.DataKey, data}, {ref.IndexKey, indexData}} {
-		got, err := blobs.Get(ctx, item.key)
-		if err != nil {
-			return ref, fmt.Errorf("verify uploaded object: %w", err)
-		}
-		cfg.Memory.setPack(packBytes + int64(cap(got)))
-		if !bytes.Equal(got, item.data) {
-			return ref, errors.New("uploaded object checksum or length mismatch")
-		}
-		cfg.Memory.setPack(packBytes)
+	gotData, err := blobs.Get(ctx, ref.DataKey)
+	if err != nil {
+		return ref, nil, nil, fmt.Errorf("verify uploaded object: %w", err)
 	}
-	return ref, nil
+	cfg.Memory.setPack(packBytes + int64(cap(gotData)))
+	if !bytes.Equal(gotData, data) {
+		return ref, nil, nil, errors.New("uploaded object checksum or length mismatch")
+	}
+	cfg.Memory.setPack(packBytes)
+	gotIndex, err := blobs.Get(ctx, ref.IndexKey)
+	if err != nil {
+		return ref, nil, nil, fmt.Errorf("verify uploaded object: %w", err)
+	}
+	cfg.Memory.setPack(packBytes + int64(cap(gotIndex)))
+	if !bytes.Equal(gotIndex, indexData) {
+		return ref, nil, nil, errors.New("uploaded object checksum or length mismatch")
+	}
+	cfg.Memory.setPack(packBytes)
+	return ref, gotIndex, gotData, nil
 }

@@ -183,25 +183,40 @@ func startServiceArchiver(ctx context.Context, db catalog.Repository, newArchive
 }
 
 // archiveWorkers returns the constructor of the archive worker that one
-// repository view runs: the archiver, followed by garbage collection when it
-// is enabled. PostgreSQL builds a worker for each lease acquisition.
+// repository view runs: the archiver, followed by optional window compaction
+// and garbage collection. PostgreSQL builds a worker for each lease acquisition.
 func archiveWorkers(c *config.Config, blobs objectstore.BlobStore, stats *serviceStats) (func(catalog.Repository) archivePassRunner, error) {
 	gcInterval, gcMinAge := c.OrphanGC()
 	deleter, canDelete := blobs.(objectstore.Deleter)
 	if gcInterval > 0 && !canDelete {
 		return nil, errors.New("service.orphan_gc_interval requires a blob store that can delete objects")
 	}
+	compInterval, compWindow, compMinAge := c.Compaction()
 	stats.orphanGC.enabled.Store(gcInterval > 0)
 	stats.orphanGC.retention.Store(int64(c.ColdRetentionPeriod()))
+	stats.compaction.enabled.Store(compInterval > 0)
+	stats.compaction.targetWindow.Store(int64(compWindow))
 	return func(repo catalog.Repository) archivePassRunner {
 		cfg := c.Archive(0, 0)
 		cfg.Memory = &stats.archiveMemory
-		worker := &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), OnWindowFailure: stats.windowFailures.record}
+		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), OnWindowFailure: stats.windowFailures.record}
+		if compInterval > 0 {
+			compactor := &archive.Compactor{
+				Store:        blobs,
+				Catalog:      repo,
+				TargetWindow: compWindow,
+				MinAge:       compMinAge,
+				PackLimits:   cfg.PackLimits,
+				SpanTimeout:  c.ArchiveTimeout(),
+				Memory:       &stats.archiveMemory,
+			}
+			runner = &compactingWorker{nextWorker: runner, compactor: compactor, interval: compInterval, stats: &stats.compaction}
+		}
 		if gcInterval == 0 {
-			return worker
+			return runner
 		}
 		collector := &archive.Collector{Store: deleter, Catalog: repo, MinAge: gcMinAge, Retention: c.ColdRetentionPeriod(), Retire: repo}
-		return &collectingWorker{archiver: worker, collector: collector, interval: gcInterval, stats: &stats.orphanGC}
+		return &collectingWorker{archiver: runner, collector: collector, interval: gcInterval, stats: &stats.orphanGC}
 	}, nil
 }
 
@@ -222,6 +237,7 @@ type serviceStats struct {
 	windowFailures                            windowFailureMetrics
 	archiveMemory                             archive.MemoryStats
 	orphanGC                                  orphanGCStats
+	compaction                                compactionStats
 	passes, failures, windows, samples, bytes atomic.Uint64
 	lastCommit                                atomic.Int64
 	leader                                    atomic.Bool

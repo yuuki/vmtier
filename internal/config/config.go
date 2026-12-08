@@ -45,6 +45,11 @@ type Service struct {
 	// OrphanGCInterval enables garbage collection of failed attempts' objects.
 	OrphanGCInterval string `json:"orphan_gc_interval,omitempty"`
 	OrphanGCMinAge   string `json:"orphan_gc_min_age,omitempty"`
+	// CompactionInterval enables periodic compaction of published windows into
+	// CompactionWindow spans; requires orphan GC for deferred deletion.
+	CompactionInterval string `json:"compaction_interval,omitempty"`
+	CompactionWindow   string `json:"compaction_window,omitempty"`
+	CompactionMinAge   string `json:"compaction_min_age,omitempty"`
 }
 
 // Catalog selects an authoritative control plane, independent of blob storage.
@@ -60,29 +65,30 @@ type Source struct {
 	URL string `json:"url"`
 }
 type Config struct {
-	archiveTimeout                           time.Duration
-	Store                                    Store    `json:"store"`
-	Catalog                                  Catalog  `json:"catalog"`
-	Service                                  Service  `json:"service,omitempty"`
-	Tenants                                  []string `json:"tenants"`
-	Sources                                  []Source `json:"sources"`
-	ArchiveAge                               string   `json:"archive_age"`
-	HotRetention                             string   `json:"hot_retention"`
-	ColdRetention                            string   `json:"cold_retention,omitempty"`
-	Lateness                                 string   `json:"lateness"`
-	SafetyMargin                             string   `json:"safety_margin"`
-	Window                                   string   `json:"window"`
-	LatenessEnforced                         bool     `json:"lateness_enforced"`
-	CoverageStart                            int64    `json:"coverage_start_ms"`
-	CacheBytes                               int64    `json:"cache_bytes"`
-	MaxQueryBytes                            int64    `json:"max_query_bytes"`
-	MaxPackBlocks                            int      `json:"max_pack_blocks,omitempty"`
-	QueryMemoryBytes                         int64    `json:"query_memory_bytes,omitempty"`
-	age, retention, lateness, safety, window time.Duration
-	archiveInterval                          time.Duration
-	archiveLeaseTTL                          time.Duration
-	orphanGCInterval, orphanGCMinAge         time.Duration
-	coldRetention                            time.Duration
+	archiveTimeout                                      time.Duration
+	Store                                               Store    `json:"store"`
+	Catalog                                             Catalog  `json:"catalog"`
+	Service                                             Service  `json:"service,omitempty"`
+	Tenants                                             []string `json:"tenants"`
+	Sources                                             []Source `json:"sources"`
+	ArchiveAge                                          string   `json:"archive_age"`
+	HotRetention                                        string   `json:"hot_retention"`
+	ColdRetention                                       string   `json:"cold_retention,omitempty"`
+	Lateness                                            string   `json:"lateness"`
+	SafetyMargin                                        string   `json:"safety_margin"`
+	Window                                              string   `json:"window"`
+	LatenessEnforced                                    bool     `json:"lateness_enforced"`
+	CoverageStart                                       int64    `json:"coverage_start_ms"`
+	CacheBytes                                          int64    `json:"cache_bytes"`
+	MaxQueryBytes                                       int64    `json:"max_query_bytes"`
+	MaxPackBlocks                                       int      `json:"max_pack_blocks,omitempty"`
+	QueryMemoryBytes                                    int64    `json:"query_memory_bytes,omitempty"`
+	age, retention, lateness, safety, window            time.Duration
+	archiveInterval                                     time.Duration
+	archiveLeaseTTL                                     time.Duration
+	orphanGCInterval, orphanGCMinAge                    time.Duration
+	compactionInterval, compactionWindow, compactionAge time.Duration
+	coldRetention                                       time.Duration
 }
 
 func Read(path string) (*Config, error) {
@@ -149,13 +155,75 @@ func (c *Config) Validate() error {
 	if err := c.validateColdRetention(); err != nil {
 		return err
 	}
+	if err := c.validateCompaction(); err != nil {
+		return err
+	}
 	return c.validateBudgets()
 }
 
 // MinColdRetentionGCAge is the smallest garbage collection age with Cold
-// retention: a query that selected a window before its retirement may read
-// its objects for up to the gateway's 30-second request cap.
+// retention or window compaction: a query that selected a window before its
+// retirement or compaction may read its objects for up to the gateway's
+// 30-second request cap.
 const MinColdRetentionGCAge = 10 * time.Minute
+
+// validateCompaction parses the optional automatic compaction settings. Like
+// Cold retention, compaction requires orphan GC so superseded objects are
+// deleted only after MinColdRetentionGCAge.
+func (c *Config) validateCompaction() error {
+	c.compactionInterval, c.compactionWindow, c.compactionAge = 0, 0, 0
+	if c.Service.CompactionInterval == "" {
+		if c.Service.CompactionWindow != "" || c.Service.CompactionMinAge != "" {
+			return errors.New("service.compaction_window and service.compaction_min_age require service.compaction_interval")
+		}
+		return nil
+	}
+	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
+		return errors.New("service.compaction_interval requires a SQLite or PostgreSQL catalog")
+	}
+	var ok bool
+	if c.compactionInterval, ok = serviceDuration(c.Service.CompactionInterval, 0, 10*time.Millisecond); !ok {
+		return errors.New("service.compaction_interval must be whole milliseconds between 10ms and 24h")
+	}
+	target, err := parseCompactionWindow(c.Service.CompactionWindow, c.window)
+	if err != nil {
+		return err
+	}
+	age, err := parseCompactionMinAge(c.Service.CompactionMinAge)
+	if err != nil {
+		return err
+	}
+	if c.orphanGCInterval == 0 {
+		return errors.New("service.compaction_interval requires service.orphan_gc_interval, which deletes superseded objects")
+	}
+	if c.orphanGCMinAge < MinColdRetentionGCAge {
+		return errors.New("service.compaction_interval requires service.orphan_gc_min_age of at least 10m")
+	}
+	c.compactionWindow, c.compactionAge = target, age
+	return nil
+}
+
+func parseCompactionWindow(raw string, base time.Duration) (time.Duration, error) {
+	if raw == "" {
+		return 0, errors.New("service.compaction_interval requires service.compaction_window")
+	}
+	target, err := time.ParseDuration(raw)
+	if err != nil || target%time.Millisecond != 0 || target < 2*base || target%base != 0 || target > 30*24*time.Hour {
+		return 0, errors.New("service.compaction_window must be a whole multiple >= 2 of window, up to 720h")
+	}
+	return target, nil
+}
+
+func parseCompactionMinAge(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	age, err := time.ParseDuration(raw)
+	if err != nil || age < 0 || age%time.Millisecond != 0 || age > 30*24*time.Hour {
+		return 0, errors.New("service.compaction_min_age must be nonnegative whole milliseconds up to 720h")
+	}
+	return age, nil
+}
 
 // validateColdRetention parses the optional Cold retention. Retired objects
 // are deleted by garbage collection, which must be enabled. Cold must keep
@@ -507,6 +575,12 @@ func (c *Config) ColdRetentionPeriod() time.Duration { return c.coldRetention }
 // the age at which an unpublished object may be claimed.
 func (c *Config) OrphanGC() (interval, minAge time.Duration) {
 	return c.orphanGCInterval, c.orphanGCMinAge
+}
+
+// Compaction returns the automatic compaction interval (zero when disabled),
+// target compacted window width, and minimum window age.
+func (c *Config) Compaction() (interval, targetWindow, minAge time.Duration) {
+	return c.compactionInterval, c.compactionWindow, c.compactionAge
 }
 
 // PostgresDSN resolves credentials at use time; connection strings are never

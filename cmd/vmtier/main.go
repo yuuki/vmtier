@@ -34,13 +34,15 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: vmtier serve|archive|preflight|gateway|inspect|verify -config FILE; catalog-init|catalog|catalog-inspect|catalog-import|catalog-import-postgres|catalog-backup|catalog-restore|catalog-upgrade|catalog-add-streams; version")
+		return errors.New("usage: vmtier serve|compact|archive|preflight|gateway|inspect|verify -config FILE; catalog-init|catalog|catalog-inspect|catalog-import|catalog-import-postgres|catalog-backup|catalog-restore|catalog-upgrade|catalog-add-streams; version")
 	}
 	switch args[0] {
 	case "preflight":
 		return runPreflightCommand(args)
 	case "serve":
 		return runServeCommand(args)
+	case "compact":
+		return runCompactCommand(args)
 	case "catalog-import-postgres":
 		return runPostgresImport(args)
 	case "catalog-add-streams":

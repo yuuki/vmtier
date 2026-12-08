@@ -16,6 +16,7 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [sqlite-catalog-validation.md](sqlite-catalog-validation.md) | SQLite repository and original offline commands |
 | [implementation-validation.md](implementation-validation.md) | Archive and reader implementation |
 | [archive-validation.md](archive-validation.md) | Archive bounds |
+| [compaction-validation.md](compaction-validation.md) | Window compaction 90-day measurement, stock-VM differential parity, TLA+/Quint verification, and fuzzing |
 | [raw-oracle-validation.md](raw-oracle-validation.md) | Incremental raw oracle |
 | [reader-validation.md](reader-validation.md) | Cache, shared reads, and range coalescing |
 | [metadata-validation.md](metadata-validation.md) | Metadata comparisons and deadline measurements |

@@ -96,8 +96,10 @@ module coldread {
   const AGE_FROM_COMMIT: bool
   // Without a snapshot: Select reads the coverage before the windows.
   const COVERAGE_FIRST: bool
+  // Window compaction merges contiguous uncompacted windows into one span.
+  const COMPACT: bool
 
-  type Ref = { src: str, idx: int, key: int }
+  type Ref = { src: str, idx: int, end: int, key: int }
   type Got = { key: int, bytes: int }
   type LedgerRec = NoRec | Unsettled | Retired(int) | Deleting
 
@@ -126,7 +128,7 @@ module coldread {
     catalogUp: bool,
     coverage: str -> int,     // coverage.end_ms, as a window index
     start: str -> int,        // coverage.start_ms, as a window index
-    windows: Set[Ref],        // published windows
+    windows: Set[Ref],        // published windows and compacted spans
     nextKey: int,
     objects: int -> int,
     ledger: int -> LedgerRec,
@@ -137,6 +139,8 @@ module coldread {
     faulted: Set[int],
     lastPlan: Snapshot,       // the last plan, for the variant that reuses it
     retiring: Ref,            // the window of an open retirement transaction (key 0: none)
+    compacting: Set[Ref],     // source windows of an open compaction transaction
+    compactNew: Ref,          // replacement span of an open compaction transaction (key 0: none)
     retireAt: int,            // the catalog time that transaction read
     plannedRetiring: bool,    // ghost: a plan held a window being retired
     q: int -> Query,
@@ -145,16 +149,16 @@ module coldread {
   var s: State
   var lastStep: str
 
-  def KEYS: Set[int] = 1.to(SOURCES.size() * NUM_WINDOWS)
+  def KEYS: Set[int] = 1.to(SOURCES.size() * NUM_WINDOWS + (if (COMPACT) 1 else 0))
   def INDEXES: Set[int] = 0.to(NUM_WINDOWS - 1)
 
   def dbNow(st: State): int = st.now + st.skew
 
-  def noRef: Ref = { src: "", idx: 0, key: 0 }
+  def noRef: Ref = { src: "", idx: 0, end: 0, key: 0 }
 
   def retiredAge: int = if (CATALOG_FLOOR and MIN_RETIRED_AGE > GC_MIN_AGE) MIN_RETIRED_AGE else GC_MIN_AGE
 
-  def inRange(qr: Query, r: Ref): bool = qr.lo <= r.idx and r.idx <= qr.hi
+  def inRange(qr: Query, r: Ref): bool = qr.lo < r.end and r.idx <= qr.hi
 
   def emptyQuery(runs: int): Query = {
     phase: QIdle, lo: 0, hi: 0, begin: 0, deadline: 0, plan: Set(),
@@ -192,6 +196,8 @@ module coldread {
       faulted: Set(),
       lastPlan: { valid: false, windows: Set(), cov: SOURCES.mapBy(_ => 0), start: SOURCES.mapBy(_ => 0) },
       retiring: noRef,
+      compacting: Set(),
+      compactNew: noRef,
       retireAt: 0,
       plannedRetiring: false,
       q: QUERIES.mapBy(_ => emptyQuery(0)),
@@ -242,12 +248,14 @@ module coldread {
   action publish(src: str): bool = all {
     s.catalogUp,
     s.retiring.key == 0,
+    s.compactNew.key == 0,
     s.coverage.get(src) < NUM_WINDOWS,
     val k = s.nextKey
+    val idx = s.coverage.get(src)
     all {
       s' = { ...s,
-        windows: s.windows.union(Set({ src: src, idx: s.coverage.get(src), key: k })),
-        coverage: s.coverage.set(src, s.coverage.get(src) + 1),
+        windows: s.windows.union(Set({ src: src, idx: idx, end: idx + 1, key: k })),
+        coverage: s.coverage.set(src, idx + 1),
         nextKey: k + 1,
         objects: s.objects.set(k, k),
       },
@@ -256,11 +264,12 @@ module coldread {
   }
 
   // RetireWindows begins: it takes the catalog state lock, reads the catalog's
-  // clock and records the oldest window of a stream. The retention boundary
+  // clock and records the oldest span of a stream. The retention boundary
   // decides when; the model lets it happen at any time.
   action retireBegin(r: Ref): bool = all {
     s.catalogUp,
     s.retiring.key == 0,
+    s.compactNew.key == 0,
     s.windows.contains(r),
     r.idx == s.start.get(r.src),
     // Only the variant reads the time inside the transaction.
@@ -268,7 +277,7 @@ module coldread {
     lastStep' = "retire-begin",
   }
 
-  // The retirement commits: the window leaves the catalog and its key enters
+  // The retirement commits: the span leaves the catalog and its key enters
   // the ledger, unsettled, or (the variant) aged from the time read above.
   action retireCommit = all {
     s.catalogUp,
@@ -277,11 +286,57 @@ module coldread {
     all {
       s' = { ...s,
         windows: s.windows.exclude(Set(r)),
-        start: s.start.set(r.src, s.start.get(r.src) + 1),
+        start: s.start.set(r.src, r.end),
         ledger: s.ledger.set(r.key, if (AGE_FROM_COMMIT) Unsettled else Retired(s.retireAt)),
         retiring: noRef,
       },
       lastStep' = "retire-commit",
+    },
+  }
+
+  // CompactWindows begins: takes the catalog state lock to replace all
+  // uncompacted windows of src with one verified compacted span under a fresh
+  // key. Queries keep selecting the source windows until compactCommit.
+  action compactBegin(src: str): bool = {
+    val srcs = s.windows.filter(r => r.src == src)
+    all {
+      COMPACT,
+      s.catalogUp,
+      s.retiring.key == 0,
+      s.compactNew.key == 0,
+      s.start.get(src) == 0,
+      s.coverage.get(src) == NUM_WINDOWS,
+      srcs.size() >= 2,
+      val k = s.nextKey
+      all {
+        s' = { ...s,
+          nextKey: k + 1,
+          objects: s.objects.set(k, k),
+          compacting: srcs,
+          compactNew: { src: src, idx: 0, end: NUM_WINDOWS, key: k },
+          retireAt: if (AGE_FROM_COMMIT) 0 else dbNow(s),
+        },
+        lastStep' = "compact-begin",
+      },
+    }
+  }
+
+  // CompactWindows commits: source windows leave the catalog, the compacted
+  // span becomes visible, and superseded keys enter the ledger as unsettled
+  // retired keys (or aged from compactBegin in the broken variant).
+  action compactCommit = all {
+    s.catalogUp,
+    s.compactNew.key != 0,
+    val rec = if (AGE_FROM_COMMIT) Unsettled else Retired(s.retireAt)
+    val nextLedger = s.compacting.fold(s.ledger, (acc, r) => acc.set(r.key, rec))
+    all {
+      s' = { ...s,
+        windows: s.windows.exclude(s.compacting).union(Set(s.compactNew)),
+        ledger: nextLedger,
+        compacting: Set(),
+        compactNew: noRef,
+      },
+      lastStep' = "compact-commit",
     },
   }
 
@@ -478,9 +533,9 @@ module coldread {
   action idle = all { s' = s, lastStep' = lastStep }
 
   action step = any {
-    tick, jump, catalogFlip, gcDelete, gcForget, gcAbandon, retireCommit, idle,
+    tick, jump, catalogFlip, gcDelete, gcForget, gcAbandon, retireCommit, compactCommit, idle,
     nondet src = SOURCES.oneOf()
-    publish(src),
+    any { publish(src), compactBegin(src) },
     nondet r = s.windows.oneOf()
     retireBegin(r),
     nondet k = KEYS.oneOf()
@@ -496,13 +551,15 @@ module coldread {
   // Safety properties: wrong or incomplete results never look like success
 
   // The catalog the model assumes (checked by spec/VmtierPublication.tla):
-  // each stream's windows are exactly [start, coverage), one per index.
+  // each stream's spans partition [start, coverage) with no gaps or overlaps.
   val CatalogContiguous =
     SOURCES.forall(src => and {
       s.start.get(src) <= s.coverage.get(src),
-      s.windows.filter(r => r.src == src).map(r => r.idx)
-        == INDEXES.filter(i => s.start.get(src) <= i and i < s.coverage.get(src)),
-      s.windows.forall(a => s.windows.forall(b => (a.src == b.src and a.idx == b.idx) implies a == b)),
+      INDEXES.forall(i =>
+        (s.start.get(src) <= i and i < s.coverage.get(src))
+          == s.windows.exists(r => r.src == src and r.idx <= i and i < r.end)),
+      s.windows.forall(a => s.windows.forall(b =>
+        (a.src == src and b.src == src and a != b) implies (a.end <= b.idx or b.end <= a.idx))),
     })
 
   // A successful query returned the verified content of every window of its
@@ -513,27 +570,27 @@ module coldread {
       qr.phase == QOk implies qr.got == qr.plan.map(r => { key: r.key, bytes: r.key })
     })
 
-  // A plan holds every window of its range between the start and the coverage
-  // end it reports for each stream: the gateway's coverage check and the
-  // retention guarantee (spec/lean) rely on it.
+  // A plan holds spans covering every base window of its range between the
+  // start and the coverage end it reports for each stream.
   val PlanComplete =
     QUERIES.forall(i => {
       val qr = s.q.get(i)
       (qr.phase == Reading or qr.phase == QOk) implies
         SOURCES.forall(src => INDEXES.forall(idx =>
           (qr.lo <= idx and idx <= qr.hi and qr.planStart.get(src) <= idx and idx < qr.planCov.get(src))
-            implies qr.plan.exists(r => r.src == src and r.idx == idx)))
+            implies qr.plan.exists(r => r.src == src and r.idx <= idx and idx < r.end)))
     })
 
-  // A successful query reflects the catalog during the query: every window
-  // of its range that was published when the query began and is still
-  // published is in its plan. (Windows leave only by retirement and never
-  // return, so such a window was published throughout the query.)
+  // A successful query reflects the catalog during the query: every base
+  // window of its range that was published when the query began and is still
+  // retained is covered by its plan (whether before or after compaction).
   val SuccessFresh =
     QUERIES.forall(i => {
       val qr = s.q.get(i)
       qr.phase == QOk implies
-        s.windows.forall(r => (inRange(qr, r) and r.idx < qr.covAtBegin.get(r.src)) implies qr.plan.contains(r))
+        SOURCES.forall(src => INDEXES.forall(idx =>
+          (qr.lo <= idx and idx <= qr.hi and s.start.get(src) <= idx and idx < qr.covAtBegin.get(src))
+            implies qr.plan.exists(r => r.src == src and r.idx <= idx and idx < r.end)))
     })
 
   // Every query reads the catalog: a successful query's plan came from the
@@ -545,9 +602,7 @@ module coldread {
   // The cache holds only verified bytes.
   val CacheVerified = KEYS.forall(k => s.cache.get(k) == 0 or s.cache.get(k) == k)
 
-  // Garbage collection never claims or deletes a published object. With
-  // PublishedObjectsExist, this restates what the TLA+ model checks: here it
-  // holds by construction, since only a retirement puts a key in the ledger.
+  // Garbage collection never claims or deletes a published object.
   val GcSparesPublished =
     s.gcKey == 0 or s.windows.forall(r => r.key != s.gcKey)
 
@@ -566,13 +621,8 @@ module coldread {
   }
 
   // ---------------------------------------------------------------------------
-  // Timing property (ADR 0007): while a query may still read, every object of
-  // its plan that no outside fault touched still exists. It holds when the
-  // request cap is at most the retired keys' minimum age, retired keys age
-  // from after their retirement commits, and the catalog's clock does not
-  // jump ahead of the gateway's by more than the difference. Its failure makes
-  // a query fail with a missing object, which Safety shows is never a wrong
-  // success.
+  // Timing property (ADR 0007 / ADR 0014 / ADR 0015): while a query may still
+  // read, every object of its plan that no outside fault touched still exists.
   val PlanObjectsReadable =
     QUERIES.forall(i => {
       val qr = s.q.get(i)
@@ -596,6 +646,12 @@ module coldread {
     QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).plan.size() < 2)
   val NeverPlannedDuringRetirement = not(s.plannedRetiring)
   val NeverSettled = lastStep != "settle"
+  val NeverCompactedRead =
+    QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).plan.forall(r => r.end - r.idx <= 1))
+  val NeverSuccessAfterCompaction =
+    QUERIES.forall(i =>
+      (s.q.get(i).phase == QOk and s.windows.exists(w => w.end - w.idx > 1))
+        implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
 }
 
 // The implementation: one stream of two windows, one query slot that runs
@@ -622,6 +678,7 @@ module coldread_impl {
     VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true,
     COVERAGE_FIRST = true,
+    COMPACT = false,
   ).*
 }
 
@@ -632,7 +689,29 @@ module coldread_impl_streams {
     SOURCES = Set("s1", "s2"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+  ).*
+}
+
+// Window compaction racing concurrent queries and deferred deletion, with
+// superseded keys settled after compaction commits (ADR 0014 / ADR 0015).
+module coldread_compact_impl {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true,
+  ).*
+}
+
+// Compaction aging superseded keys from before commit: a stalled commit lets
+// GC delete an object while a pre-compaction reader is still within its cap.
+module coldread_compact_record_before_commit {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = true,
   ).*
 }
 
@@ -645,7 +724,7 @@ module coldread_clock_jump {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 2,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -657,7 +736,7 @@ module coldread_clock_jump_within_margin {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 1,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -668,7 +747,7 @@ module coldread_cap_exceeds_age {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     REQUEST_CAP = 4,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -679,7 +758,7 @@ module coldread_no_catalog_floor {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     CATALOG_FLOOR = false,
     SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -692,7 +771,7 @@ module coldread_record_before_commit {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     AGE_FROM_COMMIT = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true,
+    VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -704,7 +783,7 @@ module coldread_windows_before_coverage {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = false,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true,
+    AGE_FROM_COMMIT = true, COMPACT = false,
   ).*
 }
 
@@ -716,7 +795,7 @@ module coldread_no_snapshot_code_order {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = true,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true,
+    AGE_FROM_COMMIT = true, COMPACT = false,
   ).*
 }
 
@@ -727,7 +806,7 @@ module coldread_stale_plan {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     PLAN_EVERY_QUERY = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -738,7 +817,7 @@ module coldread_missing_as_empty {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     MISSING_IS_ERROR = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }
 
@@ -749,6 +828,6 @@ module coldread_no_checksum {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     VERIFY_CHECKSUMS = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
   ).*
 }

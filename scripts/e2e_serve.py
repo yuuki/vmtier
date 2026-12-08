@@ -139,6 +139,11 @@ def snapshot(path):
         return {'state': state, 'coverage': coverage, 'windows': windows, 'packs': packs}
 
 
+def pending_retired_keys(path):
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        return {row[0] for row in db.execute("SELECT object_key FROM pending_objects WHERE state='retired'")}
+
+
 def assert_http_failure(fn, context, status=None):
     try:
         fn()
@@ -551,6 +556,61 @@ class _ServeE2ERunner:
                                  self.work / 'verify-after-stop.log', self.env)
         self.report['checks'].append('clean shutdown releases ownership for offline backup/verify and leaves completed windows unchanged')
 
+    def _verify_compaction(self):
+        self.procs.command_stats([self.binary, 'compact', '-config', self.config_path, '-window', '2h', '-min-age', '0s'],
+                                 self.work / 'compact.log', self.env)
+        compacted = snapshot(self.database)
+        assert len(compacted['windows']) == 4, f'expected 4 windows after 2h compaction, got {len(compacted["windows"])}'
+        assert compacted['state']['generation'] == self.stable['state']['generation'] + 2
+        assert_stream_totals(compacted['coverage'], compacted['windows'], compacted['packs'])
+        old_keys = {p['data_key'] for p in self.stable['packs']} | {p['index_key'] for p in self.stable['packs']}
+        new_keys = {p['data_key'] for p in compacted['packs']} | {p['index_key'] for p in compacted['packs']}
+        superseded = old_keys - new_keys
+        assert len(superseded) >= 8, f'expected superseded keys for 4 source windows, got {len(superseded)}'
+        retired = pending_retired_keys(self.database)
+        assert superseded.issubset(retired), f'superseded keys missing from retired ledger: {superseded - retired}'
+        # Superseded objects stay readable until deferred GC; remove them now to
+        # prove post-compaction queries do not depend on any source pack.
+        for key in sorted(superseded):
+            assert self.object_get(key), f'superseded object missing before GC: {key}'
+            self.object_set(key, None)
+        self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
+                                 self.work / 'verify-after-compact.log', self.env)
+        self.process = self.start_service('serve-after-compaction')
+        probe = {'query': 'cold_only', 'time': (self.boundary - 600000) / 1000}
+        wait_query_reconnect(lambda: api(self.top_select, self.tenants[0], 'query', probe))
+        count = 0
+        for tenant in self.tenants:
+            for label, (lo, hi) in {'cold': (self.start + 600000, self.boundary - 600000),
+                                    'hot': (self.boundary + 600000, self.end),
+                                    'boundary': (self.boundary - 900000, self.boundary + 900000)}.items():
+                for expr in expressions(self.boundary):
+                    params = {'query': expr, 'start': lo / 1000, 'end': hi / 1000, 'step': '60s'}
+                    compare(api(self.ref.select, tenant, 'query_range', params),
+                            api(self.top_select, tenant, 'query_range', params),
+                            f'compacted {tenant} {label} range {expr}')
+                    count += 1
+                for expr in expressions(self.boundary):
+                    params = {'query': expr, 'time': hi / 1000}
+                    compare(api(self.ref.select, tenant, 'query', params),
+                            api(self.top_select, tenant, 'query', params),
+                            f'compacted {tenant} {label} instant {expr}')
+                    count += 1
+        assert count == 360
+        check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start, self.end,
+                       'compacted', 0, self.report['metadata_measurements'])
+        self.stop_service(self.process)
+        self.report['compaction'] = {
+            'target_window': '2h',
+            'windows_before': len(self.stable['windows']),
+            'windows_after': len(compacted['windows']),
+            'packs_before': len(self.stable['packs']),
+            'packs_after': len(compacted['packs']),
+            'superseded_keys_retired': len(superseded),
+            'differential_checks': count,
+        }
+        self.report['checks'].append('2h compaction retires superseded keys and preserves 360 exact instant/range queries and metadata after superseded objects are removed')
+
     def _finalize_checks(self):
         if self.s3_proxy:
             counters = self.s3_proxy.snapshot()
@@ -573,6 +633,7 @@ class _ServeE2ERunner:
             self._verify_contract_rejections_and_differential()
             self._verify_cache_and_service_outage()
             self._verify_faults_and_shutdown()
+            self._verify_compaction()
             self._finalize_checks()
         except Exception as error:
             self.report['status'], self.report['failure'] = 'failed', str(error)

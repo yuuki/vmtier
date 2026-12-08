@@ -199,13 +199,15 @@ executions of 40 steps each):
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
+| `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |
+| `coldread_compact_record_before_commit` `PlanObjectsReadable` | violation | | | counterexample (101,687 distinct states): aging superseded keys before commit breaks pre-compaction readers |
 | `coldread_clock_jump` `Safety` | pass | | | 10,777,645 distinct states, no violation |
 | `coldread_clock_jump` `PlanObjectsReadable` | violation | | | counterexample (see below) |
 | `coldread_clock_jump_within_margin` `PlanObjectsReadable` | pass | | | 5,262,546 distinct states, no violation |
 | `coldread_no_snapshot_code_order` `PlanComplete` | pass | | | 2,974,582 distinct states, no violation |
-| 20 variants that remove a mechanism (21 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
+| 21 variants that remove a mechanism (22 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
 | `admission_client_ignores_cancel` `NoTruncatedSuccess` | violation | | | counterexample: the client's own check is needed |
-| 28 witnesses | reachable | | | each situation is reachable |
+| 30 witnesses | reachable | | | each situation is reachable |
 
 Apalache's bounded checks are shallow, and some do not reach the situation
 their property is about: deleting a retired object takes at least 10 steps

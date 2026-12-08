@@ -29,29 +29,30 @@ interleaving of two archivers over a few windows while:
 | `Put`, `VerifyUpload`, fresh keys | `uploadPack` in [`internal/archive/pipeline.go`](../internal/archive/pipeline.go) |
 | `ledger`, the recording in `StartAttempt` | `RecordPendingObjects` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), called by `uploadPack` before its PUT |
 | `Publish` | `publishWindow`, `consumePending`, `writePublication`, `reserveObjectKey` in [`internal/catalog/postgres.go`](../internal/catalog/postgres.go) |
+| `StartCompact`, `CompactCommit` | `Compactor.RunPass` in [`internal/archive/compact.go`](../internal/archive/compact.go) and `CompactWindows` in [`internal/catalog/postgres_compact.go`](../internal/catalog/postgres_compact.go) |
 | `Retire`, `origin`, `retired` | `RetireWindows` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), driven by `Collector.retire` in [`internal/archive/gc.go`](../internal/archive/gc.go) |
 | `gc`, `GcClaim`, `GcDelete`, `GcForget`, `GcAbandon` | `Collector.RunPass` in [`internal/archive/gc.go`](../internal/archive/gc.go): `ClaimUnpublishedObjects`, then `Delete` from the collector's memory, then `ForgetDeletedObjects`; a failed deletion (`DeferClaimedObjects`) or a crash abandons the key, which stays claimed. Ledger calls in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go) |
 | `strays` | Uploads that land after their key stopped being pending: acknowledged late orphans |
 | `LeaseValid` | `validateLease`, with `clock_timestamp()` as `dbNow` |
 
-A window is a pair `<<stream, index>>` and its verified content is the same
-pair: export and oracle verification yield the same samples whenever they
-succeed, which the model takes as given. The publication digest covers the
-pack references, so two publications of a window are equal if and only if
-their keys are. Each window has one pack.
+A window span is a triple `<<stream, idx, end>>` and its verified content is
+the same triple: export/compaction and verification yield the same samples
+whenever they succeed, which the model takes as given. The publication digest
+covers the pack references, so two publications or compactions of a span are
+equal if and only if their keys are. Each span has one pack.
 
 ## Properties
 
 | Property | Meaning |
 |---|---|
-| `CoverageContiguous` | Coverage of each stream is contiguous from its retained start and backed by exactly one window per index. A failed attempt never advances it. |
-| `GenerationCounts` | One catalog generation per publication, retired or not. |
-| `ReferencedObjectsVerified` | Every key in the catalog names an object holding exactly the verified window. Orphans are allowed; garbage collection never deletes a referenced object. |
+| `CoverageContiguous` | Coverage of each stream is contiguous from its retained start and partitioned by non-overlapping spans. A failed attempt never advances it. |
+| `GenerationCounts` | Each publication and compaction increments generation; remaining base windows plus retired base windows never exceed generation. |
+| `ReferencedObjectsVerified` | Every key in the catalog names an object holding exactly the verified span. Orphans are allowed; garbage collection never deletes a referenced object. |
 | `PublishedKeysUnrecorded` | A published key has no ledger record, so garbage collection can never claim it. |
-| `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a late orphan: retirement and garbage collection leave nothing else behind. |
-| `MonotoneFencing` | No publication commits after one made with a newer fencing token. |
+| `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a late orphan: compaction, retirement and garbage collection leave nothing else behind. |
+| `MonotoneFencing` | No publication or compaction commits after one made with a newer fencing token. |
 | `TokensUnique` | A fencing token is handed to one owner only. |
-| `WindowsAppendOnly` | Published windows are never changed, and leave only by retirement, which moves the stream's start past them and never back. |
+| `WindowsAppendOnly` | Published spans leave only by atomic compaction replacement or Cold retention, which moves the stream's start past them and never back. |
 | `ReferencedObjectsImmutable` | An object never changes once the catalog references it. |
 
 ## Configurations
@@ -66,6 +67,9 @@ the model does not pass vacuously.
 | `VmtierPublication_TwoWindows.cfg` | pass | The same with one stream of two windows, whose oldest window may be retired at any time. |
 | `VmtierPublication_Collect.cfg` | pass | The protocol with garbage collection and Cold retention acting at any time on two streams, within smaller attempt, clock and lost-reply bounds. |
 | `VmtierPublication_RetainCollect.cfg` | pass | The same on one stream of two windows, so that retirement and an attempt for the next window interleave. |
+| `VmtierPublication_Compact.cfg` | pass | Window compaction racing publication, two-archiver lease fencing, lost replies, and Cold retention. |
+| `VmtierPublication_CompactReplay.cfg` | pass | Window compaction with lost database replies, idempotent replay, Cold retention, and garbage collection. |
+| `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | Compaction that does not record superseded source keys in the ledger leaks them permanently. |
 | `VmtierPublication_NoPendingCheck.cfg` | `ReferencedObjectsVerified` violated | A publication that consumes the record without checking that it is still pending publishes a key that garbage collection claimed; the collector then deletes its object. |
 | `VmtierPublication_RetireUnrecorded.cfg` | `StoredObjectsAccounted` violated | Retirement that does not record the retired key leaves the object behind for good. |
 | `VmtierPublication_NoFencingCatalog.cfg` | pass | Without the lease check in `publishWindow`, the catalog still stays consistent. |

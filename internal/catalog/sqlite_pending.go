@@ -225,7 +225,7 @@ func (s *SQLite) upgrade(ctx context.Context, from int) error {
 		return tx.Commit()
 	case version > SQLiteSchemaVersion:
 		return schemaVersionError(version, SQLiteSchemaVersion)
-	case version != 1 && version != 2:
+	case version < 1:
 		return errors.New("unsupported SQLite catalog upgrade source schema")
 	}
 	old, err := readSQLiteStatusVersion(ctx, tx, s.id, version)
@@ -243,18 +243,27 @@ func (s *SQLite) upgrade(ctx context.Context, from int) error {
 
 func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
 	if version == 1 {
-		// The ledger is created with its schema 3 columns.
+		// The ledger is created with its schema 4 columns and indexes.
 		if _, err := tx.ExecContext(ctx, sqlitePendingSchema+sqliteRetentionUpgrade); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE coverage SET start_ms=?`, coverageStart); err != nil {
 			return err
 		}
-	} else if _, err := tx.ExecContext(ctx, sqliteObjectBytesUpgrade); err != nil {
-		return err
+	} else {
+		if version == 2 {
+			if _, err := tx.ExecContext(ctx, sqliteObjectBytesUpgrade); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, sqliteCompactionUpgrade); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.ExecContext(ctx, sqliteStreamTotalsUpgrade); err != nil {
-		return err
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, sqliteStreamTotalsUpgrade); err != nil {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs"))
 	return err
@@ -278,11 +287,11 @@ func (s *SQLite) RetireWindows(ctx context.Context, retention time.Duration, lim
 		return 0, err
 	}
 	now := s.now().UnixMilli()
-	last, ok := retirementBound(state.Contract, now, retention)
+	before, ok := retirementBound(state.Contract, now, retention)
 	if !ok {
 		return 0, nil
 	}
-	windows, err := sqliteRetiredWindows(ctx, tx, last, limit)
+	windows, err := sqliteRetiredWindows(ctx, tx, before, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -312,19 +321,21 @@ func (s *SQLite) RetireWindows(ctx context.Context, retention time.Duration, lim
 	if len(windows) == 0 {
 		return 0, nil
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET retired_windows=retired_windows+? WHERE singleton=1`, len(windows)); err != nil {
+	retiredBase := retiredBaseWindowCount(state.Contract, windows)
+	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET retired_windows=retired_windows+? WHERE singleton=1`, retiredBase); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	return len(windows), nil
+	return int(retiredBase), nil
 }
 
-// sqliteRetiredWindows reads up to limit windows that start at or before last,
-// oldest first, through the start index.
-func sqliteRetiredWindows(ctx context.Context, tx *sql.Tx, last int64, limit int) ([]retiredWindow, error) {
-	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE start_ms<=? ORDER BY start_ms,tenant,source_id LIMIT ?`, last, limit)
+// sqliteRetiredWindows reads up to limit windows that end at or before before,
+// oldest end first, through the end-time index. Within any stream spans are
+// contiguous and non-overlapping, so end order equals start order.
+func sqliteRetiredWindows(ctx context.Context, tx *sql.Tx, before int64, limit int) ([]retiredWindow, error) {
+	return scanRetiredWindows(ctx, tx, `SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=? ORDER BY end_ms,start_ms,tenant,source_id LIMIT ?`, before, limit)
 }
 
 // retireWindow moves a window's object keys, with the sizes of their pack
