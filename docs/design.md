@@ -481,9 +481,13 @@ and [catalog](catalog-capacity-validation.md) reports qualify a scoped local env
 The opt-in [natural Hot retention suite](retention-validation.md) exercises #16
 against real stock VM `-retentionPeriod=24h` on one unchanged Hot storage
 directory, including bounded-outage recovery and exhausted-headroom refusal,
-separately from the fast reconstructed-Hot suites. Remaining evidence includes
-real Sakura (#15), enforced ingress lateness (#17),
-and a final non-prerelease qualification run (#19). The
+separately from the fast reconstructed-Hot suites. The scoped
+[bounded-lateness deployment](bounded-lateness.md) and
+[validation report](bounded-lateness-validation.md) exercise #17 on loopback
+against stock VM, `examples/ingress/lateness-gate`, and HAProxy; production
+network firewalling, TLS, and client authentication remain operator
+responsibilities. Remaining evidence includes real Sakura (#15) and a tagged
+non-prerelease qualification run with published artifacts (#19). The
 [release tooling](releasing.md) is implemented. Hosted CI builds, a tagless run
 of the release workflow, and a rebuild outside GitHub produced byte-identical
 artifacts ([release validation](release-validation.md)); attestation and
@@ -531,9 +535,10 @@ no universal latency SLO without an operator workload.
 Before claiming Sakura support, test a dedicated standard-plan bucket with actual
 credentials: TLS/SigV4, Content-MD5, normal PUT/read-back, Range semantics, ordinary
 retries, and quota-compatible mixed traffic. Simulate 429/5xx locally instead of
-overloading the service to provoke them. Demonstrate the deployment's ingress
-lateness rule (#17); these checks remain unexecuted today. Real Hot retention
-transitions on a persistent `-retentionPeriod=24h` directory are exercised
+overloading the service to provoke them; this real-provider check (#15) remains
+unexecuted today. Loopback enforcement of the ingress lateness rule is exercised by
+the [bounded-lateness suite](bounded-lateness-validation.md) (#17), and real Hot
+retention transitions on a persistent `-retentionPeriod=24h` directory are exercised
 separately from the fast recent-only Hot reconstruction by the opt-in
 [natural retention suite](retention-validation.md) (#16).
 

@@ -272,7 +272,7 @@ stock VM.
 | Clean repeatable builds, checksums, build recipe, limitations | Hosted `release-check`, the cross-environment rebuild above, retained build record, [reproducibility limits](releasing.md#reproducibility-limits) | Met |
 | License, upstream notices, linked dependency information | Archive contents above; `release/licenses.json` gate | Met |
 | Smoke test, maintainer procedure, deployment example | `smoke` in every build job, stock-VM suites against the packaged binary in `qualify`, [maintainer procedure](releasing.md#maintainer-procedure), systemd example above | Met |
-| Evidence before claiming release support; excluded areas | [Evidence index](evidence.md), this report; opt-in SQLite `24h` natural retention (#16) is recorded in [retention validation](retention-validation.md), while Sakura (#15) and enforced ingress lateness (#17) remain open | Not met: pre-releases only |
+| Evidence before claiming release support; excluded areas | [Evidence index](evidence.md), this report; opt-in SQLite `24h` natural retention (#16) is recorded in [retention validation](retention-validation.md) and loopback bounded-lateness ingress (#17) in [bounded-lateness validation](bounded-lateness-validation.md), while real Sakura (#15) remains open | Not met: pre-releases only |
 
 The first published release, the pre-release `v0.1.0-rc.3`, is recorded
 [above](#tag-v010-rc3). It is a pre-release: the last criterion is still not met.

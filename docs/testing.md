@@ -12,6 +12,7 @@ current checkout.
 | Retained JSON v2 runtime | [Legacy JSON v2 suite](#legacy-json-v2-suite) |
 | Stopped JSON-to-SQLite cutover, backup, restore, and process recovery | [Offline recovery and cutover](#offline-recovery-and-cutover) |
 | Opt-in natural Hot retention transition (`-retentionPeriod=24h`) | [Natural Hot retention transition](#natural-hot-retention-transition) |
+| Externally enforced bounded-lateness ingress and read-only query boundary | [Bounded-lateness ingress boundary](#bounded-lateness-ingress-boundary) |
 | Workload and SQLite catalog smoke fixtures | [Workload and catalog qualification](#workload-and-catalog-qualification) |
 | Recorded results and limitations | [Evidence index](evidence.md) |
 
@@ -407,6 +408,44 @@ identity before and after expiry, `H`/`L`/`R`/`w`/`s` policy, elapsed timings,
 coverage/publication snapshots, outage/headroom evidence, and S3 proxy counters.
 See [natural Hot retention validation](retention-validation.md) for recorded
 results, CLI flags, and scope limits.
+
+## Bounded-lateness ingress boundary
+
+After building vmtier, the pinned stock VM binaries, and the operator example
+gate (`make ingress-gate`), with `haproxy` installed:
+
+```sh
+make build ingress-gate stock
+go test -race -mod=vendor ./examples/ingress/lateness-gate
+python3 scripts/e2e_ingress.py --replicas 1 --workdir .cache/ingress-local
+python3 scripts/e2e_ingress.py --replicas 2 --workdir .cache/ingress-replicated
+```
+
+The Go unit tests exercise exact millisecond boundary timestamps (`cutoff` vs
+`cutoff - 1 ms`), zero/negative/future timestamps, atomic mixed-batch
+rejection, Snappy and Zstd payload fidelity, bypass paths and headers,
+decompression limits, forward timeouts with zero retries, and queued-retry
+expiration across an advancing clock.
+
+The stock-VM E2E suite runs under a real wall-clock `H > L` contract
+(`window=15s`, `max_ingress_age=30s`, `forward_timeout=3s`,
+`vmstorage -maxBackfillAge=33s`, `L=42s`, `H=48s`, `-inmemoryDataFlushInterval=1s`,
+no clock override). It verifies fail-closed rejection of
+`lateness_enforced=false`, Snappy and Zstd writes admitted within `L`, a
+near-cutoff late-but-permitted write into Window 0 before `L`, rejection of
+late/boundary/mixed batches and import/backfill/protocol/header/traversal
+bypasses before reaching `vminsert`, private `-metrics-listen` isolation,
+disabled `vmstorage` `/insert/*` ingestion, storage-layer `-maxBackfillAge`
+dropping of a simulated stale `vminsert` flush, queued-retry expiry
+(`503` -> `409 Conflict`), natural Hot flush visibility without `force_flush`
+before archival, blocking of `GET`/`POST` `/delete/*`, `delSeries`, `/admin/*`,
+`/internal/*`, `/metrics`, and `/flags` at HAProxy (`403`) and direct deletes at
+`vmselect` (`401` via `-deleteAuthKey`), Hot reconstruction with `vmtier serve`
+stopped to avoid archiver races, and exact differential query and metadata
+comparisons through HAProxy. Hosted CI runs the two-replica suite and packages
+`ci-ingress-replicated` into `e2e-evidence.tar.gz`. See the
+[deployment guide](bounded-lateness.md) and
+[measured validation report](bounded-lateness-validation.md).
 
 ## Workload and catalog qualification
 
