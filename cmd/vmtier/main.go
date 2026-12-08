@@ -279,11 +279,17 @@ func gatewayMux(c *config.Config, s objectstore.BlobStore, reader *cold.Reader, 
 			ready = 0
 		}
 		fmt.Fprintf(w, "vmtier_ready %d\n", ready)
-		for t, end := range coverage {
-			fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
-		}
+		writeTenantCoverageMetrics(w, c, reader, coverage)
 	})
 	return mux
+}
+
+// writeTenantCoverageMetrics writes the coverage end, archive lag and
+// retention headroom of each tenant.
+func writeTenantCoverageMetrics(w io.Writer, c *config.Config, reader *cold.Reader, coverage map[string]int64) {
+	for t, end := range coverage {
+		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
+	}
 }
 
 type catalogOptions struct {
