@@ -111,8 +111,6 @@ func TestPostgresCLIInitializationAndOnlineInspection(t *testing.T) {
 		{"catalog", "upgrade", "-config", wrongFile},
 		{"catalog", "backup", "-config", file, "-out", "unused"},
 		{"catalog", "restore", "-config", file, "-backup", "unused"},
-		{"legacy", "archive", "-config", file},
-		{"legacy", "gateway", "-config", file},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("unsafe command accepted: %v", args)

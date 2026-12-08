@@ -43,6 +43,6 @@ func TestPostgresStaticBudgetRejectsOversubscription(t *testing.T) {
 	c = good()
 	c.Service.MaxReplicas = 2
 	if err := c.Validate(); err == nil {
-		t.Fatal("silently applied aggregate allocation to legacy backend")
+		t.Fatal("silently applied aggregate allocation to a SQLite catalog")
 	}
 }

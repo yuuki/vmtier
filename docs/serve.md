@@ -301,7 +301,7 @@ automatically. Missing required Cold coverage makes the relevant query fail.
 
 ## Query work admission
 
-Both `serve` and the retained JSON v2 `legacy gateway` reserve the entire effective
+`serve` reserves the entire effective
 `max_query_bytes` allowance before starting a Cold backend search. The top-level
 `query_memory_bytes` setting caps concurrent reservations. Defaults are 128 MiB
 per query and 256 MiB shared, permitting two simultaneous searches. An explicit
@@ -370,8 +370,7 @@ unverified. Check current provider limits before deployment. A dedicated prefix
 does not isolate bucket-wide quotas. Other clients or instances sharing the bucket
 invalidate the claim that this process controls all requests.
 
-Legacy JSON v2 commands keep their original behavior when all limit fields are zero.
-They do not share another process's budget. A SQLite service must not run a separate
+A SQLite service must not run a separate
 archive process or independent maintenance client against its bucket.
 
 ## Health, metrics, and shutdown
@@ -442,21 +441,16 @@ Published windows survive restart; an interrupted attempt does not advance cover
 | A window exceeds a pack or verifier limit | Use [preflight](preflight.md) on representative data before initialization. Rotation does not remove whole-window or single-record bounds; a bound catalog's window width cannot be edited in place. |
 | Queries fail with `memory_admission` | Check `vmtier_query_memory_reserved_bytes` and refusal metrics. The shared budget permits only a bounded number of full per-query reservations; changing it requires workload/memory qualification. |
 
-## Maintenance and JSON v2 migration
+## Maintenance
 
 Stop `serve` before running `status -config serve.json`, `verify -config serve.json`,
 or the catalog backup/restore commands. They acquire the same directory lock and
 refuse a live owner. Offline verification uses the same S3 budget and validates
 every referenced index, payload, and native block. Plan enough Hot headroom for the
-downtime. `legacy archive` and `legacy gateway` with a SQLite configuration explicitly direct the
-operator to `serve`; separate workers would defeat the ownership/request-budget model.
+downtime.
 
-Follow the [catalog management guide](sqlite-catalog.md) to import a stopped JSON v2
-catalog. The source config must retain the old catalog ID and matching source/blob
-settings. Then prepare a service config pointing to the imported SQLite directory
-and its new ID. Start `serve`, wait for readiness, and compare Cold-only/Hot/boundary
-queries before switching the query frontend. Keep old catalog state and objects
-until validation completes; do not run both archivers concurrently.
+Follow the [catalog management guide](sqlite-catalog.md) for backup, restore,
+schema upgrade, and migration.
 
 After restoring an older SQLite backup under a new ID, `serve` attempts the missing
 suffix from Hot. This succeeds only while that source history is still queryable

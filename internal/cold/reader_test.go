@@ -26,7 +26,9 @@ var ctx = context.Background()
 
 const fp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-func writePack(t *testing.T, s objectstore.BlobStore, tenant pack.Tenant, start, value int64) catalog.Entry {
+// writePack builds one pack of tenant for the window [start,start+100) and
+// uploads it under a fresh attempt prefix. It publishes nothing.
+func writePack(t *testing.T, s objectstore.BlobStore, tenant pack.Tenant, start, value int64) catalog.PackRef {
 	t.Helper()
 	name := pack.MetricName(tenant, map[string]string{"__name__": "cold", "job": "test"}).MarshalNoAccountIDProjectID(nil)
 	var b storage.Block
@@ -42,6 +44,13 @@ func writePack(t *testing.T, s objectstore.BlobStore, tenant pack.Tenant, start,
 	if err != nil {
 		t.Fatal(err)
 	}
+	return putPack(t, s, tenant.String(), idx, data)
+}
+
+// putPack uploads data and the directory idx under a fresh attempt prefix of
+// tenant and returns the descriptor that a publication would commit.
+func putPack(t *testing.T, s objectstore.BlobStore, tenant string, idx *pack.Index, data []byte) catalog.PackRef {
+	t.Helper()
 	index, err := pack.MarshalIndex(idx, pack.Limits{})
 	if err != nil {
 		t.Fatal(err)
@@ -50,66 +59,122 @@ func writePack(t *testing.T, s objectstore.BlobStore, tenant pack.Tenant, start,
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "tenants/" + tenant.String() + "/attempts/" + hex.EncodeToString(nonce[:]) + "/"
-	e := catalog.Entry{Tenant: tenant.String(), Start: start, End: start + 100, SourceID: "hot", SourceFingerprint: fp, IndexKey: prefix + "index.json", DataKey: prefix + "data.pack", IndexSHA256: pack.Sum(index)}
-	if err := s.Put(ctx, e.DataKey, data); err != nil {
+	prefix := "tenants/" + tenant + "/attempts/" + hex.EncodeToString(nonce[:]) + "/"
+	ref := catalog.PackRef{DataKey: prefix + "data.pack", IndexKey: prefix + "index.json", DataSHA256: idx.SHA256,
+		IndexSHA256: pack.Sum(index), DataBytes: idx.Size, IndexBytes: int64(len(index))}
+	if err := s.Put(ctx, ref.DataKey, data); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(ctx, e.IndexKey, index); err != nil {
+	if err := s.Put(ctx, ref.IndexKey, index); err != nil {
 		t.Fatal(err)
 	}
-	return e
+	return ref
 }
 
-type testFixture struct {
-	reader    *Reader
-	blobs     *objectstore.Local
-	authority *catalog.Local
-	blobDir   string
-	entries   []catalog.Entry
-}
-
-func newAuthority(t *testing.T) *catalog.Local {
+// recordPending records the object keys of refs in the catalog's ledger, as
+// an archive attempt does before its uploads.
+func recordPending(t *testing.T, db *catalog.SQLite, tenant string, refs ...catalog.PackRef) {
 	t.Helper()
-	s, err := catalog.NewLocal(t.TempDir(), "cold-reader-test", true)
+	var objects []catalog.PendingObject
+	for _, ref := range refs {
+		objects = append(objects, catalog.PendingObject{Key: ref.DataKey, Bytes: ref.DataBytes}, catalog.PendingObject{Key: ref.IndexKey, Bytes: ref.IndexBytes})
+	}
+	if len(objects) == 0 {
+		return
+	}
+	if err := db.RecordPendingObjects(ctx, tenant, objects); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// publish commits the window [start,start+100) of one stream with refs, at
+// the catalog's current generation.
+func publish(t *testing.T, db *catalog.SQLite, tenant, source string, start int64, refs ...catalog.PackRef) {
+	t.Helper()
+	s, err := db.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s
+	recordPending(t, db, tenant, refs...)
+	_, err = db.PublishWindow(ctx, s.Generation, catalog.Publication{Tenant: tenant, SourceID: source, Start: start, End: start + 100, Packs: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
-func fixture(t *testing.T, tenants ...pack.Tenant) *testFixture {
-	t.Helper()
-	return fixtureWithAge(t, 100*365*24*time.Hour, tenants...)
+
+type testFixture struct {
+	reader  *Reader
+	blobs   *objectstore.Local
+	db      *catalog.SQLite
+	blobDir string
+	// refs holds the pack that fixture published for each tenant.
+	refs []catalog.PackRef
 }
-func fixtureWithAge(t *testing.T, age time.Duration, tenants ...pack.Tenant) *testFixture {
+
+const longAge = 100 * 365 * 24 * time.Hour
+
+// newFixture creates a catalog and a blob directory with no published window.
+func newFixture(t *testing.T, age time.Duration, tenants, sources []string) *testFixture {
 	t.Helper()
-	dir := t.TempDir()
-	blobs, err := objectstore.NewLocal(dir, 0)
+	root := t.TempDir()
+	blobDir := filepath.Join(root, "blobs")
+	blobs, err := objectstore.NewLocal(blobDir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = blobs.Close() })
-	authority := newAuthority(t)
-	if len(tenants) == 0 {
-		tenants = []pack.Tenant{{AccountID: 1, ProjectID: 2}}
+	contract := catalog.Contract{CoverageStart: 0, WindowMS: 100, DedupMS: 1, AgeMS: age.Milliseconds(), Tenants: tenants}
+	configured, fingerprints := map[string]bool{}, map[string]string{}
+	for _, tenant := range tenants {
+		configured[tenant] = true
 	}
-	m, generation, err := catalog.Load(ctx, authority)
+	for _, source := range sources {
+		contract.Sources = append(contract.Sources, catalog.Source{ID: source, Fingerprint: fp})
+		fingerprints[source] = fp
+	}
+	locator := catalog.BlobLocator{Type: "local", Path: blobDir}
+	db, err := catalog.CreateSQLite(ctx, filepath.Join(root, "catalog"), "cold-reader-test", contract, locator)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Contract = catalog.Contract{CoverageStart: 0, WindowMS: 100, DedupMS: 1, AgeMS: age.Milliseconds(), Sources: []catalog.Source{{ID: "hot", Fingerprint: fp}}}
-	configured := map[string]bool{}
+	t.Cleanup(func() { _ = db.Close() })
+	r := &Reader{Store: blobs, Repository: db, BlobLocator: locator, Tenants: configured,
+		Sources: sources, SourceFingerprints: fingerprints, CoverageStart: 0, DedupMS: 1,
+		Age: age, Window: 100 * time.Millisecond, MaxQueryBytes: 1 << 20, CacheBytes: 1 << 20}
+	return &testFixture{reader: r, blobs: blobs, db: db, blobDir: blobDir}
+}
+
+// unpublishedFixture has the tenants 1:2 and 2:1 and no published window.
+func unpublishedFixture(t *testing.T, age time.Duration, sources ...string) *testFixture {
+	t.Helper()
+	if len(sources) == 0 {
+		sources = []string{"hot"}
+	}
+	return newFixture(t, age, []string{"1:2", "2:1"}, sources)
+}
+
+// fixture publishes the window [0,100) of source "hot" for each tenant, with
+// one pack whose samples are 5 for the first tenant, 9 for the second.
+func fixture(t *testing.T, tenants ...pack.Tenant) *testFixture {
+	t.Helper()
+	return fixtureWithAge(t, longAge, tenants...)
+}
+func fixtureWithAge(t *testing.T, age time.Duration, tenants ...pack.Tenant) *testFixture {
+	t.Helper()
+	if len(tenants) == 0 {
+		tenants = []pack.Tenant{{AccountID: 1, ProjectID: 2}}
+	}
+	var names []string
+	for _, tenant := range tenants {
+		names = append(names, tenant.String())
+	}
+	f := newFixture(t, age, names, []string{"hot"})
 	for i, tenant := range tenants {
-		m.Contract.Tenants = append(m.Contract.Tenants, tenant.String())
-		configured[tenant.String()] = true
-		m.Entries = append(m.Entries, writePack(t, blobs, tenant, 0, 5+int64(i)*4))
+		ref := writePack(t, f.blobs, tenant, 0, 5+int64(i)*4)
+		publish(t, f.db, tenant.String(), "hot", 0, ref)
+		f.refs = append(f.refs, ref)
 	}
-	if _, err := catalog.Commit(ctx, authority, m, generation); err != nil {
-		t.Fatal(err)
-	}
-	r := &Reader{Store: blobs, CatalogStore: authority, Tenants: configured, Sources: []string{"hot"}, SourceFingerprints: map[string]string{"hot": fp}, CoverageStart: 0, DedupMS: 1, Age: age, Window: 100 * time.Millisecond, MaxQueryBytes: 1 << 20, CacheBytes: 1 << 20}
-	return &testFixture{r, blobs, authority, dir, m.Entries}
+	return f
 }
 func query() *storage.SearchQuery { return storage.NewSearchQuery(1, 2, 0, 99, nil, 100) }
 func values(t *testing.T, blocks []storage.MetricBlock) []float64 {
@@ -137,28 +202,6 @@ func assertValues(t *testing.T, got []storage.MetricBlock, want ...float64) {
 	}
 }
 
-func TestReaderRangeCacheAndTenantIsolation(t *testing.T) {
-	f := fixture(t, pack.Tenant{AccountID: 1, ProjectID: 2}, pack.Tenant{AccountID: 2, ProjectID: 1})
-	r := f.reader
-	for i := 0; i < 2; i++ {
-		blocks, err := r.Search(ctx, query())
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertValues(t, blocks, 5, 5, 5)
-	}
-	if f.blobs.Stats().RangeGets != 1 || r.CacheHits.Load() < 2 {
-		t.Fatalf("range cache unused: %+v", f.blobs.Stats())
-	}
-	blocks, err := r.Search(ctx, storage.NewSearchQuery(2, 1, 0, 99, nil, 100))
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertValues(t, blocks, 9, 9, 9)
-	if _, err := r.Search(ctx, storage.NewSearchQuery(9, 9, 0, 99, nil, 100)); err == nil {
-		t.Fatal("unknown tenant accepted")
-	}
-}
 func TestReaderFiltersBeforeRangeGet(t *testing.T) {
 	f := fixture(t)
 	r := f.reader
@@ -188,10 +231,9 @@ func TestReaderCorruptionAndAbsentObjectsFailClosed(t *testing.T) {
 			f := fixture(t)
 			r := f.reader
 			r.CacheBytes = 0
-			e := f.entries[0]
-			key := e.DataKey
+			key := f.refs[0].DataKey
 			if target == "index" {
-				key = e.IndexKey
+				key = f.refs[0].IndexKey
 			}
 			if err := os.WriteFile(filepath.Join(f.blobDir, key), []byte("corrupt"), 0600); err != nil {
 				t.Fatal(err)
@@ -239,37 +281,10 @@ func TestReaderBudgetCancellationAndCoverage(t *testing.T) {
 		t.Fatal("zero window accepted")
 	}
 }
-func TestReaderRejectsEveryContractMismatch(t *testing.T) {
-	changes := map[string]func(*Reader){
-		"source fingerprint": func(r *Reader) { r.SourceFingerprints["hot"] = strings.Repeat("b", 64) },
-		"source set":         func(r *Reader) { r.Sources = []string{"other"}; r.SourceFingerprints = map[string]string{"other": fp} },
-		"tenant set":         func(r *Reader) { r.Tenants["7:8"] = true },
-		"start":              func(r *Reader) { r.CoverageStart = 100 },
-		"window":             func(r *Reader) { r.Window = 200 * time.Millisecond },
-		"dedup":              func(r *Reader) { r.DedupMS = 2 },
-		"archive age":        func(r *Reader) { r.Age += time.Hour },
-		"lateness":           func(r *Reader) { r.LatenessMS += 1000 },
-	}
-	for name, change := range changes {
-		t.Run(name, func(t *testing.T) {
-			f := fixture(t)
-			if _, err := f.reader.Search(ctx, query()); err != nil {
-				t.Fatal(err)
-			}
-			change(f.reader)
-			if _, err := f.reader.Search(ctx, query()); err == nil {
-				t.Fatal("immutable contract mismatch accepted")
-			}
-			if _, err := f.reader.Ready(ctx); err == nil {
-				t.Fatal("mismatched reader ready")
-			}
-		})
-	}
-}
 func TestReaderIndexTenantMismatch(t *testing.T) {
-	f := fixture(t)
-	e := f.entries[0]
-	data, err := f.blobs.Get(ctx, e.IndexKey)
+	f := unpublishedFixture(t, longAge)
+	ref := writePack(t, f.blobs, pack.Tenant{AccountID: 1, ProjectID: 2}, 0, 5)
+	data, err := f.blobs.Get(ctx, ref.IndexKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,28 +297,18 @@ func TestReaderIndexTenantMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.IndexKey = "tenants/1:2/different-tenant-index.json"
-	e.IndexSHA256 = pack.Sum(bad)
-	if err := f.blobs.Put(ctx, e.IndexKey, bad); err != nil {
+	ref.IndexKey = "tenants/1:2/different-tenant-index.json"
+	ref.IndexSHA256 = pack.Sum(bad)
+	ref.IndexBytes = int64(len(bad))
+	if err := f.blobs.Put(ctx, ref.IndexKey, bad); err != nil {
 		t.Fatal(err)
 	}
-	authority := newAuthority(t)
-	m, generation, err := catalog.Load(ctx, authority)
-	if err != nil {
-		t.Fatal(err)
+	publish(t, f.db, "1:2", "hot", 0, ref)
+	if _, err := f.reader.Search(ctx, query()); err == nil || !strings.Contains(err.Error(), "index disagrees with committed catalog") {
+		t.Fatalf("index tenant mismatch accepted: %v", err)
 	}
-	old, _, err := catalog.Load(ctx, f.authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Contract = old.Contract
-	m.Entries = []catalog.Entry{e}
-	if _, err := catalog.Commit(ctx, authority, m, generation); err != nil {
-		t.Fatal(err)
-	}
-	f.reader.CatalogStore = authority
-	if _, err := f.reader.Search(ctx, query()); err == nil {
-		t.Fatal("index tenant mismatch accepted")
+	if f.blobs.Stats().RangeGets != 0 {
+		t.Fatal("read payload of another tenant's index")
 	}
 }
 
@@ -320,22 +325,15 @@ func (s *switchingBlobs) Get(c context.Context, k string) ([]byte, error) {
 	}
 	return s.BlobStore.Get(c, k)
 }
+
+// A publication that commits while a query reads does not change that query's
+// selection; the next query sees it and reads its payload.
 func TestGenerationSnapshotAndCacheIdentity(t *testing.T) {
 	f := fixture(t)
 	r := f.reader
-	old := f.entries[0]
 	next := writePack(t, f.blobs, pack.Tenant{AccountID: 1, ProjectID: 2}, 100, 9)
-	wrapped := &switchingBlobs{BlobStore: f.blobs, key: old.IndexKey}
-	wrapped.switchCatalog = func() {
-		m, generation, err := catalog.Load(ctx, f.authority)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m.Entries = append(m.Entries, next)
-		if _, err := catalog.Commit(ctx, f.authority, m, generation); err != nil {
-			t.Fatal(err)
-		}
-	}
+	wrapped := &switchingBlobs{BlobStore: f.blobs, key: f.refs[0].IndexKey}
+	wrapped.switchCatalog = func() { publish(t, f.db, "1:2", "hot", 100, next) }
 	r.Store = wrapped
 	q := query()
 	q.MaxTimestamp = 199
@@ -353,65 +351,82 @@ func TestGenerationSnapshotAndCacheIdentity(t *testing.T) {
 		t.Fatalf("new generation did not load new immutable payload: %+v", f.blobs.Stats())
 	}
 }
+
 func TestLosingWriterUploadsCannotAlterPublishedResults(t *testing.T) {
-	f := fixture(t)
-	winner, generation, err := catalog.Load(ctx, f.authority)
+	first, second := pack.Tenant{AccountID: 1, ProjectID: 2}, pack.Tenant{AccountID: 2, ProjectID: 1}
+	f := fixture(t, first, second)
+	state, err := f.db.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loser, loserGeneration, err := catalog.Load(ctx, f.authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	winnerEntry := writePack(t, f.blobs, pack.Tenant{AccountID: 1, ProjectID: 2}, 100, 9)
-	loserEntry := writePack(t, f.blobs, pack.Tenant{AccountID: 1, ProjectID: 2}, 100, 99)
-	if winnerEntry.DataKey == loserEntry.DataKey || winnerEntry.IndexKey == loserEntry.IndexKey {
+	// Three writers start from one generation and upload before publishing.
+	generation := state.Generation
+	winnerRef := writePack(t, f.blobs, first, 100, 9)
+	loserRef := writePack(t, f.blobs, first, 100, 99)
+	staleRef := writePack(t, f.blobs, second, 100, 77)
+	if winnerRef.DataKey == loserRef.DataKey || winnerRef.IndexKey == loserRef.IndexKey {
 		t.Fatal("writers reused nonce keys")
 	}
-	winner.Entries = append(winner.Entries, winnerEntry)
-	loser.Entries = append(loser.Entries, loserEntry)
-	if _, err := catalog.Commit(ctx, f.authority, winner, generation); err != nil {
+	recordPending(t, f.db, "1:2", winnerRef, loserRef)
+	recordPending(t, f.db, "2:1", staleRef)
+	window := func(tenant string, ref catalog.PackRef) catalog.Publication {
+		return catalog.Publication{Tenant: tenant, SourceID: "hot", Start: 100, End: 200, Packs: []catalog.PackRef{ref}}
+	}
+	if _, err := f.db.PublishWindow(ctx, generation, window("1:2", winnerRef)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catalog.Commit(ctx, f.authority, loser, loserGeneration); !errors.Is(err, catalog.ErrConflict) {
-		t.Fatalf("losing writer did not conflict: %v", err)
+	// The same window with other objects is not a replay of the committed one.
+	if _, err := f.db.PublishWindow(ctx, generation, window("1:2", loserRef)); !errors.Is(err, catalog.ErrInvalidPublication) {
+		t.Fatalf("losing writer replaced a committed window: %v", err)
 	}
-	// Uploaded loser blobs remain as orphans; the reader consults only authority.
-	q := query()
-	q.MinTimestamp = 100
-	q.MaxTimestamp = 199
-	blocks, err := f.reader.Search(ctx, q)
+	// Another stream's window at the generation the winner advanced conflicts.
+	if _, err := f.db.PublishWindow(ctx, generation, window("2:1", staleRef)); !errors.Is(err, catalog.ErrConflict) {
+		t.Fatalf("stale writer did not conflict: %v", err)
+	}
+	// Uploaded loser blobs remain as orphans; the reader consults only the catalog.
+	blocks, err := f.reader.Search(ctx, storage.NewSearchQuery(1, 2, 100, 199, nil, 100))
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertValues(t, blocks, 9, 9, 9)
-	current, _, err := catalog.Load(ctx, f.authority)
+	blocks, err = f.reader.Search(ctx, storage.NewSearchQuery(2, 1, 100, 199, nil, 100))
+	if err != nil || len(blocks) != 0 {
+		t.Fatalf("unpublished upload of a stale writer was served: %v %v", blocks, err)
+	}
+	plan, err := f.db.Select(ctx, catalog.Selection{Tenant: "1:2", Start: 0, End: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current.Entries) != 2 || current.Entries[1].DataKey != winnerEntry.DataKey {
-		t.Fatal("loser changed publication")
+	if plan.Generation != generation+1 || len(plan.Windows) != 2 || len(plan.Windows[1].Packs) != 1 || plan.Windows[1].Packs[0] != winnerRef {
+		t.Fatalf("loser changed publication: %+v", plan)
 	}
 }
 
-type outageAuthority struct {
-	catalog.Store
-	fail  atomic.Bool
-	reads atomic.Uint64
+type outageRepository struct {
+	catalog.Repository
+	fail              atomic.Bool
+	statuses, selects atomic.Uint64
 }
 
-func (s *outageAuthority) Read(c context.Context) (*catalog.Manifest, error) {
-	s.reads.Add(1)
+func (s *outageRepository) Status(c context.Context) (catalog.Status, error) {
+	s.statuses.Add(1)
 	if s.fail.Load() {
-		return nil, errors.New("injected catalog authority outage")
+		return catalog.Status{}, errors.New("injected catalog outage")
 	}
-	return s.Store.Read(c)
+	return s.Repository.Status(c)
+}
+func (s *outageRepository) Select(c context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
+	s.selects.Add(1)
+	if s.fail.Load() {
+		return catalog.QueryPlan{}, errors.New("injected catalog outage")
+	}
+	return s.Repository.Select(c, sel)
 }
 func TestCatalogOutageFailsClosedEvenWithWarmBlobCache(t *testing.T) {
 	f := fixture(t)
 	r := f.reader
-	authority := &outageAuthority{Store: f.authority}
-	r.CatalogStore = authority
+	repository := &outageRepository{Repository: f.db}
+	r.Repository = repository
 	for i := 0; i < 2; i++ {
 		blocks, err := r.Search(ctx, query())
 		if err != nil {
@@ -419,92 +434,86 @@ func TestCatalogOutageFailsClosedEvenWithWarmBlobCache(t *testing.T) {
 		}
 		assertValues(t, blocks, 5, 5, 5)
 	}
-	before := f.blobs.Stats()
 	hits := r.CacheHits.Load()
 	if hits == 0 {
 		t.Fatal("cache not warmed")
 	}
-	// An S3-hosted snapshot is deliberately present and valid. It is not authority.
-	m, _, err := catalog.Load(ctx, f.authority)
+	// A valid snapshot of the catalog state is deliberately present in the
+	// blob store. It is not the catalog.
+	state, err := f.db.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := json.Marshal(m)
+	snapshot, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.blobs.Put(ctx, "catalog.json", snapshot); err != nil {
 		t.Fatal(err)
 	}
-	authority.fail.Store(true)
+	before := f.blobs.Stats()
+	repository.fail.Store(true)
 	if _, err := r.Search(ctx, query()); err == nil {
 		t.Fatal("warm cache masked catalog outage")
 	}
 	if _, err := r.Ready(ctx); err == nil {
-		t.Fatal("authority outage reported ready")
+		t.Fatal("catalog outage reported ready")
 	}
-	after := f.blobs.Stats()
-	if after.Gets != before.Gets || after.RangeGets != before.RangeGets || r.CacheHits.Load() != hits {
-		t.Fatal("reader used blob fallback after authority outage")
+	if f.blobs.Stats() != before || r.CacheHits.Load() != hits {
+		t.Fatal("reader used blob fallback after catalog outage")
 	}
-	if authority.reads.Load() != 4 {
-		t.Fatalf("each query/readiness must consult authority: %d", authority.reads.Load())
+	if repository.statuses.Load() != 4 || repository.selects.Load() != 2 {
+		t.Fatalf("each query/readiness must consult the catalog: %d statuses, %d selections", repository.statuses.Load(), repository.selects.Load())
 	}
 }
 func TestReadinessNeverFetchesSnapshotFromBlobStore(t *testing.T) {
 	f := fixture(t)
-	before := f.blobs.Stats()
 	if err := f.blobs.Put(ctx, "catalog.json", []byte("not a catalog")); err != nil {
 		t.Fatal(err)
 	}
+	before := f.blobs.Stats()
 	if _, err := f.reader.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after := f.blobs.Stats()
-	if after.Gets != before.Gets || after.RangeGets != before.RangeGets {
+	if f.blobs.Stats() != before {
 		t.Fatal("readiness consulted blob storage")
 	}
 }
-func TestUnboundGenerationIsNotReady(t *testing.T) {
-	f := fixture(t)
-	f.reader.CatalogStore = newAuthority(t)
+
+// A catalog that has published nothing is not ready once a window is due, and
+// a query of that window is an error, never an empty result.
+func TestUnpublishedCatalogIsNotReady(t *testing.T) {
+	f := unpublishedFixture(t, time.Millisecond)
+	state, err := f.db.Status(ctx)
+	if err != nil || state.Generation != 0 {
+		t.Fatalf("fixture published: %+v %v", state, err)
+	}
 	if _, err := f.reader.Ready(ctx); err == nil {
 		t.Fatal("generation zero reported ready")
 	}
 	if _, err := f.reader.Search(ctx, query()); err == nil {
-		t.Fatal("unbound catalog became empty success")
+		t.Fatal("unpublished catalog became empty success")
+	}
+	if got := f.blobs.Stats(); got.Gets != 0 || got.RangeGets != 0 {
+		t.Fatalf("unpublished catalog read blobs: %+v", got)
 	}
 }
+
+// A committed pack without series, such as the zero-byte data pack of a
+// window imported from an earlier catalog format, is an empty result.
 func TestEmptyCommittedCoverage(t *testing.T) {
-	f := fixture(t)
-	e := f.entries[0]
+	f := unpublishedFixture(t, longAge)
 	idx := pack.Index{Version: pack.FormatVersion, VMVersion: pack.VMVersion, VMRevision: pack.VMRevision, Tenant: pack.Tenant{AccountID: 1, ProjectID: 2}, Start: 0, End: 100, SHA256: pack.Sum(nil), Series: []pack.Series{}}
-	data, err := pack.MarshalIndex(&idx, pack.Limits{})
-	if err != nil {
-		t.Fatal(err)
+	ref := putPack(t, f.blobs, "1:2", &idx, nil)
+	if ref.DataBytes != 0 {
+		t.Fatalf("empty pack has %d data bytes", ref.DataBytes)
 	}
-	e.IndexKey = "tenants/1:2/empty.json"
-	e.IndexSHA256 = pack.Sum(data)
-	if err := f.blobs.Put(ctx, e.IndexKey, data); err != nil {
-		t.Fatal(err)
-	}
-	authority := newAuthority(t)
-	m, generation, err := catalog.Load(ctx, authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, _, err := catalog.Load(ctx, f.authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Contract = old.Contract
-	m.Entries = []catalog.Entry{e}
-	if _, err := catalog.Commit(ctx, authority, m, generation); err != nil {
-		t.Fatal(err)
-	}
-	f.reader.CatalogStore = authority
+	publish(t, f.db, "1:2", "hot", 0, ref)
 	if blocks, err := f.reader.Search(ctx, query()); err != nil || len(blocks) != 0 {
 		t.Fatalf("empty committed window: %v %v", blocks, err)
+	}
+	if f.blobs.Stats().RangeGets != 0 {
+		t.Fatal("read the payload of an empty pack")
 	}
 	if _, err := f.reader.Ready(ctx); err != nil {
 		t.Fatal(err)

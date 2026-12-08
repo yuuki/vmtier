@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"bytes"
 	"path"
 	"path/filepath"
 	"strings"
@@ -9,47 +8,6 @@ import (
 
 	"github.com/yuuki/vmtier/internal/pack"
 )
-
-// FuzzDecodeManifest checks the JSON v2 catalog decoder on untrusted authority
-// responses: an accepted manifest re-encodes to the same canonical bytes.
-func FuzzDecodeManifest(f *testing.F) {
-	for _, m := range []*Manifest{validManifest(), Fresh("fresh")} {
-		b, err := marshal(m)
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(b)
-	}
-	f.Add([]byte(`{"version":2,"vm_version":"v1.156.0-cluster","id":"x","generation":0,"contract":{},"entries":null}`))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		m, err := decode(data)
-		if err != nil {
-			return
-		}
-		if err := Validate(m); err != nil {
-			t.Fatalf("decoded manifest fails validation: %v", err)
-		}
-		canonical, err := marshal(m)
-		if err != nil {
-			t.Fatalf("decoded manifest cannot be re-encoded: %v", err)
-		}
-		again, err := decode(canonical)
-		if err != nil {
-			t.Fatalf("canonical manifest does not decode: %v", err)
-		}
-		if b, err := marshal(again); err != nil || !bytes.Equal(b, canonical) {
-			t.Fatalf("canonical encoding is not a fixed point: %v\n%s\n%s", err, canonical, b)
-		}
-		if again.ID != m.ID || again.Generation != m.Generation || !EqualContract(again.Contract, m.Contract) || len(again.Entries) != len(m.Entries) {
-			t.Fatalf("round trip changed the manifest: %+v vs %+v", m, again)
-		}
-		for i := range m.Entries {
-			if again.Entries[i] != m.Entries[i] {
-				t.Fatalf("round trip changed entry %d", i)
-			}
-		}
-	})
-}
 
 // FuzzObjectKeyConfinement checks the key rule that publication and catalog
 // validation apply: an accepted key stays inside its tenant namespace when

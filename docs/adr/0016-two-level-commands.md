@@ -5,7 +5,8 @@
 Accepted. [The command reference](../commands.md) lists the commands. This
 ADR changes the command names and flags of `cmd/vmtier`, which are a
 compatibility contract. It does not change configuration keys, catalog schemas,
-metrics or HTTP endpoints.
+metrics or HTTP endpoints. [ADR 0017](0017-remove-json-v2.md) later removed the
+`legacy` group and the JSON v2 source of `catalog import`.
 
 ## Context
 

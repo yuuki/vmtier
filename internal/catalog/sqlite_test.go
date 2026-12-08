@@ -340,6 +340,10 @@ func TestSQLiteExplicitInitializationAndOwnership(t *testing.T) {
 	}
 }
 
+// manyWindows is the entry ceiling of the removed JSON v2 whole-manifest
+// catalog, which the repository must exceed.
+const manyWindows = 10000
+
 func TestSQLiteBeyondMVPEntryLimit(t *testing.T) {
 	s := sqliteTestStore(t, contract())
 	ctx := context.Background()
@@ -354,7 +358,7 @@ func TestSQLiteBeyondMVPEntryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < MaxEntries; i++ {
+	for i := 0; i < manyWindows; i++ {
 		p := sqlitePublication("1:2", "a", 100+int64(i)*100, 0)
 		digest, err := validatePublication(contract(), p)
 		if err != nil {
@@ -365,11 +369,11 @@ func TestSQLiteBeyondMVPEntryLimit(t *testing.T) {
 		}
 	}
 	stmt.Close()
-	end := int64(100 + MaxEntries*100)
+	end := int64(100 + manyWindows*100)
 	if _, err = tx.ExecContext(ctx, `UPDATE coverage SET end_ms=?`, end); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET generation=?`, MaxEntries); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET generation=?`, manyWindows); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -377,7 +381,7 @@ func TestSQLiteBeyondMVPEntryLimit(t *testing.T) {
 	}
 	p := sqlitePublication("1:2", "a", end, 1)
 	recordPublication(t, s, p)
-	if g, err := s.PublishWindow(ctx, MaxEntries, p); err != nil || g != MaxEntries+1 {
+	if g, err := s.PublishWindow(ctx, manyWindows, p); err != nil || g != manyWindows+1 {
 		t.Fatalf("publication above old ceiling: generation=%d err=%v", g, err)
 	}
 	plan, err := s.Select(ctx, Selection{Tenant: "1:2", Start: end, End: end + 100, MaxWindows: 1, MaxPacks: 1})

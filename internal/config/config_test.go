@@ -10,7 +10,7 @@ import (
 )
 
 func good() Config {
-	return Config{Store: Store{Type: "local", Path: "ignored"}, Catalog: Catalog{Type: "local", Path: "catalog-disk", ID: "test-catalog"}, Tenants: []string{"7"}, Sources: []Source{{ID: "hot", URL: "http://localhost:8481/"}}, ArchiveAge: "2h", HotRetention: "24h", Lateness: "1h", SafetyMargin: "2h", Window: "1h", CoverageStart: 3600000, LatenessEnforced: true}
+	return Config{Store: Store{Type: "local", Path: "ignored"}, Catalog: Catalog{Type: "sqlite", Path: "catalog-disk", ID: "test-catalog"}, Tenants: []string{"7"}, Sources: []Source{{ID: "hot", URL: "http://localhost:8481/"}}, ArchiveAge: "2h", HotRetention: "24h", Lateness: "1h", SafetyMargin: "2h", Window: "1h", CoverageStart: 3600000, LatenessEnforced: true}
 }
 
 func TestSQLiteServiceLimits(t *testing.T) {
@@ -82,7 +82,6 @@ func TestOrphanGCSettings(t *testing.T) {
 		t.Fatalf("custom minimum age ignored: %v", minAge)
 	}
 	cases := map[string]func(*Config){
-		"legacy catalog":          func(c *Config) { c.Catalog.Type = "local" },
 		"age without interval":    func(c *Config) { c.Service.OrphanGCInterval = "" },
 		"busy loop":               func(c *Config) { c.Service.OrphanGCInterval = "1ms" },
 		"long interval":           func(c *Config) { c.Service.OrphanGCInterval = "25h" },
@@ -129,7 +128,6 @@ func TestColdRetentionSettings(t *testing.T) {
 		"not above hot":      func(c *Config) { c.ColdRetention = "24h" },
 		"invalid":            func(c *Config) { c.ColdRetention = "365d" },
 		"submillisecond":     func(c *Config) { c.ColdRetention = "8760h1ns" },
-		"legacy catalog":     func(c *Config) { c.Catalog.Type = "local" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -160,7 +158,9 @@ func TestInvalidConfig(t *testing.T) {
 		"source dotdot":               func(c *Config) { c.Sources[0].ID = ".." },
 		"missing authority":           func(c *Config) { c.Catalog = Catalog{} },
 		"s3 authority":                func(c *Config) { c.Catalog.Type = "s3" },
-		"mixed local http":            func(c *Config) { c.Catalog.URL = "https://catalog.example" },
+		"removed local authority":     func(c *Config) { c.Catalog.Type = "local" },
+		"removed http authority":      func(c *Config) { c.Catalog.Type = "http" },
+		"mixed path and dsn":          func(c *Config) { c.Catalog.DSNEnv = "VMTIER_DSN" },
 		"unsafe catalog id":           func(c *Config) { c.Catalog.ID = "a/b" },
 		"unicode source id":           func(c *Config) { c.Sources[0].ID = "熱" },
 		"same blob/catalog directory": func(c *Config) { c.Catalog.Path = "./ignored" },
@@ -212,33 +212,15 @@ func TestReadRejectsUnknownTrailingAndOversized(t *testing.T) {
 	}
 }
 
-func TestHTTPAuthorityConfiguration(t *testing.T) {
-	c := good()
-	c.Catalog = Catalog{Type: "http", URL: "https://catalog.example/", ID: "prod-v2"}
-	if e := c.Validate(); e != nil {
+// The catalog.url key belonged to the removed JSON v2 HTTP authority.
+func TestReadRejectsRemovedCatalogURL(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	body := `{"catalog":{"type":"sqlite","path":"catalog-disk","id":"test-catalog","url":"http://127.0.0.1:8491"}}`
+	if e := os.WriteFile(p, []byte(body), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if c.Catalog.URL != "https://catalog.example" {
-		t.Fatal("URL not normalized")
-	}
-	for _, address := range []string{"https://secret@catalog.example", "https://catalog.example/?token=secret", "ftp://catalog.example", "https://catalog.example/prefix", "https://catalog.example/#fragment"} {
-		c.Catalog.URL = address
-		if e := c.Validate(); e == nil {
-			t.Fatalf("accepted unsafe authority URL: %s", address)
-		}
-	}
-}
-func TestLocalAuthorityMustBeExplicitlyInitialized(t *testing.T) {
-	c := good()
-	c.Catalog.Path = filepath.Join(t.TempDir(), "absent")
-	if e := c.Validate(); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := c.OpenCatalog(); e == nil {
-		t.Fatal("missing authority silently created")
-	}
-	if _, e := os.Stat(filepath.Join(c.Catalog.Path, "catalog.json")); e == nil {
-		t.Fatal("catalog state unexpectedly created")
+	if _, e := Read(p); e == nil || !strings.Contains(e.Error(), `unknown field "url"`) {
+		t.Fatalf("catalog.url: %v", e)
 	}
 }
 func TestArchiveAndReaderUseIndependentAuthority(t *testing.T) {
@@ -250,7 +232,10 @@ func TestArchiveAndReaderUseIndependentAuthority(t *testing.T) {
 	if a.CoverageStart != c.CoverageStart {
 		t.Fatal("coverage origin not propagated")
 	}
-	r := c.Reader(nil, nil)
+	r, e := c.RepositoryReader(nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
 	if r.DedupMS != 1 || r.CoverageStart != c.CoverageStart {
 		t.Fatal("reader contract not propagated")
 	}

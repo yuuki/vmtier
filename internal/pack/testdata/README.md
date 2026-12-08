@@ -7,7 +7,7 @@ It represents logical interval `[0, 100)` milliseconds, metric `x`, and samples
 The fixture was constructed from the pinned `ExportNativeHandler` framing and
 checked byte-for-byte against the public pinned `Block.MarshalPortable` and
 `MetricName.MarshalNoAccountIDProjectID` APIs. It is not a captured HTTP response.
-Stock-process HTTP/RPC compatibility is tested separately by `scripts/e2e.py`.
+Stock-process HTTP/RPC compatibility is tested separately by `scripts/e2e_serve.py`.
 
 Codec upgrades must retain this decoder or explicitly reject the old revision;
 regenerating this fixture to make an incompatible decoder pass is not a migration.
