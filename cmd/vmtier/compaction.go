@@ -56,7 +56,8 @@ type compactingWorker struct {
 
 func (w *compactingWorker) RunPass(ctx context.Context, now time.Time) (*archive.Result, error) {
 	result, err := w.nextWorker.RunPass(ctx, now)
-	if ctx.Err() != nil || errors.Is(err, catalog.ErrLeaseLost) || time.Now().Before(w.next) {
+	// Do not delay urgent Hot-to-Cold catch-up archiving with compaction work.
+	if ctx.Err() != nil || errors.Is(err, catalog.ErrLeaseLost) || (result != nil && result.CommittedWindows > 0) || time.Now().Before(w.next) {
 		return result, err
 	}
 	compacted, compErr := w.compactor.RunPass(ctx)
@@ -74,7 +75,7 @@ func (w *compactingWorker) RunPass(ctx context.Context, now time.Time) (*archive
 			w.stats.failures.Add(1)
 			slog.Error("window compaction failed", "spans", compacted.Spans, "replaced_windows", compacted.ReplacedWindows, "error", compErr)
 		}
-		if errors.Is(compErr, catalog.ErrLeaseLost) && err == nil {
+		if errors.Is(compErr, catalog.ErrLeaseLost) {
 			return result, compErr
 		}
 	} else {
@@ -90,7 +91,7 @@ func runCompactCommand(args []string) error {
 	fs := flag.NewFlagSet("compact", flag.ContinueOnError)
 	file := fs.String("config", "", "SQLite or PostgreSQL service configuration")
 	targetStr := fs.String("window", "", "target compacted window width (defaults to service.compaction_window)")
-	minAgeStr := fs.String("min-age", "", "minimum age past window end (defaults to service.compaction_min_age)")
+	minAgeStr := fs.String("min-age", "", "minimum age past window end (defaults to service.compaction_min_age or 24h)")
 	maxSpans := fs.Int("max-spans", 4, "maximum compacted spans per pass (1..1024)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -105,7 +106,7 @@ func runCompactCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, cfgTarget, cfgMinAge := c.Compaction()
+	cfgInterval, cfgTarget, cfgMinAge := c.Compaction()
 	target := cfgTarget
 	if *targetStr != "" {
 		if target, err = time.ParseDuration(*targetStr); err != nil {
@@ -115,7 +116,10 @@ func runCompactCommand(args []string) error {
 	if target <= 0 {
 		return errors.New("compact requires -window or service.compaction_window")
 	}
-	minAge := cfgMinAge
+	minAge := config.DefaultCompactionMinAge
+	if cfgInterval > 0 {
+		minAge = cfgMinAge
+	}
 	if *minAgeStr != "" {
 		if minAge, err = time.ParseDuration(*minAgeStr); err != nil {
 			return fmt.Errorf("invalid -min-age: %w", err)
@@ -140,14 +144,15 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 		defer closer.Close()
 	}
 	repo := db
+	runCtx := ctx
 	if pg, ok := db.(*catalog.Postgres); ok {
-		lease, cancelRenew, release, err := acquireCommandLease(ctx, pg, c.ArchiveLeaseTTL())
+		lease, leaseCtx, release, err := acquireCommandLease(ctx, pg, c.ArchiveLeaseTTL())
 		if err != nil {
 			return err
 		}
 		defer release()
-		defer cancelRenew()
 		repo = pg.Fenced(lease)
+		runCtx = leaseCtx
 	}
 	comp := &archive.Compactor{
 		Store:        blobs,
@@ -158,20 +163,21 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 		PackLimits:   pack.Limits{MaxBlocks: c.MaxPackBlocks},
 		SpanTimeout:  c.ArchiveTimeout(),
 	}
-	res, err := comp.RunPass(ctx)
+	res, err := comp.RunPass(runCtx)
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(res)
 }
 
-func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Duration) (catalog.Lease, context.CancelFunc, func(), error) {
+func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Duration) (catalog.Lease, context.Context, func(), error) {
 	owner := "vmtier-compact-" + rand.Text()
 	lease, err := pg.AcquireLease(ctx, owner, ttl)
 	if err != nil {
 		return catalog.Lease{}, nil, nil, err
 	}
-	renewCtx, cancelRenew := context.WithCancel(ctx)
+	leaseCtx, cancelLease := context.WithCancel(ctx)
+	renewTimeout := min(ttl/3, 10*time.Second)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -180,11 +186,17 @@ func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Dur
 		cur := lease
 		for {
 			select {
-			case <-renewCtx.Done():
+			case <-leaseCtx.Done():
 				return
 			case <-ticker.C:
-				next, err := pg.RenewLease(renewCtx, cur, ttl)
+				rctx, cancel := context.WithTimeout(leaseCtx, renewTimeout)
+				next, err := pg.RenewLease(rctx, cur, ttl)
+				cancel()
 				if err != nil {
+					if leaseCtx.Err() == nil {
+						slog.Warn("compaction lease renewal failed; canceling pass", "owner", owner, "error", err)
+						cancelLease()
+					}
 					return
 				}
 				cur = next
@@ -192,11 +204,11 @@ func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Dur
 		}
 	}()
 	release := func() {
-		cancelRenew()
+		cancelLease()
 		<-done
 		relCtx, stop := context.WithTimeout(context.Background(), min(ttl/3, 5*time.Second))
 		defer stop()
 		_ = pg.ReleaseLease(relCtx, lease)
 	}
-	return lease, cancelRenew, release, nil
+	return lease, leaseCtx, release, nil
 }

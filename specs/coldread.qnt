@@ -649,9 +649,10 @@ module coldread {
   val NeverCompactedRead =
     QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).plan.forall(r => r.end - r.idx <= 1))
   val NeverSuccessAfterCompaction =
-    QUERIES.forall(i =>
-      (s.q.get(i).phase == QOk and s.windows.exists(w => w.end - w.idx > 1))
-        implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
+    lastStep == "success" implies
+      QUERIES.forall(i =>
+        (s.q.get(i).phase == QOk and s.windows.exists(w => w.end - w.idx > 1))
+          implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
 }
 
 // The implementation: one stream of two windows, one query slot that runs

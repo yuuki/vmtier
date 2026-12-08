@@ -190,6 +190,7 @@ type Window struct {
 // the defaults. MaxPlanBytes bounds descriptor size, not the process's total RAM.
 type Selection struct {
 	Tenant       string
+	SourceID     string
 	Start, End   int64
 	MaxWindows   int
 	MaxPacks     int
@@ -443,8 +444,14 @@ func (p *planReader) build(
 	if out.CoverageEnd == math.MaxInt64 {
 		return out, errors.New("tenant is not configured")
 	}
+	if p.sel.SourceID != "" && !contractHasStream(p.state.Contract, p.sel.Tenant, p.sel.SourceID) {
+		return out, errors.New("source is not configured")
+	}
 	if selStart, upper, ok := windowRange(p.sel, p.state.Contract); ok {
 		for _, source := range p.state.Contract.Sources {
+			if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
+				continue
+			}
 			if err := selectWindows(ctx, p, source.ID, selStart, upper); err != nil {
 				return out, err
 			}

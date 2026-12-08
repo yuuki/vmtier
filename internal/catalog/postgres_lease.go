@@ -237,12 +237,13 @@ func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, pub
 
 func (p *fencedPostgres) Close() error { return nil }
 
-// UpgradePostgres explicitly upgrades schema 1, 2 or 3 to schema 4. Stop
+// UpgradePostgres explicitly upgrades schema 1, 2, 3 or 4 to schema 5. Stop
 // legacy writers first. The state lock waits for an in-flight publication,
 // then atomically adds ownership metadata (schema 2), the object ledger and
-// the retention columns (schema 3), and the ledger's object sizes and the
-// stream totals (schema 4), and changes the version so legacy writers reject
-// new work. Keys recorded before schema 4 keep no size; the stream totals are
+// the retention columns (schema 3), the ledger's object sizes and the stream
+// totals (schema 4), and the windows_end index for multi-window compaction and
+// retention (schema 5), and changes the version so legacy writers reject new
+// work. Keys recorded before schema 4 keep no size; the stream totals are
 // filled from the committed packs. Repeating a completed upgrade verifies the
 // current state and recomputes the stream totals, changing nothing else.
 func UpgradePostgres(ctx context.Context, dsn, id string) (err error) {

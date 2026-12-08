@@ -165,11 +165,11 @@ func TestSQLiteCompactWindowsSelectRetireAndRestore(t *testing.T) {
 	if retired, err := s.RetireWindows(ctx, 6*time.Hour, 10); err != nil || retired != 0 {
 		t.Fatalf("prematurely retired straddling compacted span: retired=%d err=%v", retired, err)
 	}
-	// With now = 11h and ret = 6h: boundary = 5h - 1h = 4h -> [1h, 4h) retires (3 base windows)!
+	// With now = 11h and ret = 6h: boundary = 5h - 1h = 4h -> [1h, 4h) retires (3 base windows, 1 row < limit 2 -> more=false)!
 	s.now = func() time.Time { return time.UnixMilli(11 * hourMS) }
-	retired, err := s.RetireWindows(ctx, 6*time.Hour, 10)
-	if err != nil || retired != 3 {
-		t.Fatalf("retire compacted span: retired=%d err=%v", retired, err)
+	retired, more, err := s.RetireWindowBatch(ctx, 6*time.Hour, 2)
+	if err != nil || retired != 3 || more {
+		t.Fatalf("retire compacted span: retired=%d more=%v err=%v", retired, more, err)
 	}
 	afterRetire := sqliteStatus(t, s)
 	if afterRetire.Coverage[0].Start != 4*hourMS || afterRetire.RetiredWindows != 3 {
@@ -361,5 +361,68 @@ func TestPostgresCompactWindowsAndSQLiteImport(t *testing.T) {
 	iPlan, err := imported.Select(importCtx, Selection{Tenant: "1:0", Start: 2*hourMS + 100, End: 4 * hourMS})
 	if err != nil || len(iPlan.Windows) != 2 || iPlan.Windows[0].Start != 1*hourMS || iPlan.Windows[0].End != 3*hourMS {
 		t.Fatalf("imported compacted select: %+v %v", iPlan, err)
+	}
+}
+
+func TestPostgresCompactSettlesSupersededKeysAfterCommit(t *testing.T) {
+	ctx, dsn, db := postgresTestDatabase(t)
+	c := hourContract()
+	c.Tenants = []string{"1:0"}
+	c.Sources = []Source{{ID: "hot", Fingerprint: strings.Repeat("1", 64)}}
+	p, err := CreatePostgres(ctx, dsn, "pg-compact-settle", c, BlobLocator{Type: "s3", Bucket: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	var digests []string
+	for i := int64(1); i <= 2; i++ {
+		pub := hourPublication("1:0", "hot", i, 1)
+		recordPublication(t, p, pub)
+		if _, err := publishPostgresTest(ctx, p, uint64(i-1), pub); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := PublicationDigest(c, pub)
+		digests = append(digests, d)
+	}
+	newRef := PackRef{
+		DataKey: "tenants/1:0/attempts/pg-settle.pack", IndexKey: "tenants/1:0/attempts/pg-settle.json",
+		DataSHA256: strings.Repeat("a", 64), IndexSHA256: strings.Repeat("b", 64),
+		DataBytes: 300, IndexBytes: 30,
+	}
+	if err := p.RecordPendingObjects(ctx, "1:0", []PendingObject{{Key: newRef.DataKey, Bytes: 300}, {Key: newRef.IndexKey, Bytes: 30}}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := p.AcquireLease(ctx, "repository-test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fenced := p.Fenced(lease).(*fencedPostgres)
+	comp := Compaction{
+		Tenant: "1:0", SourceID: "hot", Start: 1 * hourMS, End: 3 * hourMS,
+		ExpectedDigests: digests, Packs: []PackRef{newRef},
+	}
+
+	// Run compactWindowsTx directly (without post-commit settle) to verify
+	// superseded keys commit with postgresUnsettledMS (ADR 0014).
+	if _, settled, err := fenced.compactWindowsTx(ctx, comp, lease); err != nil || !settled {
+		t.Fatalf("compactWindowsTx: settled=%v err=%v", settled, err)
+	}
+	var unsettled int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pending_objects WHERE state='retired' AND created_ms=$1`, postgresUnsettledMS).Scan(&unsettled); err != nil {
+		t.Fatal(err)
+	}
+	if unsettled != 4 {
+		t.Fatalf("unsettled retired keys after compactWindowsTx = %d, want 4", unsettled)
+	}
+	// ClaimUnpublishedObjects settles unsettled keys to now and does not claim them early.
+	if claimed, err := p.ClaimUnpublishedObjects(ctx, time.Millisecond, 100); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed unsettled compacted keys early: %v %v", claimed, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pending_objects WHERE state='retired' AND created_ms=$1`, postgresUnsettledMS).Scan(&unsettled); err != nil {
+		t.Fatal(err)
+	}
+	if unsettled != 0 {
+		t.Fatalf("keys remained unsettled after ClaimUnpublishedObjects: %d", unsettled)
 	}
 }

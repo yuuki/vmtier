@@ -43,6 +43,24 @@ func TestValidateCompactionConfig(t *testing.T) {
 		t.Fatalf("Compaction() = (%v, %v, %v)", interval, window, minAge)
 	}
 
+	// Omitted compaction_min_age defaults to 24h; explicit "0s" yields 0.
+	cDefault := validCompactionConfig()
+	cDefault.Service.CompactionMinAge = ""
+	if err := cDefault.Validate(); err != nil {
+		t.Fatalf("omitted compaction_min_age failed: %v", err)
+	}
+	if _, _, gotAge := cDefault.Compaction(); gotAge != DefaultCompactionMinAge {
+		t.Fatalf("default compaction_min_age = %v, want %v", gotAge, DefaultCompactionMinAge)
+	}
+	cZero := validCompactionConfig()
+	cZero.Service.CompactionMinAge = "0s"
+	if err := cZero.Validate(); err != nil {
+		t.Fatalf("explicit 0s compaction_min_age failed: %v", err)
+	}
+	if _, _, gotAge := cZero.Compaction(); gotAge != 0 {
+		t.Fatalf("explicit 0s compaction_min_age = %v, want 0", gotAge)
+	}
+
 	cases := []struct {
 		name   string
 		mutate func(*Config)
@@ -61,17 +79,26 @@ func TestValidateCompactionConfig(t *testing.T) {
 		{
 			name:   "not-multiple-of-window",
 			mutate: func(c *Config) { c.Service.CompactionWindow = "90m" },
-			want:   "whole multiple >= 2",
+			want:   "whole multiple in [2,1024]",
 		},
 		{
 			name:   "equal-to-window",
 			mutate: func(c *Config) { c.Service.CompactionWindow = "1h" },
-			want:   "whole multiple >= 2",
+			want:   "whole multiple in [2,1024]",
 		},
 		{
 			name:   "exceeds-720h",
 			mutate: func(c *Config) { c.Service.CompactionWindow = "744h" },
 			want:   "up to 720h",
+		},
+		{
+			name: "exceeds-1024-base-windows",
+			mutate: func(c *Config) {
+				c.Window = "1m"
+				c.CoverageStart = 1700002800000
+				c.Service.CompactionWindow = "24h"
+			},
+			want: "whole multiple in [2,1024]",
 		},
 		{
 			name:   "negative-min-age",

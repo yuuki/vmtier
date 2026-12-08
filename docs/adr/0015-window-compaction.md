@@ -24,7 +24,7 @@ into 90 × 24h spans, `TestCompactionMeasurement90Days`) showed:
 - Planned windows per query: 2,160 → 90 (24× fewer)
 - Object GETs per cold-cache query: 4,320 → 180 (24× fewer)
 - Downloaded bytes per query: 4,064,061 → 180,764 (22.5× less)
-- Cold-cache query latency: 3.68 s → 166 ms (22.2× faster)
+- Cold-cache query latency (`CacheBytes = 0`): 731.1 ms → 33.2 ms (22.0× faster)
 - Stored archive bytes: 4,301,745 → 231,700 (18.6× smaller)
 
 Replacing published windows introduces hazards that append-only publication did
@@ -53,7 +53,9 @@ not have:
   - `Select` locates the single possible straddling span with one backward
     index seek (`start_ms <= selStart ORDER BY start_ms DESC LIMIT 1`) followed
     by the bounded range scan `start_ms >= lower AND start_ms <= upper AND end_ms > selStart ORDER BY start_ms LIMIT ?`,
-    preserving O(log N + K) index-only planning with no temporary B-tree.
+    inside one snapshot transaction (`REPEATABLE READ` on PostgreSQL, single
+    read transaction on SQLite), preserving O(log N + K) index-only planning
+    with no temporary B-tree.
   - `RetireWindows` selects spans by `WHERE end_ms <= before ORDER BY end_ms, start_ms, tenant, source_id LIMIT ?`
     where `before = RetentionBoundary(now, cold_retention, window)`. Because a
     span is retired only when its exclusive `end_ms` is at or before the
@@ -65,9 +67,9 @@ not have:
 - **Lossless portable block re-encoding.** `internal/pack/compact.go` extracts
   native VictoriaMetrics `(int64, int16)` decimal pairs (`DecimalSample`)
   directly from decoded source blocks instead of converting through `float64`,
-  deduplicates with VictoriaMetrics' 1 ms interval, and encodes chunks via
-  `decimal.CalibrateScale` + `storage.Block.Init` + `MarshalPortable`. Each
-  encoded chunk is round-trip verified through `decodePortable`; if scale
+  deduplicates with VictoriaMetrics' 1 ms interval, and calibrates chunks onto
+  a shared scale in O(N) time before `storage.Block.Init` + `MarshalPortable`.
+  Each encoded chunk is round-trip verified through `decodePortable`; if scale
   calibration or `MaxBlockBytes` would lose precision or overflow, the encoder
   splits the chunk so single-sample encoding is always lossless.
 - **Durability contract and independent verification.** For each aligned target

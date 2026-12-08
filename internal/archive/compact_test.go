@@ -380,7 +380,7 @@ func TestCompactionMeasurement90Days(t *testing.T) {
 			LatenessMS:         hourMS,
 			Age:                2 * time.Hour,
 			Window:             time.Hour,
-			CacheBytes:         16 << 20,
+			CacheBytes:         0,
 		}
 	}
 
@@ -445,4 +445,162 @@ func TestCompactionMeasurement90Days(t *testing.T) {
 		len(planBefore.Windows), idxBefore, rangeBefore, idxBefore+rangeBefore, bytesBefore, durBefore)
 	t.Logf("90-day narrow query AFTER  compaction: plan_windows=%d index_gets=%d range_gets=%d total_gets=%d bytes=%d latency=%s (old_bytes=%d new_bytes=%d)",
 		len(planAfter.Windows), idxAfter, rangeAfter, idxAfter+rangeAfter, bytesAfter, durAfter, res.OldBytes, res.NewBytes)
+}
+
+func TestCompactorDoesNotLoopOnMultiPackSpans(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hourMS := int64(time.Hour / time.Millisecond)
+	origin := (1700000000000 / hourMS) * hourMS
+	tenant := pack.Tenant{AccountID: 1, ProjectID: 0}
+	fp := strings.Repeat("c", 64)
+	contract := catalog.Contract{
+		CoverageStart: origin, WindowMS: hourMS, DedupMS: 1,
+		AgeMS: 2 * hourMS, LatenessMS: hourMS,
+		Tenants: []string{tenant.String()},
+		Sources: []catalog.Source{{ID: "hot", Fingerprint: fp}},
+	}
+	local, err := objectstore.NewLocal(filepath.Join(root, "blobs"), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &countingStore{Local: local}
+	blobLoc := catalog.BlobLocator{Type: "local", Path: filepath.Join(root, "blobs")}
+	db, err := catalog.CreateSQLite(ctx, filepath.Join(root, "catalog"), "compact-multipack-noloop", contract, blobLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Publish 2 hourly windows with 2 distinct series so MaxBlocks=1 forces the
+	// compacted 2h span to commit as 2 packs.
+	s0Labels := map[string]string{"__name__": "m", "i": "0"}
+	s1Labels := map[string]string{"__name__": "m", "i": "1"}
+	s0Name := pack.MetricName(tenant, s0Labels).MarshalNoAccountIDProjectID(nil)
+	s1Name := pack.MetricName(tenant, s1Labels).MarshalNoAccountIDProjectID(nil)
+	var gen uint64
+	for h := int64(0); h < 2; h++ {
+		wStart := origin + h*hourMS
+		gen = publishSyntheticWindow(t, ctx, db, store, tenant, "hot", gen, wStart, wStart+hourMS, []pack.CompactedSeries{
+			{Labels: s0Labels, NativeName: s0Name, Samples: []pack.DecimalSample{pack.DecimalSampleFromFloat(wStart+1000, float64(h+1))}},
+			{Labels: s1Labels, NativeName: s1Name, Samples: []pack.DecimalSample{pack.DecimalSampleFromFloat(wStart+2000, float64(h+10))}},
+		})
+	}
+
+	comp := &archive.Compactor{
+		Store:        store,
+		Catalog:      db,
+		TargetWindow: 2 * time.Hour,
+		PackLimits:   pack.Limits{MaxBlocks: 1},
+	}
+	res1, err := comp.RunPass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1.Spans != 1 || res1.NewPacks != 2 || res1.More {
+		t.Fatalf("pass 1: %+v, want 1 span with 2 packs and More=false", res1)
+	}
+
+	// Pass 2 must be a complete no-op with zero object reads/writes.
+	store.resetReads()
+	beforeCounts, err := db.UnpublishedObjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := comp.RunPass(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Spans != 0 || res2.More || store.gets.Load() != 0 || store.rangeGets.Load() != 0 {
+		t.Fatalf("pass 2 re-compacted multi-pack span: res=%+v gets=%d range=%d", res2, store.gets.Load(), store.rangeGets.Load())
+	}
+	afterCounts, err := db.UnpublishedObjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterCounts != beforeCounts {
+		t.Fatalf("pass 2 created orphan ledger records: before=%+v after=%+v", beforeCounts, afterCounts)
+	}
+}
+
+func TestCompactorSubdividesAndSkipsOnSampleLimit(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hourMS := int64(time.Hour / time.Millisecond)
+	origin := (1700000000000 / hourMS) * hourMS
+	t1 := pack.Tenant{AccountID: 1, ProjectID: 0}
+	t2 := pack.Tenant{AccountID: 2, ProjectID: 0}
+	fp := strings.Repeat("d", 64)
+	contract := catalog.Contract{
+		CoverageStart: origin, WindowMS: hourMS, DedupMS: 1,
+		AgeMS: 2 * hourMS, LatenessMS: hourMS,
+		Tenants: []string{t1.String(), t2.String()},
+		Sources: []catalog.Source{{ID: "hot", Fingerprint: fp}},
+	}
+	local, err := objectstore.NewLocal(filepath.Join(root, "blobs"), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &countingStore{Local: local}
+	blobLoc := catalog.BlobLocator{Type: "local", Path: filepath.Join(root, "blobs")}
+	db, err := catalog.CreateSQLite(ctx, filepath.Join(root, "catalog"), "compact-sample-subdivide", contract, blobLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	lbl := map[string]string{"__name__": "dense"}
+	name1 := pack.MetricName(t1, lbl).MarshalNoAccountIDProjectID(nil)
+	name2 := pack.MetricName(t2, lbl).MarshalNoAccountIDProjectID(nil)
+	var gen uint64
+	// Tenant 1 has 4 hourly windows × 10 samples = 40 samples (> MaxSamples=25).
+	for h := int64(0); h < 4; h++ {
+		wStart := origin + h*hourMS
+		rows := make([]pack.DecimalSample, 10)
+		for i := range 10 {
+			rows[i] = pack.DecimalSampleFromFloat(wStart+int64(i+1)*1000, float64(h*100+int64(i)))
+		}
+		gen = publishSyntheticWindow(t, ctx, db, store, t1, "hot", gen, wStart, wStart+hourMS, []pack.CompactedSeries{
+			{Labels: lbl, NativeName: name1, Samples: rows},
+		})
+	}
+	// Tenant 2 has 4 hourly windows × 2 samples = 8 samples (must not be starved!).
+	for h := int64(0); h < 4; h++ {
+		wStart := origin + h*hourMS
+		gen = publishSyntheticWindow(t, ctx, db, store, t2, "hot", gen, wStart, wStart+hourMS, []pack.CompactedSeries{
+			{Labels: lbl, NativeName: name2, Samples: []pack.DecimalSample{
+				pack.DecimalSampleFromFloat(wStart+1000, float64(h)),
+				pack.DecimalSampleFromFloat(wStart+2000, float64(h)+0.5),
+			}},
+		})
+	}
+
+	comp := &archive.Compactor{
+		Store:        store,
+		Catalog:      db,
+		TargetWindow: 4 * time.Hour,
+		MaxSamples:   25,
+		MaxSpans:     10,
+	}
+	// Pass 1 subdivides tenant 1 (4->2 spans of 20 samples) AND compacts tenant 2 (4->1 span).
+	res1, err := comp.RunPass(ctx)
+	if err != nil {
+		t.Fatalf("pass 1 failed on sample limit instead of subdividing: %v", err)
+	}
+	if res1.Spans != 3 || res1.ReplacedWindows != 8 {
+		t.Fatalf("pass 1: %+v, want 3 spans / 8 replaced windows", res1)
+	}
+
+	// Pass 2 attempts tenant 1's remaining 2-span pair (40 > 25), marks it skipped without failing.
+	res2, err := comp.RunPass(ctx)
+	if err != nil || res2.Spans != 0 {
+		t.Fatalf("pass 2: res=%+v err=%v", res2, err)
+	}
+
+	// Pass 3 skips tenant 1 immediately with zero S3 reads.
+	store.resetReads()
+	res3, err := comp.RunPass(ctx)
+	if err != nil || res3.Spans != 0 || store.gets.Load() != 0 {
+		t.Fatalf("pass 3 did not skip uncompactable pair: res=%+v gets=%d err=%v", res3, store.gets.Load(), err)
+	}
 }

@@ -340,9 +340,13 @@ Assumptions the models rely on:
   `ReferencedObjectsImmutable`). coldread publishes atomically under fresh keys
   and omits failed attempts' pending keys, which no plan references.
 - `Repository.Select` reads one snapshot. PostgreSQL's REPEATABLE READ and an
-  SQLite read transaction provide it; no test forces a concurrent publication
-  into the middle of a `Select`. Without it, the code's read order still keeps
-  `PlanComplete` (`coldread_no_snapshot_code_order`).
+  SQLite read transaction provide it across the coverage read, the two-query
+  straddle seek plus range scan in `selectWindows`, and pack loading; no test
+  forces a concurrent compaction or publication into the middle of a `Select`.
+  Without compaction, the code's read order alone keeps `PlanComplete`
+  (`coldread_no_snapshot_code_order`); with compaction, snapshot isolation is
+  strictly required because a compaction between the straddle seek and range
+  scan would otherwise miss the newly widened span.
 - The catalog's wall clock and the gateway's monotonic clock advance at the same
   rate, and the catalog's clock does not step ahead by more than
   `MinRetiredObjectAge` minus the request cap.

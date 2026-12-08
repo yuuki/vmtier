@@ -36,13 +36,14 @@ func (s *stubCompactionRunner) RunPass(context.Context) (archive.CompactResult, 
 }
 
 type stubArchiveRunner struct {
-	calls int
-	err   error
+	calls     int
+	committed int
+	err       error
 }
 
 func (s *stubArchiveRunner) RunPass(context.Context, time.Time) (*archive.Result, error) {
 	s.calls++
-	return &archive.Result{}, s.err
+	return &archive.Result{CommittedWindows: s.committed}, s.err
 }
 
 func TestCompactingWorkerIntervalBacklogAndMetrics(t *testing.T) {
@@ -93,15 +94,31 @@ func TestCompactingWorkerIntervalBacklogAndMetrics(t *testing.T) {
 		}
 	}
 
-	// Lease loss in compaction propagates back so leadership drains.
+	// Lease loss in compaction propagates back even when archiving returned a
+	// non-lease error, so leadership drains immediately.
 	wLost := &compactingWorker{
-		nextWorker: &stubArchiveRunner{},
+		nextWorker: &stubArchiveRunner{err: errors.New("transient source 503")},
 		compactor:  &stubCompactionRunner{errs: []error{catalog.ErrLeaseLost}},
 		interval:   time.Hour,
 		stats:      &stats,
 	}
 	if _, err := wLost.RunPass(ctx, time.Now()); !errors.Is(err, catalog.ErrLeaseLost) {
-		t.Fatalf("expected ErrLeaseLost propagation, got %v", err)
+		t.Fatalf("expected ErrLeaseLost propagation over archive error, got %v", err)
+	}
+
+	// Compaction is deferred while archiving is actively catching up.
+	compCatchup := &stubCompactionRunner{}
+	wCatchup := &compactingWorker{
+		nextWorker: &stubArchiveRunner{committed: 1},
+		compactor:  compCatchup,
+		interval:   time.Hour,
+		stats:      &stats,
+	}
+	if _, err := wCatchup.RunPass(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if compCatchup.calls != 0 {
+		t.Fatalf("compaction ran during archive catch-up: calls=%d", compCatchup.calls)
 	}
 }
 

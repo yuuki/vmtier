@@ -117,18 +117,21 @@ VARIABLES
     origin,       \* coverage.start_ms of each stream, as a window index
     retired,      \* catalog_state.retired_windows (in base windows)
     gc,           \* the collector: the key it claimed and how far it got
-    strays        \* history: keys stored while not pending (late orphans)
+    strays,       \* history: keys stored while not pending (late orphans)
+    maxToken,     \* history: highest fencing token that committed a publish or compaction
+    fencingBroken \* history: TRUE if a commit ever used a token < maxToken
 
 vars == <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
           lostReplies, mode, held, localGen, localCov, stage, granted, ledger,
-          origin, retired, gc, strays>>
+          origin, retired, gc, strays, maxToken, fencingBroken>>
 
 gcvars == <<gc, strays>>
 GcPhases == {"idle", "claimed", "deleted"}
 
+fencing   == <<maxToken, fencingBroken>>
 retention == <<origin, retired>>
-catalog == <<lease, gen, coverage, windows, ledger, retention>>
-local   == <<mode, held, localGen, localCov, stage>>
+catalog   == <<lease, gen, coverage, windows, ledger, retention, fencing>>
+local     == <<mode, held, localGen, localCov, stage>>
 
 -----------------------------------------------------------------------------
 
@@ -163,6 +166,8 @@ TypeOK ==
     /\ retired \in 0..Cardinality(Wins)
     /\ gc \in [key : Keys \cup {NoKey}, phase : GcPhases]
     /\ strays \subseteq Keys
+    /\ maxToken \in 0..MaxTokens
+    /\ fencingBroken \in BOOLEAN
 
 \* Database reply outcomes: whether the reply to the archiver is lost.
 Replies == IF lostReplies < MaxLostReplies THEN BOOLEAN ELSE {FALSE}
@@ -200,6 +205,8 @@ Init ==
     /\ retired = 0
     /\ gc = [key |-> NoKey, phase |-> "idle"]
     /\ strays = {}
+    /\ maxToken = 0
+    /\ fencingBroken = FALSE
 
 \* The database clock moves on. Nothing tells an archiver that its lease
 \* expired: it finds out only when a renewal, publication or compaction is refused.
@@ -226,7 +233,7 @@ Acquire(p) ==
            /\ held' = [held EXCEPT ![p] = IF lost THEN 0 ELSE next.token]
            /\ CountLost(lost)
     /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt,
-                   localGen, localCov, stage, ledger, retention, gcvars>>
+                   localGen, localCov, stage, ledger, retention, fencing, gcvars>>
 
 \* RenewLease extends only a live acquisition. Any error, including a lost
 \* reply to a renewal that did commit, makes runArchiveLeadership cancel and
@@ -239,7 +246,7 @@ Renew(p) ==
         /\ mode' = IF ok /\ ~lost THEN mode ELSE [mode EXCEPT ![p] = "draining"]
         /\ CountLost(lost)
     /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt, held,
-                   localGen, localCov, stage, granted, ledger, retention, gcvars>>
+                   localGen, localCov, stage, granted, ledger, retention, fencing, gcvars>>
 
 \* The context of the leadership ends for another reason (shutdown, a renewal
 \* timeout): the archive work is cancelled and drained.
@@ -263,7 +270,7 @@ Release(p) ==
     /\ held' = [held EXCEPT ![p] = 0]
     /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt,
                    lostReplies, localGen, localCov, stage, granted, ledger,
-                   retention, gcvars>>
+                   retention, fencing, gcvars>>
 
 \* RunPass starts with Status: one consistent read of the catalog.
 LoadStatus(p) ==
@@ -290,7 +297,7 @@ StartAttempt(p, s) ==
                  phase |-> "staged", expected |-> {}]]
     /\ nextAttempt' = nextAttempt + 1
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, lostReplies,
-                   mode, held, localGen, localCov, granted, retention, gcvars>>
+                   mode, held, localGen, localCov, granted, retention, fencing, gcvars>>
 
 \* Compactor.RunPass: select a contiguous range [lo, hi) of >= 2 committed
 \* windows of stream s, record a fresh key as pending, and save their digests
@@ -313,7 +320,7 @@ StartCompact(p, s) ==
                  phase |-> "staged", expected |-> {x.key : x \in src}]]
     /\ nextAttempt' = nextAttempt + 1
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, lostReplies,
-                   mode, held, localGen, localCov, granted, retention, gcvars>>
+                   mode, held, localGen, localCov, granted, retention, fencing, gcvars>>
 
 \* blobs.Put of the verified export or compacted pack. It may store wrong bytes.
 Put(p) ==
@@ -371,6 +378,8 @@ Publish(p) ==
         /\ coverage' = IF commit THEN [coverage EXCEPT ![st.stream] = st.end]
                        ELSE coverage
         /\ gen' = IF commit THEN gen + 1 ELSE gen
+        /\ maxToken' = IF commit /\ held[p] > maxToken THEN held[p] ELSE maxToken
+        /\ fencingBroken' = IF commit /\ held[p] < maxToken THEN TRUE ELSE fencingBroken
         /\ ledger' = IF commit /\ Ledger
                      THEN [ledger EXCEPT ![st.key] = "none"] ELSE ledger
         /\ CountLost(lost)
@@ -413,6 +422,8 @@ CompactCommit(p) ==
     /\ \E lost \in Replies :
         /\ windows' = IF commit THEN (windows \ existing) \cup {row} ELSE windows
         /\ gen' = IF commit THEN gen + 1 ELSE gen
+        /\ maxToken' = IF commit /\ held[p] > maxToken THEN held[p] ELSE maxToken
+        /\ fencingBroken' = IF commit /\ held[p] < maxToken THEN TRUE ELSE fencingBroken
         /\ ledger' = IF commit
                      THEN [k \in Keys |->
                              IF k = st.key THEN "none"
@@ -443,7 +454,7 @@ GcClaim(k) ==
           /\ UNCHANGED ledger
     /\ gc' = [key |-> k, phase |-> "claimed"]
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
-                   lostReplies, local, granted, retention, strays>>
+                   lostReplies, local, granted, retention, fencing, strays>>
 
 \* Store.Delete of the claimed key, from the collector's memory.
 GcDelete ==
@@ -459,7 +470,7 @@ GcForget ==
                  THEN [ledger EXCEPT ![gc.key] = "none"] ELSE ledger
     /\ gc' = [key |-> NoKey, phase |-> "idle"]
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
-                   lostReplies, local, granted, retention, strays>>
+                   lostReplies, local, granted, retention, fencing, strays>>
 
 \* A failed deletion (the key is deferred) or a crashed collector: the record
 \* stays deleting, to be claimed again.
@@ -482,7 +493,7 @@ Retire(s) ==
         /\ origin' = [origin EXCEPT ![s] = x.end]
         /\ retired' = retired + (x.end - x.idx)
     /\ UNCHANGED <<dbNow, lease, gen, coverage, objects, nextAttempt,
-                   lostReplies, local, granted, gcvars>>
+                   lostReplies, local, granted, fencing, gcvars>>
 
 Next ==
     \/ Tick
@@ -528,9 +539,11 @@ ReferencedObjectsVerified ==
     \A x \in windows : objects[x.key] = <<x.stream, x.idx, x.end>>
 
 \* A publication or compaction never commits after one made with a newer
-\* fencing token: a stale lease holder cannot mutate once a successor has.
+\* fencing token: a stale lease holder cannot mutate once a successor has,
+\* even when compaction or retirement removes earlier rows from windows.
 MonotoneFencing ==
-    \A x, y \in windows : x.gen < y.gen => x.token <= y.token
+    /\ ~fencingBroken
+    /\ \A x, y \in windows : x.gen < y.gen => x.token <= y.token
 
 \* A fencing token is handed to one owner only.
 TokensUnique ==
@@ -553,14 +566,18 @@ StoredObjectsAccounted ==
                 \/ k \in strays
 
 \* Without compaction, published windows are append-only and immutable. With
-\* compaction, every covered base index remains covered until retirement, and
-\* stream starts never move back.
+\* compaction, every committed span stays unchanged, leaves by retirement, or
+\* is replaced atomically by a strictly wider span covering it.
 WindowsAppendOnly ==
     [][/\ \A s \in Streams : origin[s] <= origin'[s]
        /\ IF Compact
-          THEN \A s \in Streams, i \in Indexes :
-                   (\E x \in windows : x.stream = s /\ x.idx <= i /\ i < x.end)
-                   => (i < origin'[s] \/ \E y \in windows' : y.stream = s /\ y.idx <= i /\ i < y.end)
+          THEN \A x \in windows :
+                   \/ x \in windows'
+                   \/ x.end <= origin'[x.stream]
+                   \/ \E y \in windows' :
+                          /\ y.stream = x.stream
+                          /\ y.idx <= x.idx /\ x.end <= y.end
+                          /\ y.end - y.idx > x.end - x.idx
           ELSE \A x \in windows : x \in windows' \/ x.idx < origin'[x.stream]]_vars
 
 \* Objects referenced by the catalog never change afterwards.

@@ -244,9 +244,10 @@ func tryEncodePortableBlock(samples []DecimalSample, maxBlockBytes int64) ([]byt
 		}
 	}
 	if !sameScale {
-		scale = samples[0].Scale
-		for i := 1; i < len(samples); i++ {
-			scale = decimal.CalibrateScale(vals[:i], scale, vals[i:i+1], samples[i].Scale)
+		var ok bool
+		scale, ok = calibrateLosslessScale(samples, vals)
+		if !ok {
+			return nil, false, nil
 		}
 	}
 	var b storage.Block
@@ -279,6 +280,62 @@ func sameCompactedValue(a, b float64) bool {
 		return true
 	}
 	return math.Float64bits(a) == math.Float64bits(b)
+}
+
+// maxLosslessDecimal stays safely below VictoriaMetrics' special int64
+// sentinels (StaleNaN, +/-Inf, NaN live near math.MaxInt64 / math.MinInt64).
+const maxLosslessDecimal int64 = math.MaxInt64 - 1024
+
+var decimalPow10 = [...]int64{
+	1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+	1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18,
+}
+
+// calibrateLosslessScale aligns all finite non-zero samples onto one common
+// decimal scale in O(N) time. It returns ok=false when no common int64 scale
+// exists without overflowing or losing precision, allowing the caller to split.
+func calibrateLosslessScale(samples []DecimalSample, dst []int64) (int16, bool) {
+	normV := make([]int64, len(samples))
+	normE := make([]int16, len(samples))
+	finite := make([]bool, len(samples))
+	var minScale int16
+	hasFinite := false
+	for i, s := range samples {
+		f := s.Float64()
+		if s.Value == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+			dst[i] = s.Value
+			continue
+		}
+		v, e := s.Value, s.Scale
+		for v%10 == 0 && e < math.MaxInt16 {
+			v /= 10
+			e++
+		}
+		normV[i], normE[i], finite[i] = v, e, true
+		if !hasFinite || e < minScale {
+			minScale = e
+			hasFinite = true
+		}
+	}
+	if !hasFinite {
+		return samples[0].Scale, true
+	}
+	for i := range samples {
+		if !finite[i] {
+			continue
+		}
+		diff := int(normE[i]) - int(minScale)
+		if diff < 0 || diff >= len(decimalPow10) {
+			return 0, false
+		}
+		mult := decimalPow10[diff]
+		v := normV[i]
+		if v > maxLosslessDecimal/mult || v < -maxLosslessDecimal/mult {
+			return 0, false
+		}
+		dst[i] = v * mult
+	}
+	return minScale, true
 }
 
 // CanonicalSeriesKey returns the canonical JSON encoding of labels used to

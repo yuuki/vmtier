@@ -13,7 +13,7 @@ const MaxRetiredWindows = 256
 
 // Retainer applies Cold retention. RetireWindows removes, in one transaction,
 // at most limit of the oldest published windows that end at or before
-// RetentionBoundary of the catalog's clock, oldest start first across streams
+// RetentionBoundary of the catalog's clock, oldest end first across streams
 // and in order from each stream's start, and advances each stream's start
 // past them. Their object keys move to the object ledger as retired, so
 // garbage collection deletes the objects once MinRetiredObjectAge has passed,
@@ -21,6 +21,13 @@ const MaxRetiredWindows = 256
 // never moves back, and coverage end and generation are unchanged.
 type Retainer interface {
 	RetireWindows(ctx context.Context, retention time.Duration, limit int) (int, error)
+}
+
+// BatchRetainer extends Retainer to report whether the SQL row limit was
+// reached, avoiding confusion between retired base-window counts of compacted
+// spans and the per-transaction row cap.
+type BatchRetainer interface {
+	RetireWindowBatch(ctx context.Context, retention time.Duration, limit int) (baseWindows int, more bool, err error)
 }
 
 // RetentionBoundary is the window end at or before which Cold retention

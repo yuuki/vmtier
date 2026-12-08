@@ -160,14 +160,23 @@ func (c *Collector) retire(ctx context.Context, batches int) (int, bool, error) 
 	if c.Retire == nil {
 		return 0, false, errors.New("Cold retention requires a catalog that retires windows")
 	}
+	batchRetainer, hasBatch := c.Retire.(catalog.BatchRetainer)
 	retired := 0
 	for range batches {
-		n, err := c.Retire.RetireWindows(ctx, c.Retention, defaultRetireBatch)
+		var n int
+		var more bool
+		var err error
+		if hasBatch {
+			n, more, err = batchRetainer.RetireWindowBatch(ctx, c.Retention, defaultRetireBatch)
+		} else {
+			n, err = c.Retire.RetireWindows(ctx, c.Retention, defaultRetireBatch)
+			more = n >= defaultRetireBatch
+		}
 		retired += n
 		if err != nil {
 			return retired, false, fmt.Errorf("retire windows older than %s: %w", c.Retention, err)
 		}
-		if n < defaultRetireBatch {
+		if !more {
 			return retired, false, nil
 		}
 	}

@@ -65,52 +65,41 @@ func verifyRepository(ctx context.Context, c *config.Config, db catalog.Reposito
 	if state.Generation == 0 {
 		return errors.New("no committed catalog windows to verify")
 	}
-	// Include source windows ahead of the minimum tenant coverage. Each plan
-	// remains bounded to one logical time window during the scrub.
-	// Cold retention removed the windows below each stream's start.
-	starts, ends := make(map[string]int64), make(map[string]int64)
+	// Verify each stream's initially observed [start, end) range one span at a
+	// time so compacted multi-window spans are verified once and spans
+	// compacted concurrently on PostgreSQL are still verified.
 	for _, stream := range state.Coverage {
-		if stream.End > ends[stream.Tenant] {
-			ends[stream.Tenant] = stream.End
-		}
-		if start, ok := starts[stream.Tenant]; !ok || stream.Start < start {
-			starts[stream.Tenant] = stream.Start
-		}
-	}
-	for _, tenant := range state.Contract.Tenants {
-		if err := verifyTenantWindows(ctx, db, blobs, state, tenant, starts[tenant], ends[tenant]); err != nil {
+		if err := verifyStreamWindows(ctx, db, blobs, state, stream); err != nil {
 			return err
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(state)
 }
 
-// verifyTenantWindows verifies the packs of a tenant's windows from its
-// earliest retained start up to coverageEnd, selecting one window at a time.
-// Windows published after the state snapshot are skipped.
-func verifyTenantWindows(ctx context.Context, db catalog.Repository, blobs objectstore.BlobStore, state catalog.Status, tenant string, retainedStart, coverageEnd int64) error {
-	for start := max(retainedStart, state.Contract.CoverageStart); start < coverageEnd; {
+func verifyStreamWindows(ctx context.Context, db catalog.Repository, blobs objectstore.BlobStore, state catalog.Status, stream catalog.StreamCoverage) error {
+	for start := max(stream.Start, state.Contract.CoverageStart); start < stream.End; {
 		end := start + state.Contract.WindowMS
 		if end <= start {
 			return errors.New("verification interval overflows")
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		plan, err := db.Select(readCtx, catalog.Selection{Tenant: tenant, Start: start, End: end})
+		plan, err := db.Select(readCtx, catalog.Selection{Tenant: stream.Tenant, SourceID: stream.SourceID, Start: start, End: end})
 		cancel()
 		if err != nil {
 			return err
 		}
+		next := end
 		for _, window := range plan.Windows {
-			if window.Generation > state.Generation {
-				continue
-			}
 			for _, ref := range window.Packs {
 				if err := verifyCatalogPack(ctx, blobs, window, ref); err != nil {
-					return fmt.Errorf("verify tenant %s source %s window %d: %w", tenant, window.SourceID, start, err)
+					return fmt.Errorf("verify tenant %s source %s window %d: %w", stream.Tenant, window.SourceID, window.Start, err)
 				}
 			}
+			if window.End > next {
+				next = window.End
+			}
 		}
-		start = end
+		start = next
 	}
 	return nil
 }

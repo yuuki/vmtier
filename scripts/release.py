@@ -698,7 +698,7 @@ def smoke(args):
         if [s.get('tenant') for s in grown.get('added', [])] != ['3:4'] or len(grown['status'].get('coverage', [])) != 2:
             raise ReleaseError(f'unexpected catalog-add-streams result {grown}')
         compacted = json.loads(run([binary, 'compact', '-config', tmp / 'grown.json', '-window', '2h', '-min-age', '0s'], capture=True))
-        if compacted.get('spans_compacted') != 0 or compacted.get('windows_compacted') != 0:
+        if compacted.get('spans') != 0 or compacted.get('replaced_windows') != 0:
             raise ReleaseError(f'unexpected compact result on empty catalog {compacted}')
         if args.install_to:
             target = Path(args.install_to)

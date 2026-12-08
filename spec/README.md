@@ -69,6 +69,7 @@ the model does not pass vacuously.
 | `VmtierPublication_RetainCollect.cfg` | pass | The same on one stream of two windows, so that retirement and an attempt for the next window interleave. |
 | `VmtierPublication_Compact.cfg` | pass | Window compaction racing publication, two-archiver lease fencing, lost replies, and Cold retention. |
 | `VmtierPublication_CompactReplay.cfg` | pass | Window compaction with lost database replies, idempotent replay, Cold retention, and garbage collection. |
+| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | Without lease fencing, a stale leader publishes or compacts after its successor committed, caught even when compaction removes earlier rows from `windows`. |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | Compaction that does not record superseded source keys in the ledger leaks them permanently. |
 | `VmtierPublication_NoPendingCheck.cfg` | `ReferencedObjectsVerified` violated | A publication that consumes the record without checking that it is still pending publishes a key that garbage collection claimed; the collector then deletes its object. |
 | `VmtierPublication_RetireUnrecorded.cfg` | `StoredObjectsAccounted` violated | Retirement that does not record the retired key leaves the object behind for good. |
@@ -140,7 +141,10 @@ An `example` shows that `query_complete` needs `R > H + s + w`: with
 
 The proofs assume what the code cannot check: Hot retains samples younger
 than `R`, ingress enforces `L` (measured until Hot serves the sample, on the
-archiver's clock), export and oracle verification return what Hot serves, and the catalog has one complete window per index, which the TLA+
+archiver's clock), export and oracle verification return what Hot serves,
+compaction preserves exact sample contents across merged spans and `Select`
+returns spans straddling query boundaries, and the catalog partitions
+`[start, coverage)` contiguously with non-overlapping spans, which the TLA+
 model checks. `make test-lean` builds them with the toolchain that
 `lean/lean-toolchain` pins (elan on `PATH` installs it); CI runs it.
 

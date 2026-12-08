@@ -2,11 +2,15 @@ package archive
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
@@ -14,6 +18,7 @@ import (
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
 const (
@@ -21,7 +26,10 @@ const (
 	defaultCompactionMaxInputBytes   = 128 << 20
 	defaultCompactionMaxSamples      = 5000000
 	defaultCompactionSpanTimeout     = 2 * time.Minute
+	maxSkippedCompactionEntries      = 4096
 )
+
+var errCompactionSampleLimit = errors.New("compaction sample limit exceeded")
 
 // Compactor merges contiguous published windows of each configured stream into
 // wider format-v1 compacted spans. All object reads, uploads, and read-back
@@ -43,6 +51,9 @@ type Compactor struct {
 	Hook func(stage string) error
 	// now is the clock for MinAge; tests may replace it.
 	now func() time.Time
+
+	mu      sync.Mutex
+	skipped map[string]struct{}
 }
 
 // CompactResult summarizes one bounded compaction pass. More reports that
@@ -71,8 +82,8 @@ func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 		return out, err
 	}
 	targetMS := c.TargetWindow.Milliseconds()
-	if targetMS < 2*status.Contract.WindowMS || targetMS%status.Contract.WindowMS != 0 {
-		return out, fmt.Errorf("compaction_window (%s) must be a whole multiple >= 2 of window (%dms)", c.TargetWindow, status.Contract.WindowMS)
+	if targetMS < 2*status.Contract.WindowMS || targetMS%status.Contract.WindowMS != 0 || targetMS/status.Contract.WindowMS > catalog.MaxCompactedWindows {
+		return out, fmt.Errorf("compaction_window (%s) must be a whole multiple in [2,%d] of window (%dms)", c.TargetWindow, catalog.MaxCompactedWindows, status.Contract.WindowMS)
 	}
 	now := time.Now()
 	if c.now != nil {
@@ -87,7 +98,7 @@ func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		if err := c.compactSpan(ctx, repoCompactor, status.Contract, cand, &out); err != nil {
+		if err := c.compactCandidate(ctx, repoCompactor, status.Contract, cand, &out); err != nil {
 			return out, err
 		}
 	}
@@ -131,6 +142,26 @@ func (c *Compactor) bounds() (maxSpans int, maxInputBytes int64, maxSamples int,
 	return maxSpans, maxInputBytes, maxSamples, spanTimeout
 }
 
+func normalizePackLimits(in pack.Limits) pack.Limits {
+	out := pack.DefaultLimits()
+	if in.MaxPackBytes > 0 {
+		out.MaxPackBytes = in.MaxPackBytes
+	}
+	if in.MaxIndexBytes > 0 {
+		out.MaxIndexBytes = in.MaxIndexBytes
+	}
+	if in.MaxSeries > 0 {
+		out.MaxSeries = in.MaxSeries
+	}
+	if in.MaxBlocks > 0 {
+		out.MaxBlocks = in.MaxBlocks
+	}
+	if in.MaxBlockBytes > 0 {
+		out.MaxBlockBytes = in.MaxBlockBytes
+	}
+	return out
+}
+
 type compactionCandidate struct {
 	tenant   string
 	sourceID string
@@ -139,85 +170,189 @@ type compactionCandidate struct {
 	windows  []catalog.Window
 }
 
-// findCandidates scans streams for aligned TargetWindow buckets that contain
-// multiple windows (or a consolidatable multi-pack window) older than MinAge.
+func candidateSkipKey(contract catalog.Contract, cand compactionCandidate) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d", cand.tenant, cand.sourceID, cand.start, cand.end)
+	for _, w := range cand.windows {
+		d, err := catalog.PublicationDigest(contract, w.Publication)
+		if err != nil {
+			return ""
+		}
+		_, _ = fmt.Fprintf(h, "\x00%s", d)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *Compactor) isSkipped(key string) bool {
+	if key == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.skipped[key]
+	return ok
+}
+
+func (c *Compactor) markSkipped(key string) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.skipped == nil {
+		c.skipped = map[string]struct{}{}
+	}
+	if len(c.skipped) >= maxSkippedCompactionEntries {
+		clear(c.skipped)
+	}
+	c.skipped[key] = struct{}{}
+}
+
+// findCandidates scans streams in batched single-source Select queries for
+// aligned TargetWindow buckets containing >= 2 windows older than MinAge.
 func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, now time.Time) ([]compactionCandidate, bool, error) {
 	maxSpans, maxInputBytes, _, _ := c.bounds()
 	contract := status.Contract
 	targetMS := c.TargetWindow.Milliseconds()
-	limits := c.PackLimits
-	if limits.MaxPackBytes == 0 {
-		limits = pack.DefaultLimits()
-	}
 
 	var out []compactionCandidate
 	for _, stream := range status.Coverage {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		eligibleEnd := stream.End
-		if c.MinAge > 0 {
-			cutoff := ((now.UnixMilli() - c.MinAge.Milliseconds()) / contract.WindowMS) * contract.WindowMS
-			if cutoff < eligibleEnd {
-				eligibleEnd = cutoff
-			}
+		more, err := c.findStreamCandidates(ctx, contract, stream, now, targetMS, maxSpans, maxInputBytes, &out)
+		if err != nil {
+			return nil, false, err
 		}
-		if eligibleEnd <= stream.Start {
-			continue
-		}
-		firstBucket := contract.CoverageStart + ((stream.Start-contract.CoverageStart)/targetMS)*targetMS
-		for bucketStart := firstBucket; bucketStart+targetMS <= eligibleEnd; bucketStart += targetMS {
-			spanStart := max(bucketStart, stream.Start)
-			spanEnd := bucketStart + targetMS
-			if spanEnd-spanStart < contract.WindowMS {
-				continue
-			}
-			groups, err := c.bucketCandidates(ctx, stream.Tenant, stream.SourceID, spanStart, spanEnd, maxInputBytes, limits)
-			if err != nil {
-				return nil, false, err
-			}
-			for _, g := range groups {
-				if len(out) >= maxSpans {
-					return out, true, nil
-				}
-				out = append(out, g)
-			}
+		if more {
+			return out, true, nil
 		}
 	}
 	return out, false, nil
 }
 
-func (c *Compactor) bucketCandidates(ctx context.Context, tenant, sourceID string, spanStart, spanEnd, maxInputBytes int64, limits pack.Limits) ([]compactionCandidate, error) {
-	plan, err := c.Catalog.Select(ctx, catalog.Selection{
-		Tenant:       tenant,
-		Start:        spanStart,
-		End:          spanEnd,
-		MaxWindows:   catalog.MaxCompactedWindows,
-		MaxPacks:     catalog.MaxCompactedWindows * 4,
-		MaxPlanBytes: 16 << 20,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wins []catalog.Window
-	for _, w := range plan.Windows {
-		if w.SourceID == sourceID && w.Start >= spanStart && w.End <= spanEnd {
-			wins = append(wins, w)
+func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.Contract, stream catalog.StreamCoverage, now time.Time, targetMS int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) (bool, error) {
+	eligibleEnd := stream.End
+	if c.MinAge > 0 {
+		cutoff := ((now.UnixMilli() - c.MinAge.Milliseconds()) / contract.WindowMS) * contract.WindowMS
+		if cutoff < eligibleEnd {
+			eligibleEnd = cutoff
 		}
 	}
+	if eligibleEnd <= stream.Start {
+		return false, nil
+	}
+	firstBucket := contract.CoverageStart + ((stream.Start-contract.CoverageStart)/targetMS)*targetMS
+	lastCompleteEnd := contract.CoverageStart + ((eligibleEnd-contract.CoverageStart)/targetMS)*targetMS
+	if lastCompleteEnd <= firstBucket {
+		return false, nil
+	}
+	chunkBuckets := max(int64(1), (512*contract.WindowMS)/targetMS)
+	chunkMS := chunkBuckets * targetMS
+
+	for cursor := firstBucket; cursor < lastCompleteEnd; {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		hi := min(lastCompleteEnd, cursor+chunkMS)
+		wins, nextCursor, err := c.selectStreamRange(ctx, stream.Tenant, stream.SourceID, max(cursor, stream.Start), hi, contract.WindowMS, targetMS)
+		if err != nil {
+			return false, err
+		}
+		more := c.collectBucketCandidates(contract, stream, wins, targetMS, lastCompleteEnd, maxSpans, maxInputBytes, out)
+		if more {
+			return true, nil
+		}
+		cursor = nextCursor
+	}
+	return false, nil
+}
+
+// selectStreamRange queries a single stream's windows in [lo, hi), halving the
+// queried range if a dense interval hits CatalogPlan limits.
+func (c *Compactor) selectStreamRange(ctx context.Context, tenant, sourceID string, lo, hi, windowMS, targetMS int64) ([]catalog.Window, int64, error) {
+	for {
+		plan, err := c.Catalog.Select(ctx, catalog.Selection{
+			Tenant:       tenant,
+			SourceID:     sourceID,
+			Start:        lo,
+			End:          hi,
+			MaxWindows:   catalog.MaxCompactedWindows,
+			MaxPacks:     catalog.MaxCompactedWindows * 4,
+			MaxPlanBytes: 32 << 20,
+		})
+		if err == nil {
+			return plan.Windows, hi, nil
+		}
+		if querylimit.Reason(err) != querylimit.CatalogPlan || hi-lo <= windowMS {
+			return nil, lo, err
+		}
+		span := hi - lo
+		if span > targetMS {
+			half := ((span / 2) / targetMS) * targetMS
+			if half < targetMS {
+				half = targetMS
+			}
+			hi = lo + half
+		} else {
+			half := ((span / 2) / windowMS) * windowMS
+			if half < windowMS {
+				half = windowMS
+			}
+			hi = lo + half
+		}
+	}
+}
+
+func (c *Compactor) collectBucketCandidates(contract catalog.Contract, stream catalog.StreamCoverage, wins []catalog.Window, targetMS, lastCompleteEnd int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) bool {
 	if len(wins) == 0 {
-		return nil, nil
+		return false
 	}
-	if len(wins) == 1 && len(wins[0].Packs) <= 1 {
-		return nil, nil
+	// Group returned windows by their aligned TargetWindow bucket.
+	var bucketWins []catalog.Window
+	var curBucket int64 = -1
+	flush := func() bool {
+		if len(bucketWins) < 2 {
+			bucketWins = bucketWins[:0]
+			return false
+		}
+		for _, g := range partitionCandidateGroups(stream.Tenant, stream.SourceID, bucketWins, maxInputBytes) {
+			if c.isSkipped(candidateSkipKey(contract, g)) {
+				continue
+			}
+			if len(*out) >= maxSpans {
+				return true
+			}
+			*out = append(*out, g)
+		}
+		bucketWins = bucketWins[:0]
+		return false
 	}
-	return partitionCandidateGroups(tenant, sourceID, wins, maxInputBytes, limits), nil
+	for _, w := range wins {
+		if w.SourceID != stream.SourceID || w.Start < stream.Start {
+			continue
+		}
+		bucketStart := contract.CoverageStart + ((w.Start-contract.CoverageStart)/targetMS)*targetMS
+		bucketEnd := bucketStart + targetMS
+		if bucketEnd > lastCompleteEnd || w.End > bucketEnd {
+			continue
+		}
+		if curBucket != bucketStart {
+			if flush() {
+				return true
+			}
+			curBucket = bucketStart
+		}
+		bucketWins = append(bucketWins, w)
+	}
+	return flush()
 }
 
 // partitionCandidateGroups splits contiguous windows into maximal sub-groups
-// that each fit within maxInputBytes and catalog.MaxCompactedWindows and
-// reduce either window rows or pack count.
-func partitionCandidateGroups(tenant, sourceID string, wins []catalog.Window, maxInputBytes int64, limits pack.Limits) []compactionCandidate {
+// of >= 2 windows that each fit within maxInputBytes and
+// catalog.MaxCompactedWindows. Single already-compacted spans are never
+// re-selected, avoiding futile re-packing loops on high-cardinality spans.
+func partitionCandidateGroups(tenant, sourceID string, wins []catalog.Window, maxInputBytes int64) []compactionCandidate {
 	var out []compactionCandidate
 	for i := 0; i < len(wins); {
 		var group []catalog.Window
@@ -235,14 +370,8 @@ func partitionCandidateGroups(tenant, sourceID string, wins []catalog.Window, ma
 			bytes += wBytes
 			i++
 		}
-		if len(group) == 0 {
+		if len(group) < 2 {
 			continue
-		}
-		if len(group) == 1 {
-			dataBytes, indexBytes := windowSplitBytes(group[0])
-			if len(group[0].Packs) <= 1 || dataBytes > limits.MaxPackBytes || indexBytes > limits.MaxIndexBytes {
-				continue
-			}
 		}
 		out = append(out, compactionCandidate{
 			tenant:   tenant,
@@ -263,12 +392,52 @@ func windowPackBytes(w catalog.Window) int64 {
 	return total
 }
 
-func windowSplitBytes(w catalog.Window) (dataBytes, indexBytes int64) {
-	for _, p := range w.Packs {
-		dataBytes += p.DataBytes
-		indexBytes += p.IndexBytes
+// compactCandidate compacts one candidate span, automatically subdividing on
+// errCompactionSampleLimit so dense buckets still compact into smaller spans
+// instead of permanently blocking subsequent buckets and streams.
+func (c *Compactor) compactCandidate(ctx context.Context, repoCompactor catalog.Compactor, contract catalog.Contract, cand compactionCandidate, out *CompactResult) error {
+	err := c.compactSpan(ctx, repoCompactor, contract, cand, out)
+	if !errors.Is(err, errCompactionSampleLimit) {
+		return err
 	}
-	return dataBytes, indexBytes
+	if len(cand.windows) <= 2 {
+		c.markSkipped(candidateSkipKey(contract, cand))
+		slog.Warn("skipping uncompactable window pair exceeding sample limit",
+			"tenant", cand.tenant, "source", cand.sourceID,
+			"start_ms", cand.start, "end_ms", cand.end, "windows", len(cand.windows))
+		return nil
+	}
+	beforeSpans := out.Spans
+	mid := len(cand.windows) / 2
+	if mid < 2 {
+		mid = 2
+	}
+	left := compactionCandidate{
+		tenant:   cand.tenant,
+		sourceID: cand.sourceID,
+		start:    cand.windows[0].Start,
+		end:      cand.windows[mid-1].End,
+		windows:  cand.windows[:mid],
+	}
+	if err := c.compactCandidate(ctx, repoCompactor, contract, left, out); err != nil {
+		return err
+	}
+	if len(cand.windows)-mid >= 2 {
+		right := compactionCandidate{
+			tenant:   cand.tenant,
+			sourceID: cand.sourceID,
+			start:    cand.windows[mid].Start,
+			end:      cand.windows[len(cand.windows)-1].End,
+			windows:  cand.windows[mid:],
+		}
+		if err := c.compactCandidate(ctx, repoCompactor, contract, right, out); err != nil {
+			return err
+		}
+	}
+	if out.Spans == beforeSpans {
+		c.markSkipped(candidateSkipKey(contract, cand))
+	}
+	return nil
 }
 
 func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compactor, contract catalog.Contract, cand compactionCandidate, out *CompactResult) error {
@@ -316,7 +485,8 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 
 	// Build, stage (record pending -> PUT -> read-back byte comparison), and
 	// independently verify compacted packs before the catalog transaction.
-	cfg := Config{PackLimits: c.PackLimits, Memory: c.Memory, Hook: c.Hook}
+	limits := normalizePackLimits(c.PackLimits)
+	cfg := Config{PackLimits: limits, Memory: c.Memory, Hook: c.Hook}
 	record := func(rctx context.Context, objects []catalog.PendingObject) error {
 		return c.Catalog.RecordPendingObjects(rctx, cand.tenant, objects)
 	}
@@ -325,7 +495,7 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 	verified := newWindowVerifier(c.Memory, cand.start, cand.end)
 	defer c.Memory.setVerifier(0)
 
-	_, err = pack.BuildCompactedPacks(tenant, cand.start, cand.end, sourceSeries, c.PackLimits, catalog.MaxPacksPerWindow, func(idx *pack.Index, data []byte) error {
+	_, err = pack.BuildCompactedPacks(tenant, cand.start, cand.end, sourceSeries, limits, catalog.MaxPacksPerWindow, func(idx *pack.Index, data []byte) error {
 		if err := spanCtx.Err(); err != nil {
 			return err
 		}
@@ -344,11 +514,6 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 	})
 	if err != nil {
 		return err
-	}
-	if len(cand.windows) == 1 && len(refs) >= oldPacks {
-		// Compaction did not shrink this single multi-pack window; leave
-		// staged objects for orphan GC and skip the catalog transaction.
-		return nil
 	}
 	verified.deduplicate()
 	if err := compareSampleMaps(expectedSamples, verified.samples, expectedSeriesNames(sourceSeries), verified.names); err != nil {
@@ -482,7 +647,7 @@ func appendSourcePackSeries(idx *pack.Index, packData []byte, maxSamples int, ph
 				continue
 			}
 			if len(rows) > maxSamples-*physicalRows {
-				return errors.New("compaction sample limit exceeded")
+				return errCompactionSampleLimit
 			}
 			*physicalRows += len(rows)
 			acc.samples = append(acc.samples, rows...)

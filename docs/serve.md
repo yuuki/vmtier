@@ -14,8 +14,8 @@ It remains under development: the [first-release design](design.md) tracks workl
 provider, retention, ingress, recovery, and release qualification. The
 [stage 2 validation](serve-validation.md) is historical evidence for its recorded
 revision; new implementation and focused tests do not replace that provenance.
-Garbage collection of failed attempts' objects and [Cold retention](#cold-retention)
-are opt-in; compaction remains unimplemented. This SQLite deployment has no automatic failover;
+Garbage collection of failed attempts' objects, [Cold retention](#cold-retention),
+and [window compaction](#window-compaction) are opt-in. This SQLite deployment has no automatic failover;
 [PostgreSQL HA](ha-deployment.md) is the separate multi-instance option.
 
 ## Configuration and startup
@@ -226,7 +226,7 @@ reclaimed by a lifecycle rule that expires noncurrent versions. See
 
 With `cold_retention` set, each garbage collection pass first retires the windows
 that end at or before `floor((now - cold_retention) / window) * window - window` on
-the catalog's clock (the database clock for PostgreSQL), oldest start first across
+the catalog's clock (the database clock for PostgreSQL), oldest end first across
 streams. The extra window tolerates gateways whose clocks lag the catalog's by up to
 a window. One catalog transaction removes up to 64 windows, and a pass runs up to 16
 of them before collecting; a backlog continues after the next archive pass. Each

@@ -172,3 +172,39 @@ func FuzzCompactBlockRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestCompactBlockLargeChunkAndAlternatingScales(t *testing.T) {
+	// Exceed maxCompactedBlockRows (8192) with alternating scales and special
+	// values to verify O(N) calibration and multi-chunk splitting parity.
+	const n = maxCompactedBlockRows + 500
+	samples := make([]DecimalSample, n)
+	pattern := []float64{1e-6, 1.5, 1e6, 0, decimal.StaleNaN, math.Inf(1), math.Inf(-1), 2.5e-4, 42.0}
+	for i := range n {
+		samples[i] = DecimalSampleFromFloat(int64(1_000_000+i*1000), pattern[i%len(pattern)])
+	}
+	blocks, err := encodeCompactedBlocks(samples, DefaultLimits().MaxBlockBytes)
+	if err != nil {
+		t.Fatalf("encodeCompactedBlocks: %v", err)
+	}
+	if len(blocks) < 2 {
+		t.Fatalf("expected >= 2 blocks for %d rows, got %d", n, len(blocks))
+	}
+	var gotTS []int64
+	var gotVS []float64
+	for _, blk := range blocks {
+		pb, err := decodePortable(blk.payload)
+		if err != nil {
+			t.Fatalf("decodePortable: %v", err)
+		}
+		gotTS = append(gotTS, pb.ts...)
+		gotVS = append(gotVS, decimal.AppendDecimalToFloat(nil, pb.values, pb.scale)...)
+	}
+	if len(gotTS) != n {
+		t.Fatalf("decoded %d rows, want %d", len(gotTS), n)
+	}
+	for i, want := range samples {
+		if gotTS[i] != want.Timestamp || !sameCompactedValue(gotVS[i], want.Float64()) {
+			t.Fatalf("row %d mismatch: got (%d,%v), want (%d,%v)", i, gotTS[i], gotVS[i], want.Timestamp, want.Float64())
+		}
+	}
+}

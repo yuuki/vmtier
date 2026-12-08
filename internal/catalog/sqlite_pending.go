@@ -164,14 +164,15 @@ func (s *SQLite) UnpublishedObjects(ctx context.Context) (UnpublishedObjectCount
 	return out, tx.Commit()
 }
 
-// UpgradeSQLite explicitly upgrades an offline schema 1 or 2 catalog to
-// schema 3 and returns the upgraded status. Schema 2 added the object ledger
-// and the retention columns; schema 3 adds the ledger's object sizes, which
-// keys recorded earlier do not get, and the stream totals, which the upgrade
-// fills from the committed packs. It holds the directory lock throughout, so a live service
-// refuses it; take a backup first. A file that fails SQLite's integrity check
-// is refused before anything is written. Repeating a completed upgrade
-// verifies the current state and recomputes the stream totals.
+// UpgradeSQLite explicitly upgrades an offline schema 1, 2 or 3 catalog to
+// schema 4 and returns the upgraded status. Schema 2 added the object ledger
+// and the retention columns; schema 3 added the ledger's object sizes (which
+// keys recorded earlier do not get) and the stream totals; schema 4 adds the
+// windows_end index for multi-window compaction and retention. It holds the
+// directory lock throughout, so a live service refuses it; take a backup first.
+// A file that fails SQLite's integrity check is refused before anything is
+// written. Repeating a completed upgrade verifies the current state and
+// recomputes the stream totals.
 func UpgradeSQLite(ctx context.Context, dir, id string) (Status, error) {
 	return upgradeSQLite(ctx, dir, id, 0)
 }
@@ -269,41 +270,51 @@ func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cover
 	return err
 }
 
-var _ Retainer = (*SQLite)(nil)
+var (
+	_ Retainer      = (*SQLite)(nil)
+	_ BatchRetainer = (*SQLite)(nil)
+)
 
 // RetireWindows removes the oldest windows below the retention boundary of
 // the catalog's clock in one transaction.
 func (s *SQLite) RetireWindows(ctx context.Context, retention time.Duration, limit int) (int, error) {
+	n, _, err := s.RetireWindowBatch(ctx, retention, limit)
+	return n, err
+}
+
+// RetireWindowBatch retires up to limit window rows and returns the count of
+// retired base contract windows plus whether the row limit was hit.
+func (s *SQLite) RetireWindowBatch(ctx context.Context, retention time.Duration, limit int) (int, bool, error) {
 	if err := validateRetirement(retention, limit); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	state, err := readSQLiteStatus(ctx, tx, s.id)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	now := s.now().UnixMilli()
 	before, ok := retirementBound(state.Contract, now, retention)
 	if !ok {
-		return 0, nil
+		return 0, false, nil
 	}
 	windows, err := sqliteRetiredWindows(ctx, tx, before, limit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	starts, err := streamRetirements(state.Coverage, windows)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	removed := make(map[string]streamTotals, len(starts))
 	for _, w := range windows {
 		totals, err := s.retireWindow(ctx, tx, w.id, now)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		key := w.tenant + "\x00" + w.sourceID
 		sum := removed[key]
@@ -315,20 +326,20 @@ func (s *SQLite) RetireWindows(ctx context.Context, retention time.Duration, lim
 		r := removed[key]
 		if _, err = tx.ExecContext(ctx, `UPDATE coverage SET start_ms=?, committed_packs=committed_packs-?, committed_data_bytes=committed_data_bytes-?, committed_index_bytes=committed_index_bytes-? WHERE tenant=? AND source_id=?`,
 			start, r.packs, r.dataBytes, r.indexBytes, tenant, source); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if len(windows) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	retiredBase := retiredBaseWindowCount(state.Contract, windows)
 	if _, err = tx.ExecContext(ctx, `UPDATE catalog_state SET retired_windows=retired_windows+? WHERE singleton=1`, retiredBase); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return int(retiredBase), nil
+	return int(retiredBase), len(windows) == limit, nil
 }
 
 // sqliteRetiredWindows reads up to limit windows that end at or before before,

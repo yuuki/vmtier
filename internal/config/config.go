@@ -203,20 +203,24 @@ func (c *Config) validateCompaction() error {
 	return nil
 }
 
+// DefaultCompactionMinAge is the default minimum age past a window's end before
+// scheduled compaction merges it, when service.compaction_min_age is omitted.
+const DefaultCompactionMinAge = 24 * time.Hour
+
 func parseCompactionWindow(raw string, base time.Duration) (time.Duration, error) {
 	if raw == "" {
 		return 0, errors.New("service.compaction_interval requires service.compaction_window")
 	}
 	target, err := time.ParseDuration(raw)
-	if err != nil || target%time.Millisecond != 0 || target < 2*base || target%base != 0 || target > 30*24*time.Hour {
-		return 0, errors.New("service.compaction_window must be a whole multiple >= 2 of window, up to 720h")
+	if err != nil || target%time.Millisecond != 0 || target < 2*base || target%base != 0 || target > 30*24*time.Hour || target/base > catalog.MaxCompactedWindows {
+		return 0, fmt.Errorf("service.compaction_window must be a whole multiple in [2,%d] of window, up to 720h", catalog.MaxCompactedWindows)
 	}
 	return target, nil
 }
 
 func parseCompactionMinAge(raw string) (time.Duration, error) {
 	if raw == "" {
-		return 0, nil
+		return DefaultCompactionMinAge, nil
 	}
 	age, err := time.ParseDuration(raw)
 	if err != nil || age < 0 || age%time.Millisecond != 0 || age > 30*24*time.Hour {
