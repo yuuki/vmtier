@@ -280,7 +280,6 @@ func gatewayMux(c *config.Config, s objectstore.BlobStore, reader *cold.Reader, 
 		}
 		fmt.Fprintf(w, "vmtier_ready %d\n", ready)
 		for t, end := range coverage {
-			//nolint:gosec // G705: text/plain metrics, not HTML; a tenant is a validated "account:project" number pair, written quoted.
 			fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", t, end, t, float64(reader.RequiredEnd(time.Now())-end)/1000, t, time.Until(time.UnixMilli(end).Add(c.Retention())).Seconds())
 		}
 	})
