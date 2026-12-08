@@ -488,13 +488,13 @@ historical results remain evidence only for their recorded revision.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |
-| 1. Catalog | SQLite, bounded selection, per-stream publication, v2 import, offline backup/restore | Atomic restart/replay, empty windows, independent tenants, import parity, restored coverage and catch-up |
+| 1. Catalog | SQLite, bounded selection, per-stream publication, offline backup/restore | Atomic restart/replay, empty windows, independent tenants, restored coverage and catch-up |
 | 2. Service | One owner, scheduler, shared S3 limiter, health/metrics | Restart resumes coverage; retries and slow bodies obey budgets; clean shutdown |
 | 3. Archive | Pack rotation, cross-pack verification, incremental oracle, capacity preflight | Multi-pack boundary/duplicate/stale cases, truncation rejection, bounded-memory refusal, exact queries |
 | 4. Reader | Indexed selection, LRU, adjacent-range coalescing, admission | Result/metadata parity, fewer GETs on an adjacent-block fixture, corruption rejection, bounded combined memory |
 | 5. Qualification | Workload/provider tests, recovery, release packaging | Published measurements and support limits, reproducible binaries and notices |
 
-Retain the 720 exact comparisons as the regression baseline. Add focused tests for
+Retain the exact stock-VM comparisons of the service suite as the regression baseline. Add focused tests for
 new transaction and multi-pack boundaries, rather than speculative fault matrices.
 Run build, unit tests, race tests, vet, and the stock-VM E2E suites after runtime
 changes. Documentation-only work does not require rerunning benchmarks or replacing

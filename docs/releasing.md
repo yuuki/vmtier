@@ -40,15 +40,26 @@ but no stock-VM differential suite exercises them yet. HA, backfill, other VM
 versions, and other platforms are outside the first-release scope. PostgreSQL
 database HA and old-primary fencing remain operator responsibilities.
 
-Releases after `v0.1.0-rc.3` use two-level commands
+Releases after `v0.1.0-rc.4` use two-level commands
 ([ADR 0016](adr/0016-two-level-commands.md)): the one-level names of
-`v0.1.0-rc.3`, such as `catalog-init` and `inspect`, no longer exist, and
-deployment scripts must change to the [replacements](commands.md#removed-names).
+`v0.1.0-rc.4` and earlier, such as `catalog-init` and `inspect`, no longer
+exist, and deployment scripts must change to the
+[replacements](commands.md#removed-names).
 
-Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster` and use
-SQLite catalog schema 3 and PostgreSQL catalog schema 4, which record object
-sizes in the object ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))
-and committed totals per stream ([ADR 0012](adr/0012-stream-totals.md)).
+Releases after `v0.1.0-rc.4` do not contain the JSON v2 runtime
+([ADR 0017](adr/0017-remove-json-v2.md)): the `legacy` commands, the catalog
+types `local` and `http`, `catalog.url` and the import of a JSON v2 catalog no
+longer exist. This is a breaking change, and the notes of the first such
+release must say so. A JSON v2 catalog that `v0.1.0-rc.4` wrote is converted
+with the `catalog-import` command of `v0.1.0-rc.4` and then upgraded, as the
+[migration path](adr/0017-remove-json-v2.md#migration-path) describes.
+
+Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster`.
+`v0.1.0-rc.4` uses SQLite catalog schema 3 and PostgreSQL catalog schema 4,
+which record object sizes in the object ledger
+([ADR 0011](adr/0011-object-sizes-in-the-ledger.md)) and committed totals per
+stream ([ADR 0012](adr/0012-stream-totals.md)); later releases use schemas 4
+and 5.
 `v0.1.0-rc.3` pinned `v1.155.0-cluster` and used SQLite schema 2 and PostgreSQL
 schema 3. A later release refuses the catalogs, backups, and packs that
 `v0.1.0-rc.3` or an earlier release created, and `catalog upgrade` cannot convert

@@ -67,14 +67,21 @@ var replacedCommands = map[string]string{
 	"catalog-upgrade":         "catalog upgrade",
 	"catalog-backup":          "catalog backup",
 	"catalog-restore":         "catalog restore",
-	"catalog-import":          "catalog import",
 	"catalog-import-postgres": "catalog import",
 	"catalog-add-streams":     "catalog add-streams",
 }
 
 // removedCommands are the names of the JSON v2 runtime, which ADR 0017
-// removed without a replacement command. It only improves the error message.
-var removedCommands = map[string]bool{"legacy": true, "archive": true, "gateway": true}
+// removed without a replacement command, with what an operator does instead.
+// It only improves the error message.
+var removedCommands = map[string]string{
+	"legacy":         removedRuntimeHint,
+	"archive":        removedRuntimeHint,
+	"gateway":        removedRuntimeHint,
+	"catalog-import": "release v0.1.0-rc.4 is the last one that imports a JSON v2 catalog (docs/adr/0017-remove-json-v2.md); vmtier catalog import copies a SQLite catalog into PostgreSQL",
+}
+
+const removedRuntimeHint = "vmtier serve archives and serves a SQLite or PostgreSQL catalog, and release v0.1.0-rc.4 is the last one that imports a JSON v2 catalog (docs/adr/0017-remove-json-v2.md)"
 
 // helpOutput receives the usage that -h requests.
 var helpOutput io.Writer = os.Stdout
@@ -163,8 +170,8 @@ func run(args []string) error {
 			return c.run(name, rest)
 		}
 	}
-	if removedCommands[name] {
-		return fmt.Errorf("%s belonged to the JSON v2 runtime, which was removed; vmtier serve archives and serves a SQLite or PostgreSQL catalog", name)
+	if hint, ok := removedCommands[name]; ok {
+		return fmt.Errorf("%s belonged to the JSON v2 runtime, which was removed; %s", name, hint)
 	}
 	if replacement, ok := replacedCommands[name]; ok {
 		return fmt.Errorf("%s was replaced by vmtier %s", name, replacement)

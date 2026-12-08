@@ -183,8 +183,8 @@ func (r contextReader) Read(p []byte) (int, error) {
 }
 
 // A fresh attempt namespace prevents a retry from modifying published objects.
-// A non-nil record runs before the first PUT, outside any catalog transaction,
-// with the exact lengths that the PUTs will store.
+// record runs before the first PUT, outside any catalog transaction, with the
+// exact lengths that the PUTs will store.
 func uploadPack(ctx context.Context, blobs objectstore.BlobStore, record func(context.Context, []catalog.PendingObject) error, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, error) {
 	ref, _, _, err := uploadPackReadBack(ctx, blobs, record, cfg, idx, data)
 	return ref, err
@@ -209,10 +209,8 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, record
 		DataSHA256: pack.Sum(data), IndexSHA256: pack.Sum(indexData),
 		DataBytes: int64(len(data)), IndexBytes: int64(len(indexData)),
 	}
-	if record != nil {
-		if err = record(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {
-			return ref, nil, nil, fmt.Errorf("record pending objects: %w", err)
-		}
+	if err = record(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {
+		return ref, nil, nil, fmt.Errorf("record pending objects: %w", err)
 	}
 	if err = blobs.Put(ctx, ref.DataKey, data); err != nil {
 		return ref, nil, nil, fmt.Errorf("upload payload: %w", err)

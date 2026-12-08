@@ -48,8 +48,8 @@ exist. Each fails with an error that names its replacement, if it has one:
 | `catalog-inspect -tenant ...` | `plan` |
 | `catalog-init -backend sqlite`, `catalog-init -backend postgres` | `catalog init` |
 | `catalog-upgrade`, `catalog-add-streams`, `catalog-backup`, `catalog-restore` | `catalog upgrade`, `catalog add-streams`, `catalog backup`, `catalog restore` |
-| `catalog-import`, `catalog-import-postgres` | `catalog import` |
-| `legacy ...`, `archive`, `gateway` | None: the JSON v2 runtime was removed ([ADR 0017](adr/0017-remove-json-v2.md)). The error names `serve` |
+| `catalog-import-postgres` | `catalog import` |
+| `legacy ...`, `archive`, `gateway`, `catalog-import` (the JSON v2 import) | None: the JSON v2 runtime was removed ([ADR 0017](adr/0017-remove-json-v2.md)). The error names `serve` or `catalog import`, and release `v0.1.0-rc.4` for the import |
 
 The replacements do not take `-backend`, `-path` or `-id`. `catalog restore` and
 `catalog import` create the catalog that the configuration describes, under its

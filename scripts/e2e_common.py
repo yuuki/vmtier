@@ -8,7 +8,6 @@ import base64
 import datetime
 import hashlib
 import hmac
-import http.server
 import json
 import math
 import os
@@ -19,7 +18,6 @@ import socket
 import statistics
 import struct
 import subprocess
-import threading
 import time
 import urllib.error
 import urllib.parse

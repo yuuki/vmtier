@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 
 from e2e_common import (ROOT, HTTP, Cluster, Processes, api, compare, free_port, metrics,
-                 positive_int, remote_write, request, start_select, timed)
+                        positive_int, remote_write, request, start_select, timed)
 from e2e_serve import provenance, snapshot, wait_ready
 
 HOUR = 3600000

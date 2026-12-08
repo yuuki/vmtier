@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SQLite-backed serve integration against disposable, unmodified VM processes.
 
-Reuses the MVP fixtures and protocol clients. All data, processes, and fault
+Uses the shared fixtures and protocol clients of e2e_common. All data, processes, and fault
 injection are local to --workdir; no production VM or real S3 service is used.
 """
 import argparse

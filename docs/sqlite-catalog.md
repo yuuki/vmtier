@@ -116,9 +116,11 @@ These are resource bounds, not performance guarantees.
 
 ## Migrate a JSON v2 catalog
 
-This version cannot read a JSON v2 catalog. Import it with release `v0.1.0-rc.4`
-and then run `catalog upgrade` with the current binary, as
-[ADR 0017](adr/0017-remove-json-v2.md#migration-path) describes. A window from
+This version cannot read a JSON v2 catalog. Import a JSON v2 catalog that
+`v0.1.0-rc.4` wrote with that release, and then run `catalog upgrade` with the
+current binary. A JSON v2 catalog of an earlier release has another VM pin and
+cannot be converted: archive again into a new catalog. Both paths are in
+[ADR 0017](adr/0017-remove-json-v2.md#migration-path). A window from
 that import references one pack, which can be a zero-byte data pack for an empty
 window. These windows stay valid and readable.
 
@@ -151,7 +153,7 @@ resumes an attempt. A backup of schema 1, 2 or 3 is upgraded in the staging copy
 its checksum was verified; the backup itself is unchanged. Restore recomputes the
 stream totals from the restored packs.
 The [offline recovery suite](recovery-validation.md) exercises a real stock VM
-cutover, older-backup catch-up, and process crashes using local disposable objects.
+restore, older-backup catch-up, and process crashes using local disposable objects.
 It does not establish recovery from a physical disk or object-store disaster.
 
 The restore configuration must preserve the saved contract and blob locator:
