@@ -192,9 +192,11 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	// runs through the production method rather than this diagnostic SQL.
 	plans := map[string][]string{}
 	for name, query := range map[string]string{
-		"window_selection": `EXPLAIN QUERY PLAN SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant='1:0' AND source_id='hot' AND start_ms>=1735689600000 AND start_ms<=1735772400000 ORDER BY start_ms LIMIT 25`,
-		"pack_selection":   `EXPLAIN QUERY PLAN SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id=1 ORDER BY ordinal`,
-		"capacity_streams": `EXPLAIN QUERY PLAN ` + streamTotalsSQL + `coverage`,
+		"window_selection":          `EXPLAIN QUERY PLAN SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant='1:0' AND source_id='hot' AND start_ms>=1735689600000 AND start_ms<=1735772400000 AND end_ms>1735689600000 ORDER BY start_ms LIMIT 25`,
+		"window_selection_straddle": `EXPLAIN QUERY PLAN SELECT start_ms FROM windows WHERE tenant='1:0' AND source_id='hot' AND start_ms<=1735689600000 ORDER BY start_ms DESC LIMIT 1`,
+		"window_retirement":         `EXPLAIN QUERY PLAN SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=1735772400000 ORDER BY end_ms,start_ms,tenant,source_id LIMIT 25`,
+		"pack_selection":            `EXPLAIN QUERY PLAN SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id=1 ORDER BY ordinal`,
+		"capacity_streams":          `EXPLAIN QUERY PLAN ` + streamTotalsSQL + `coverage`,
 	} {
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
@@ -216,6 +218,12 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	}
 	if details := strings.Join(plans["window_selection"], " "); !strings.Contains(details, "SEARCH windows USING INDEX") || !strings.Contains(details, "tenant=? AND source_id=? AND start_ms>?") || strings.Contains(details, "TEMP B-TREE") {
 		t.Fatalf("window selection does not use bounded index search: %s", details)
+	}
+	if details := strings.Join(plans["window_selection_straddle"], " "); !strings.Contains(details, "SEARCH windows USING COVERING INDEX") || strings.Contains(details, "TEMP B-TREE") {
+		t.Fatalf("window straddle seek does not use covering index search: %s", details)
+	}
+	if details := strings.Join(plans["window_retirement"], " "); !strings.Contains(details, "SEARCH windows USING COVERING INDEX windows_end") || strings.Contains(details, "TEMP B-TREE") {
+		t.Fatalf("window retirement does not use windows_end index: %s", details)
 	}
 	if details := strings.Join(plans["pack_selection"], " "); !strings.Contains(details, "SEARCH packs USING PRIMARY KEY") || strings.Contains(details, "TEMP B-TREE") {
 		t.Fatalf("pack selection does not use primary key: %s", details)

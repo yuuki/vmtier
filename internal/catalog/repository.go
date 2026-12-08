@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SQLiteSchemaVersion     = 3
+	SQLiteSchemaVersion     = 4
 	SQLiteFile              = "catalog.db"
 	MaxPacksPerWindow       = 1024
 	SQLiteMaxPacksPerWindow = MaxPacksPerWindow
@@ -190,6 +190,7 @@ type Window struct {
 // the defaults. MaxPlanBytes bounds descriptor size, not the process's total RAM.
 type Selection struct {
 	Tenant       string
+	SourceID     string
 	Start, End   int64
 	MaxWindows   int
 	MaxPacks     int
@@ -391,12 +392,15 @@ func tenantCoverageEnd(coverage []StreamCoverage, tenant string) int64 {
 	return end
 }
 
-// windowStarts returns the first and last start of the windows that a
-// selection overlaps, beginning no earlier than the coverage origin.
-func windowStarts(sel Selection, c Contract) (lower, upper int64) {
-	lower = max((sel.Start/c.WindowMS)*c.WindowMS, c.CoverageStart)
-	upper = ((sel.End - 1) / c.WindowMS) * c.WindowMS
-	return lower, upper
+// windowRange returns the clamped selection start and the largest window start
+// that can overlap [sel.Start, sel.End). Because windows are half-open
+// [start,end), a window overlaps iff start <= sel.End-1 and end > sel.Start.
+func windowRange(sel Selection, c Contract) (selStart, upper int64, ok bool) {
+	selStart = max(sel.Start, c.CoverageStart)
+	if selStart >= sel.End {
+		return 0, 0, false
+	}
+	return selStart, sel.End - 1, true
 }
 
 // planReader builds one query plan in a repository's read transaction. It
@@ -440,10 +444,17 @@ func (p *planReader) build(
 	if out.CoverageEnd == math.MaxInt64 {
 		return out, errors.New("tenant is not configured")
 	}
-	lower, upper := windowStarts(p.sel, p.state.Contract)
-	for _, source := range p.state.Contract.Sources {
-		if err := selectWindows(ctx, p, source.ID, lower, upper); err != nil {
-			return out, err
+	if p.sel.SourceID != "" && !contractHasStream(p.state.Contract, p.sel.Tenant, p.sel.SourceID) {
+		return out, errors.New("source is not configured")
+	}
+	if selStart, upper, ok := windowRange(p.sel, p.state.Contract); ok {
+		for _, source := range p.state.Contract.Sources {
+			if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
+				continue
+			}
+			if err := selectWindows(ctx, p, source.ID, selStart, upper); err != nil {
+				return out, err
+			}
 		}
 	}
 	for _, v := range p.selected {
@@ -478,10 +489,11 @@ func (p *planReader) newWindow(sourceID string) selectedWindow {
 	return v
 }
 
-// addWindow validates a stored window and adds it to the plan within the
-// window and plan byte limits.
+// addWindow validates a stored window or compacted span and adds it to the plan
+// within the window and plan byte limits.
 func (p *planReader) addWindow(v selectedWindow, generation int64) error {
-	if generation < 1 || generation > int64(p.state.Generation) || v.count < 0 || v.count > MaxPacksPerWindow || v.window.End-v.window.Start != p.state.Contract.WindowMS {
+	span := v.window.End - v.window.Start
+	if generation < 1 || generation > int64(p.state.Generation) || v.count < 0 || v.count > MaxPacksPerWindow || span <= 0 || span%p.state.Contract.WindowMS != 0 {
 		return errors.New("invalid stored window")
 	}
 	v.window.Generation = uint64(generation)
@@ -525,10 +537,10 @@ func (p *planReader) readPacks(rows *sql.Rows, v *selectedWindow) error {
 }
 
 // checkPacks requires a loaded window to have all of its pack references and
-// to form a valid publication, whose digest it returns.
+// to form a valid single or compacted window, whose digest it returns.
 func (p *planReader) checkPacks(v selectedWindow) (string, error) {
 	if len(v.window.Packs) != v.count {
 		return "", errors.New("stored window is missing pack references")
 	}
-	return validatePublication(p.state.Contract, v.window.Publication)
+	return validateWindow(p.state.Contract, v.window.Publication)
 }

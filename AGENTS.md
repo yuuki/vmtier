@@ -5,9 +5,9 @@
 - Never run object I/O inside a database transaction; a failed attempt leaves at most unreferenced orphans and never advances coverage.
 - Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed from the ledger, never listed or published ones.
 - Retries use fresh attempt keys; after an ambiguous commit, reload coverage first; replaying a window with another publication digest is an error.
-- Published windows are append-only and immutable, and leave only by Cold retention, oldest first; restore and migration use a new catalog ID; the catalog cannot be rebuilt from an object listing.
+- Published windows are immutable once committed except for atomic compaction replacement or Cold retention (oldest first), with superseded and retired objects deleted only through the deferred ledger; restore and migration use a new catalog ID; the catalog cannot be rebuilt from an object listing.
 - A catalog's contract may only grow by added tenants and sources; processes accept a stored contract that covers their configuration.
-- SQLite has one owner process (directory flock); PostgreSQL checks the lease and fencing token inside each publication transaction.
+- SQLite has one owner process (directory flock); PostgreSQL checks the lease and fencing token inside each publication and compaction transaction.
 - Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache.
 - Caches hold only immutable, checksum-verified bytes; all S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes.
 - Query work is reserved before backend work and released with the iterator.
@@ -17,7 +17,7 @@
 ## Compatibility contracts
 - VM pin `v1.156.0-cluster`: `go.mod`, `pack.VMVersion`/`pack.VMRevision`, `scripts/vm-source.sh` change together; upgrade as `docs/compatibility.md` says.
 - Never relabel old packs or regenerate an old fixture to make a new decoder pass; pack and index format v1: `internal/pack`.
-- Catalog schemas (SQLite 3, PostgreSQL 4, JSON v2): `internal/catalog`; object keys: `internal/archive/pipeline.go`, `validObjectKey`, `validKey`.
+- Catalog schemas (SQLite 4, PostgreSQL 5, JSON v2): `internal/catalog`; object keys: `internal/archive/pipeline.go`, `validObjectKey`, `validKey`.
 - CLI commands, flags and `vmtier_*` metrics (`cmd/vmtier`); configuration keys (`internal/config`); refusal reasons (`internal/querylimit`).
 - Supported and rejected RPCs (`internal/gateway`); `/health`, `/serving`, `/ready`, `/metrics`; JSON v2 catalog HTTP API (`internal/catalog/http.go`); `release/` assets.
 

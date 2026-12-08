@@ -332,78 +332,96 @@ func checkRestoredForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// checkRestoredCoverage requires each stream's windows to form exactly the
-// contiguous range [start,end) of the coverage it records.
+// checkRestoredCoverage requires each stream's windows to partition the
+// contiguous range [start,end) of the coverage it records, allowing both
+// single base windows and compacted multi-window spans.
 func checkRestoredCoverage(ctx context.Context, tx *sql.Tx, status SQLiteStatus) error {
 	for _, stream := range status.Coverage {
-		var count int64
-		var first, last sql.NullInt64
-		err := tx.QueryRowContext(ctx, "SELECT COUNT(*), MIN(start_ms), MAX(end_ms) FROM windows WHERE tenant=? AND source_id=?", stream.Tenant, stream.SourceID).Scan(&count, &first, &last)
+		rows, err := tx.QueryContext(ctx, "SELECT start_ms, end_ms FROM windows WHERE tenant=? AND source_id=? ORDER BY start_ms", stream.Tenant, stream.SourceID)
 		if err != nil {
 			return err
 		}
-		want := (stream.End - stream.Start) / status.Contract.WindowMS
-		if count != want || (count > 0 && (!first.Valid || !last.Valid || first.Int64 != stream.Start || last.Int64 != stream.End)) {
+		cursor := stream.Start
+		for rows.Next() {
+			var start, end int64
+			if err := rows.Scan(&start, &end); err != nil {
+				rows.Close()
+				return err
+			}
+			if start != cursor || end <= start || (end-start)%status.Contract.WindowMS != 0 {
+				rows.Close()
+				return errors.New("backup coverage is not a contiguous prefix of its windows")
+			}
+			cursor = end
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if cursor != stream.End {
 			return errors.New("backup coverage is not a contiguous prefix of its windows")
 		}
 	}
 	return nil
 }
 
-// checkRestoredWindows validates every stored window and its packs, and
-// requires one window per published generation.
+// checkRestoredWindows validates every stored window and its packs, requiring
+// unique generations within catalog_state.generation and total logical base
+// windows plus retired windows to stay within generation.
 func checkRestoredWindows(ctx context.Context, tx *sql.Tx, status SQLiteStatus) error {
-	rows, err := tx.QueryContext(ctx, "SELECT id, tenant, source_id, start_ms, end_ms, generation, pack_count, digest FROM windows ORDER BY id")
+	rows, err := tx.QueryContext(ctx, "SELECT id, tenant, source_id, start_ms, end_ms, generation, pack_count, digest FROM windows ORDER BY tenant, source_id, start_ms")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var count uint64
+	var baseWindows uint64
 	for rows.Next() {
-		if err := checkRestoredWindow(ctx, tx, rows, status); err != nil {
+		spanWindows, err := checkRestoredWindow(ctx, tx, rows, status)
+		if err != nil {
 			return err
 		}
-		count++
+		baseWindows += spanWindows
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if count+status.RetiredWindows != status.Generation {
+	if baseWindows+status.RetiredWindows > status.Generation {
 		return errors.New("backup generation disagrees with published window count")
 	}
 	return nil
 }
 
 // checkRestoredWindow validates the current window row and recomputes the
-// digest of its publication.
-func checkRestoredWindow(ctx context.Context, tx *sql.Tx, rows *sql.Rows, status SQLiteStatus) error {
+// digest of its publication or compacted span.
+func checkRestoredWindow(ctx context.Context, tx *sql.Tx, rows *sql.Rows, status SQLiteStatus) (uint64, error) {
 	var id int64
 	var generation uint64
 	var packCount int
 	var digest string
 	var pub Publication
 	if err := rows.Scan(&id, &pub.Tenant, &pub.SourceID, &pub.Start, &pub.End, &generation, &packCount, &digest); err != nil {
-		return err
+		return 0, err
 	}
 	if generation == 0 || generation > status.Generation || packCount < 0 || packCount > SQLiteMaxPacksPerWindow {
-		return errors.New("backup contains invalid window metadata")
+		return 0, errors.New("backup contains invalid window metadata")
 	}
 	packs, err := readRestoredPacks(ctx, tx, id)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	pub.Packs = packs
 	if len(pub.Packs) != packCount {
-		return errors.New("backup pack count disagrees with window")
+		return 0, errors.New("backup pack count disagrees with window")
 	}
-	actual, err := validatePublication(status.Contract, pub)
+	actual, err := validateWindow(status.Contract, pub)
 	if err != nil {
-		return fmt.Errorf("invalid backup publication: %w", err)
+		return 0, fmt.Errorf("invalid backup publication: %w", err)
 	}
 	if actual != digest {
-		return errors.New("backup publication digest mismatch")
+		return 0, errors.New("backup publication digest mismatch")
 	}
-	return nil
+	return uint64((pub.End - pub.Start) / status.Contract.WindowMS), nil
 }
 
 // readRestoredPacks returns the pack references of a window in ordinal order.

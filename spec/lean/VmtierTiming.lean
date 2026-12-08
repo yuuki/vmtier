@@ -22,8 +22,10 @@ arithmetic the code performs, over all integers:
 What is assumed, not proved: Hot retains every sample younger than `R`;
 ingress enforces `L`, measured until Hot serves the sample on the archiver's
 clock; export plus oracle verification return exactly the samples Hot
-serves; and the catalog's coverage is contiguous, with one
-complete window per index (checked by `spec/VmtierPublication.tla`).
+serves; compaction preserves exact sample contents across merged spans and
+`Select` returns spans straddling query boundaries; and the catalog's
+coverage is partitioned contiguously from `start` to `cov` by disjoint
+spans (checked by `spec/VmtierPublication.tla`).
 All quantities are UTC milliseconds.
 -/
 

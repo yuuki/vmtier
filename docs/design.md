@@ -27,9 +27,9 @@ measurement and release-qualification work. See
 
 | Area | Current implementation |
 | --- | --- |
-| Catalog | SQLite schema 3 or PostgreSQL schema 4; shared repository operations, bounded indexed selection, independent stream coverage, object ledger with object sizes for garbage collection, committed totals per stream; backend-specific migration/maintenance |
-| Service | SQLite directory ownership or PostgreSQL fenced archiver lease; age-based scheduler, read RPC, failure metrics, per-process admission; PostgreSQL static aggregate S3 allocation |
-| Archive | Shared service pack rotation within one logical window, bounded cross-pack verification, incremental raw oracle, read-only capacity preflight; zero packs for verified empty windows |
+| Catalog | SQLite schema 4 or PostgreSQL schema 5; shared repository operations, bounded indexed selection (including multi-window spans), independent stream coverage, atomic window compaction, object ledger with object sizes for garbage collection, committed totals per stream; backend-specific migration/maintenance |
+| Service | SQLite directory ownership or PostgreSQL fenced archiver lease; age-based scheduler, opt-in compaction and orphan GC/retention workers, read RPC, failure metrics, per-process admission; PostgreSQL static aggregate S3 allocation |
+| Archive | Shared service pack rotation within one logical window, bounded cross-pack verification, incremental raw oracle, lossless window compaction with independent read-back verification, read-only capacity preflight; zero packs for verified empty windows |
 | Reader | Repository selection, byte-bounded LRU, bounded shared misses, adjacent Range GETs, logical query work admission |
 | Remaining work | Broader workload and provider, retention, ingress, and release qualification; see the scoped reports below |
 

@@ -100,6 +100,13 @@
     { "spec": "coldread.qnt", "main": "coldread_missing_as_empty", "property": "SuccessMatchesPlan", "expect": "violation",
       "note": "Fails TestReaderCorruptionAndAbsentObjectsFailClosed" },
     { "spec": "coldread.qnt", "main": "coldread_no_checksum", "property": "CacheVerified", "expect": "violation",
-      "note": "Fails TestCacheChecksumIdentityAndCorruption" }
+      "note": "Fails TestCacheChecksumIdentityAndCorruption" },
+    { "spec": "coldread.qnt", "main": "coldread_compact_impl", "property": ["Safety", "PlanObjectsReadable"], "expect": "pass",
+      "backends": ["simulate", "tlc"],
+      "note": "Window compaction racing concurrent readers and deferred deletion with post-commit settling" },
+    { "spec": "coldread.qnt", "main": "coldread_compact_impl", "property": "NeverCompactedRead", "expect": "reachable" },
+    { "spec": "coldread.qnt", "main": "coldread_compact_impl", "property": "NeverSuccessAfterCompaction", "expect": "reachable" },
+    { "spec": "coldread.qnt", "main": "coldread_compact_record_before_commit", "property": "PlanObjectsReadable", "expect": "violation",
+      "note": "Aging superseded compaction keys before commit breaks pre-compaction readers on stalled commits" }
   ]
 }
