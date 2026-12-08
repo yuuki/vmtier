@@ -124,9 +124,11 @@ or overriding clocks, the harness:
 
 ## Measurements and recorded evidence
 
-All hashes match between the two final reports and the repository tree:
-- `vmtier` binary SHA-256: `065474b38422c3ea009ab7003e8cd8d11d9cba7b407fd7d604b3c64dbe41d6e9`
-- Go source-tree SHA-256: `c0cefc38a7c4bdb9f225df02d1c0bd4199612e3bf2591a67676660d54f169153`
+All hashes match between the two final reports (recorded at commit `2cdaa26`; a
+subsequent test-only timeout adjustment in `internal/archive/sqlite_test.go`
+leaves all production Go code and harness scripts unchanged):
+- `vmtier` binary SHA-256 (at `2cdaa26`): `065474b38422c3ea009ab7003e8cd8d11d9cba7b407fd7d604b3c64dbe41d6e9`
+- Go source-tree SHA-256 (at `2cdaa26`): `c0cefc38a7c4bdb9f225df02d1c0bd4199612e3bf2591a67676660d54f169153`
 - `scripts/e2e_retention.py` SHA-256: `5af3210fdcd12339b8b0740216be8ced017a0c8c65a79002e03b064246cf45bc`
 - Stock VM binaries: `vmstorage` `c2dffcdd...`, `vminsert` `360c9c49...`, `vmselect` `db1d54d2...` (full digests in both JSON reports).
 
