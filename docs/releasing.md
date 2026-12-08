@@ -38,6 +38,11 @@ but no stock-VM differential suite exercises them yet. HA, backfill, other VM
 versions, and other platforms are outside the first-release scope. PostgreSQL
 database HA and old-primary fencing remain operator responsibilities.
 
+Releases after `v0.1.0-rc.3` use two-level commands
+([ADR 0015](adr/0015-two-level-commands.md)): the one-level names of
+`v0.1.0-rc.3`, such as `catalog-init` and `inspect`, no longer exist, and
+deployment scripts must change to the [replacements](commands.md#removed-names).
+
 Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster` and use
 SQLite catalog schema 3 and PostgreSQL catalog schema 4, which record object
 sizes in the object ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))

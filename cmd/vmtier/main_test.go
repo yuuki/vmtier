@@ -17,22 +17,6 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-func TestCatalogInitializationIsExplicitAndNeverOverwrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "authority")
-	if err := run([]string{"catalog", "-path", path, "-id", "test-v2"}); err == nil {
-		t.Fatal("missing state silently initialized")
-	}
-	if err := run([]string{"catalog-init", "-path", path, "-id", "test-v2"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"catalog-init", "-path", path, "-id", "test-v2"}); err == nil {
-		t.Fatal("existing catalog overwritten by initialization")
-	}
-	if err := run([]string{"catalog", "-path", path, "-id", "wrong-id"}); err == nil {
-		t.Fatal("wrong identity opened")
-	}
-}
-
 func TestInspectWorksWithoutS3Credentials(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
@@ -59,7 +43,7 @@ func TestInspectWorksWithoutS3Credentials(t *testing.T) {
 	if err = os.WriteFile(file, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = run([]string{"inspect", "-config", file}); err != nil {
+	if err = run([]string{"status", "-config", file}); err != nil {
 		t.Fatalf("catalog-only inspection required blob credentials: %v", err)
 	}
 }

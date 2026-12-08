@@ -85,6 +85,15 @@ func openConfiguredRepository(ctx context.Context, c *config.Config) (catalog.Re
 
 func validateConfiguredRepository(ctx context.Context, c *config.Config, db catalog.Repository) error {
 	status, err := db.Status(ctx)
+	if err != nil {
+		return err
+	}
+	return validateConfiguredStatus(c, status)
+}
+
+// validateConfiguredStatus compares the fixed fields of a configuration with
+// a stored catalog status.
+func validateConfiguredStatus(c *config.Config, status catalog.Status) error {
 	// A SQLite catalog has one owner, so its configuration must list every
 	// stream; a PostgreSQL replica may still run the configuration from before
 	// streams were added (ADR 0008).
@@ -92,15 +101,12 @@ func validateConfiguredRepository(ctx context.Context, c *config.Config, db cata
 	if c.Catalog.Type == "postgres" {
 		covered = catalog.ContractCovers(status.Contract, c.ArchiveContract())
 	}
-	if err == nil && !covered {
-		err = errors.New("catalog contract differs from service configuration")
+	if !covered {
+		return errors.New("catalog contract differs from service configuration")
 	}
-	if err == nil {
-		var blob catalog.BlobLocator
-		blob, err = c.BlobLocator()
-		if err == nil && blob != status.Blob {
-			err = errors.New("catalog blob locator differs from service configuration")
-		}
+	blob, err := c.BlobLocator()
+	if err == nil && blob != status.Blob {
+		err = errors.New("catalog blob locator differs from service configuration")
 	}
 	return err
 }

@@ -304,8 +304,7 @@ class _ServeE2ERunner:
         # Missing state must not be initialized implicitly by the daemon.
         self.procs.command_stats(self.serve_command(), self.work / 'serve-missing.log', self.env, False)
         assert not self.database.exists()
-        self.procs.command_stats([self.binary, 'catalog-init', '-backend', 'sqlite', '-config', self.config_path,
-                                  '-path', self.catalog_dir, '-id', self.catalog_id],
+        self.procs.command_stats([self.binary, 'catalog', 'init', '-config', self.config_path],
                                  self.work / 'catalog-init.log', self.env)
         assert snapshot(self.database)['state']['generation'] == 0
         self.report['checks'].append('serve refuses missing state; SQLite initialization is explicit')
@@ -376,13 +375,13 @@ class _ServeE2ERunner:
 
     def _verify_ownership_and_cold_spike(self):
         # The supported offline APIs and a second daemon must honor lifetime ownership.
-        self.procs.command_stats([self.binary, 'catalog-backup', '-path', self.catalog_dir, '-id', self.catalog_id,
+        self.procs.command_stats([self.binary, 'catalog', 'backup', '-config', self.config_path,
                                   '-out', self.work / 'forbidden-live-backup'], self.work / 'backup-owned.log', self.env, False)
         self.procs.command_stats(self.serve_command(rpc=free_port(), http=free_port()),
                                  self.work / 'serve-second-owner.log', self.env, False)
         self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
                                  self.work / 'verify-owned.log', self.env, False)
-        self.procs.command_stats([self.binary, 'inspect', '-config', self.config_path],
+        self.procs.command_stats([self.binary, 'status', '-config', self.config_path],
                                  self.work / 'inspect-owned.log', self.env, False)
         assert not (self.work / 'forbidden-live-backup').exists()
         assert snapshot(self.database) == self.stable
@@ -545,7 +544,7 @@ class _ServeE2ERunner:
         self.report['checks'].append('Cold delete remains explicitly unsupported')
         self.stop_service(self.process)
         assert snapshot(self.database) == self.stable and self.source_proxy.native_requests == self.exports
-        self.procs.command_stats([self.binary, 'catalog-backup', '-path', self.catalog_dir, '-id', self.catalog_id,
+        self.procs.command_stats([self.binary, 'catalog', 'backup', '-config', self.config_path,
                                   '-out', self.work / 'final-backup'], self.work / 'backup-after-stop.log', self.env)
         self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
                                  self.work / 'verify-after-stop.log', self.env)

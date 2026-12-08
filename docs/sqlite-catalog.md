@@ -36,7 +36,7 @@ work is tracked in the [first-release design](design.md).
 | Migrate stopped SQLite state to PostgreSQL | [`catalog import`](postgres-migration.md) with a PostgreSQL configuration | None; metadata-only import |
 
 Every command takes the catalog directory and ID from the `catalog` section of
-its configuration; the [command reference](commands.md#deprecated-names) maps the
+its configuration; the [command reference](commands.md#removed-names) maps the
 earlier `-path DIR -id ID` commands. These commands require an offline SQLite directory. For a live SQLite service,
 use `/ready` and `/metrics` instead. The examples below run from the repository
 root. Relative paths resolve from the current working directory, including paths
@@ -197,8 +197,9 @@ The [offline recovery suite](recovery-validation.md) exercises a real stock VM
 cutover, older-backup catch-up, and process crashes using local disposable objects.
 It does not establish recovery from a physical disk or object-store disaster.
 
-The restore configuration preserves the saved contract and blob locator; check it
-with `status -config restored.json`. Once the old owner is
+The restore configuration must preserve the saved contract and blob locator:
+`catalog restore` refuses a configuration that differs from the backup, before it
+creates anything. Once the old owner is
 isolated, start `serve` with it. Its scheduler automatically resumes from restored coverage
 and rearchives the missing suffix while Hot retention permits. `/ready` remains
 unsuccessful until all required streams catch up. Restoring the metadata alone

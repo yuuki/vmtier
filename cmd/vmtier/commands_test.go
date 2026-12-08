@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -43,24 +44,21 @@ func captureHelp(t *testing.T, args ...string) string {
 func TestHelpListsCommandsAndIsNotAFailure(t *testing.T) {
 	top := captureHelp(t, "-h")
 	for _, c := range commands {
-		if !strings.Contains(top, "  "+c.name+" ") {
+		if !strings.Contains(top, "\n  "+strings.TrimSpace(c.name+" "+c.flags)+"\n") {
 			t.Fatalf("usage omits %q:\n%s", c.name, top)
 		}
 	}
-	for old := range deprecatedCommands {
-		if strings.Contains(top, "  "+old+"  ") {
-			t.Fatalf("usage lists deprecated %q", old)
+	for old := range replacedCommands {
+		if strings.Contains(top, "\n  "+old+" ") || strings.Contains(top, "\n  "+old+"\n") {
+			t.Fatalf("usage lists the removed %q", old)
 		}
 	}
 	group := captureHelp(t, "catalog", "-h")
-	if !strings.Contains(group, "catalog import") || strings.Contains(group, "serve") || strings.Contains(group, "legacy") {
+	if !strings.Contains(group, "\n  catalog import -config FILE -from DIR -from-id ID [-timeout D]\n") || strings.Contains(group, "\n  serve") || strings.Contains(group, "\n  legacy") {
 		t.Fatalf("catalog usage:\n%s", group)
 	}
-	if flags := captureHelp(t, "catalog", "backup", "-h"); !strings.Contains(flags, "vmtier catalog backup") || !strings.Contains(flags, "-out") || !strings.Contains(flags, "-config") {
+	if flags := captureHelp(t, "catalog", "backup", "-h"); !strings.Contains(flags, "usage: vmtier catalog backup -config FILE -out DIR\n") || !strings.Contains(flags, "-out") || !strings.Contains(flags, "-config") {
 		t.Fatalf("command usage:\n%s", flags)
-	}
-	if flags := captureHelp(t, "catalog-backup", "-h"); !strings.Contains(flags, "-path") {
-		t.Fatalf("deprecated command usage:\n%s", flags)
 	}
 }
 
@@ -76,16 +74,29 @@ func TestUnknownAndIncompleteCommandsFail(t *testing.T) {
 	}
 }
 
-func TestEveryDeprecatedCommandHasAReplacement(t *testing.T) {
-	for old, d := range deprecatedCommands {
-		name := strings.SplitN(d.replacement, " (", 2)[0]
+func TestRemovedCommandsFailAndNameTheirReplacement(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	for old, replacement := range replacedCommands {
+		name := strings.SplitN(replacement, " (", 2)[0]
 		found := false
 		for _, c := range commands {
 			found = found || c.name == name
 		}
-		if !found || d.run == nil {
-			t.Fatalf("deprecated %q names the unknown replacement %q", old, name)
+		if !found {
+			t.Fatalf("removed %q names the unknown replacement %q", old, name)
 		}
+		for _, args := range [][]string{{old}, {old, "-h"}, {old, "-path", dir, "-id", "new"}} {
+			if err := run(args); err == nil || errors.Is(err, flag.ErrHelp) || !strings.Contains(err.Error(), "vmtier "+replacement) {
+				t.Fatalf("%v: %v", args, err)
+			}
+		}
+	}
+	// The JSON v2 authority used to be "catalog -path DIR -id ID".
+	if err := run([]string{"catalog", "-path", dir, "-id", "new"}); err == nil || !strings.Contains(err.Error(), "legacy catalog-server") {
+		t.Fatalf("old catalog authority: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("a removed command initialized state: %v", err)
 	}
 }
 
@@ -114,8 +125,6 @@ func TestSQLiteCatalogLifecycleUsesOnlyTheConfiguration(t *testing.T) {
 		{"catalog", "upgrade", "-config", file},
 		{"plan", "-config", file, "-tenant", "1:2", "-start", "3600000", "-end", "7200000", "-max-windows", "1", "-max-packs", "1"},
 		{"catalog", "backup", "-config", file, "-out", backup},
-		// The old name still opens the same catalog.
-		{"catalog-inspect", "-path", dir, "-id", "sqlite-1"},
 	} {
 		if err := run(args); err != nil {
 			t.Fatalf("%v: %v", args, err)
@@ -130,8 +139,15 @@ func TestSQLiteCatalogLifecycleUsesOnlyTheConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := s.Status(context.Background())
-	if closeErr := s.Close(); err != nil || closeErr != nil || status.ID != "sqlite-2" {
-		t.Fatalf("restored catalog: %+v, %v, %v", status, err, closeErr)
+	if err != nil || status.ID != "sqlite-2" || status.Generation != 0 || status.Blob.Region != "us-east-1" {
+		t.Fatalf("restored identity/contract: %+v, %v", status, err)
+	}
+	// An offline command cannot open a state directory that has an owner.
+	if err := run([]string{"status", "-config", restoredFile}); err == nil {
+		t.Fatal("offline command opened an owned state directory")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := run([]string{"status", "-config", restoredFile}); err != nil {
 		t.Fatal(err)
@@ -153,45 +169,112 @@ func TestSQLiteCatalogLifecycleUsesOnlyTheConfiguration(t *testing.T) {
 	}
 }
 
+// Every case runs against an initialized SQLite catalog and a committed JSON
+// v2 source, so that only the named defect can make the command fail.
 func TestCommandsRejectForeignFlagsAndBackends(t *testing.T) {
 	root := t.TempDir()
 	c, jsonFile := sqliteCLIConfig(t, root, false)
+	writeV2Fixture(t, c)
 	file, dir := sqliteCatalogConfig(t, root, c, "sqlite", "sqlite-1")
-	for _, args := range [][]string{
-		{"status"},
-		{"status", "-config", file, "-listen", "127.0.0.1:0"},
-		{"status", "-config", file, "-path", dir},
-		{"status", "-config", file, "extra"},
-		{"verify", "-config", file, "-start", "1"},
-		{"plan", "-config", file},
-		{"plan", "-config", file, "-tenant", "1:2", "-start", "2", "-end", "1"},
-		{"plan", "-config", jsonFile, "-tenant", "1:2", "-start", "3600000", "-end", "7200000"},
-		{"catalog", "init", "-config", file, "-id", "sqlite-1"},
-		{"catalog", "init", "-config", file, "-backend", "sqlite"},
-		{"catalog", "init", "-config", jsonFile},
-		{"catalog", "upgrade", "-config", jsonFile},
-		{"catalog", "backup", "-config", file},
-		{"catalog", "backup", "-config", jsonFile, "-out", filepath.Join(root, "backup")},
-		{"catalog", "restore", "-config", file},
-		{"catalog", "restore", "-config", jsonFile, "-backup", filepath.Join(root, "backup")},
-		{"catalog", "import", "-config", file, "-from", c.Catalog.Path},
-		{"catalog", "import", "-config", file, "-from-id", "source-v2"},
-		{"catalog", "import", "-config", file, "-from", c.Catalog.Path, "-from-id", "sqlite-1"},
-		{"catalog", "import", "-config", file, "-from", c.Catalog.Path, "-from-id", "source-v2", "-timeout", "1m"},
-		{"catalog", "import", "-config", jsonFile, "-from", c.Catalog.Path, "-from-id", "other"},
-		{"legacy", "init", "-id", "new"},
-		{"legacy", "init", "-path", dir, "-id", "new", "-http", "127.0.0.1:0"},
-		{"legacy", "init", "-path", dir, "-id", "new", "-backend", "sqlite"},
-		{"legacy", "archive", "-config", file},
-		{"legacy", "archive", "-config", jsonFile, "-listen", "127.0.0.1:0"},
-		{"legacy", "gateway", "-config", file},
-		{"legacy", "gateway", "-config", jsonFile, "-start", "1"},
+	if err := run([]string{"catalog", "init", "-config", file}); err != nil {
+		t.Fatal(err)
+	}
+	newFile, newDir := sqliteCatalogConfig(t, root, c, "new", "sqlite-new")
+	backup := filepath.Join(root, "backup")
+	if err := run([]string{"catalog", "backup", "-config", file, "-out", backup}); err != nil {
+		t.Fatal(err)
+	}
+	const plan = "3600000"
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"requires -config FILE", []string{"status"}},
+		{"not defined: -listen", []string{"status", "-config", file, "-listen", "127.0.0.1:0"}},
+		{"not defined: -path", []string{"status", "-config", file, "-path", dir}},
+		{"no positional arguments", []string{"status", "-config", file, "extra"}},
+		{"not defined: -start", []string{"verify", "-config", file, "-start", "1"}},
+		{"plan requires -tenant", []string{"plan", "-config", file}},
+		{"greater than -start", []string{"plan", "-config", file, "-tenant", "1:2", "-start", "2", "-end", "1"}},
+		{"does not support catalog.type=local", []string{"plan", "-config", jsonFile, "-tenant", "1:2", "-start", plan, "-end", "7200000"}},
+		{"not defined: -id", []string{"catalog", "init", "-config", newFile, "-id", "sqlite-new"}},
+		{"not defined: -backend", []string{"catalog", "init", "-config", newFile, "-backend", "sqlite"}},
+		{"legacy init", []string{"catalog", "init", "-config", jsonFile}},
+		{"does not support catalog.type=local", []string{"catalog", "upgrade", "-config", jsonFile}},
+		{"requires -out DIR", []string{"catalog", "backup", "-config", file}},
+		{"does not support catalog.type=local", []string{"catalog", "backup", "-config", jsonFile, "-out", filepath.Join(root, "other-backup")}},
+		{"requires -backup DIR", []string{"catalog", "restore", "-config", newFile}},
+		{"does not support catalog.type=local", []string{"catalog", "restore", "-config", jsonFile, "-backup", backup}},
+		{"requires -from DIR and -from-id ID", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path}},
+		{"requires -from DIR and -from-id ID", []string{"catalog", "import", "-config", newFile, "-from-id", c.Catalog.ID}},
+		{"new catalog ID", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path, "-from-id", "sqlite-new"}},
+		{"only to a PostgreSQL destination", []string{"catalog", "import", "-config", newFile, "-from", c.Catalog.Path, "-from-id", c.Catalog.ID, "-timeout", "1m"}},
+		{"does not support catalog.type=local", []string{"catalog", "import", "-config", jsonFile, "-from", c.Catalog.Path, "-from-id", "other"}},
+		{"requires -path DIR and -id ID", []string{"legacy", "init", "-id", "new"}},
+		{"not defined: -http", []string{"legacy", "init", "-path", newDir, "-id", "new", "-http", "127.0.0.1:0"}},
+		{"not defined: -backend", []string{"legacy", "init", "-path", newDir, "-id", "new", "-backend", "sqlite"}},
+		{"use vmtier serve", []string{"legacy", "archive", "-config", file}},
+		{"not defined: -listen", []string{"legacy", "archive", "-config", jsonFile, "-listen", "127.0.0.1:0"}},
+		{"use vmtier serve", []string{"legacy", "gateway", "-config", file}},
+		{"not defined: -start", []string{"legacy", "gateway", "-config", jsonFile, "-start", "1"}},
+		{"version takes no arguments", []string{"version", "extra"}},
+		{"not defined: -config", []string{"version", "-config", file}},
+		{"subcommand before its flags", []string{"legacy", "-path", newDir, "-id", "new"}},
 	} {
-		if err := run(args); err == nil || errors.Is(err, flag.ErrHelp) {
-			t.Fatalf("accepted %v: %v", args, err)
+		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: want %q, got %v", tc.args, tc.want, err)
 		}
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("%v initialized state: %v", args, err)
+		if _, err := os.Stat(newDir); !os.IsNotExist(err) {
+			t.Fatalf("%v initialized state: %v", tc.args, err)
+		}
+	}
+}
+
+func TestHelpGoesToStandardOutput(t *testing.T) {
+	if helpOutput != os.Stdout {
+		t.Fatal("help does not print to standard output")
+	}
+	if usage := captureHelp(t, "version", "-h"); !strings.Contains(usage, "usage: vmtier version") {
+		t.Fatalf("version usage:\n%s", usage)
+	}
+}
+
+// status prints the stored status before it reports that the configuration
+// differs, and restore refuses a configuration that the backup does not match.
+func TestStatusAndRestoreCompareTheConfiguration(t *testing.T) {
+	root := t.TempDir()
+	c, _ := sqliteCLIConfig(t, root, false)
+	file, _ := sqliteCatalogConfig(t, root, c, "sqlite", "sqlite-1")
+	if err := run([]string{"catalog", "init", "-config", file}); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(root, "backup")
+	if err := run([]string{"catalog", "backup", "-config", file, "-out", backup}); err != nil {
+		t.Fatal(err)
+	}
+	changed := c
+	changed.ArchiveAge = "4h"
+	changedFile, _ := sqliteCatalogConfig(t, root, changed, "sqlite", "sqlite-1")
+	output, err := capturePostgresImport(t, []string{"status", "-config", changedFile})
+	if err == nil || !strings.Contains(err.Error(), "does not match the catalog") {
+		t.Fatalf("status accepted another contract: %v", err)
+	}
+	var printed catalog.Status
+	if err := json.Unmarshal(output, &printed); err != nil || printed.ID != "sqlite-1" || printed.Contract.AgeMS != 3*3600*1000 {
+		t.Fatalf("status did not print the stored status first: %q, %v", output, err)
+	}
+	for name, other := range map[string]func(*config.Config){
+		"contract":     func(c *config.Config) { c.ArchiveAge = "4h" },
+		"blob locator": func(c *config.Config) { c.Store.Path = filepath.Join(root, "other-blobs") },
+	} {
+		restored := c
+		other(&restored)
+		restoredFile, restoredDir := sqliteCatalogConfig(t, root, restored, "restored", "sqlite-2")
+		if err := run([]string{"catalog", "restore", "-config", restoredFile, "-backup", backup}); err == nil || !strings.Contains(err.Error(), "does not match the backup") {
+			t.Fatalf("restore accepted another %s: %v", name, err)
+		}
+		if _, err := os.Stat(restoredDir); !os.IsNotExist(err) {
+			t.Fatalf("rejected restore left state: %v", err)
 		}
 	}
 }

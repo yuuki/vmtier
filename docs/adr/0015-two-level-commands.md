@@ -81,7 +81,9 @@ The rules are:
 - **The configuration describes the catalog that a command creates.**
   `catalog init`, `catalog restore` and `catalog import` create the catalog of
   the configuration, under its ID. Flags name only the other side: `-out`,
-  `-backup`, `-from` and `-from-id`.
+  `-backup`, `-from` and `-from-id`. `catalog restore` and `catalog import`
+  refuse a configuration whose contract or blob locator differs from the
+  backup or the source, before they create anything.
 - **`catalog import` covers both migrations.** The configuration's catalog
   type selects the destination: `sqlite` imports a stopped JSON v2 directory,
   and `postgres` imports a stopped SQLite directory. `-from-id` pins the
@@ -115,11 +117,10 @@ The old names map to the new ones as follows:
 | `catalog-init` (JSON v2), `catalog`, `archive`, `gateway` | `legacy init`, `legacy catalog-server`, `legacy archive`, `legacy gateway` |
 | `serve`, `preflight`, `verify`, `version` | unchanged |
 
-Each old name stays for at least one release after the new commands ship. It
-keeps its current flags and behaviour, and logs a warning that names its
-replacement. The release notes announce the removal one release ahead.
-`catalog` followed by a flag is the old JSON v2 authority; `catalog` followed
-by a word is the new group.
+The old names are removed together with the introduction of the new commands;
+there is no deprecation period. An old name fails with an error that names its
+replacement, and the release notes list the table above. The catalog's error
+messages that tell the operator to upgrade name `catalog upgrade`.
 
 The dispatcher is a table of commands over the standard `flag` package. vmtier
 does not add a command-line library.
@@ -133,7 +134,7 @@ does not add a command-line library.
 | Keep `-path` and `-id` as overrides of the configuration | Keeps two ways to name a catalog, and with them the choice of which one wins |
 | Keep `-id` on `catalog init` as a second confirmation | The configuration is the reviewed description of the catalog, and the same file starts `serve`; a second copy of the ID adds a way to disagree and no information |
 | Separate `catalog import-json` and `catalog import-sqlite` | The destination type already determines the only supported source |
-| Replace the old names in one release | Commands are a compatibility contract, and deployment scripts need one release to move |
+| Keep the old names for one release with a deprecation warning | Two parsers and two sets of flags for each operation, and the old `catalog -path ...` authority collides with the `catalog` group. vmtier has published only pre-releases, so one breaking change with a clear error costs operators less than a second removal later |
 | A command-line library such as cobra | A new linked module for the release's license inventory, for a table that the standard library can express |
 
 ## Consequences
@@ -144,10 +145,10 @@ configuration must copy that file first. `catalog restore` and the JSON v2
 `catalog import` need a configuration with the new catalog ID before they run;
 that is the configuration `serve` starts with afterwards.
 
-`docs/`, `examples/` and the smoke test in `scripts/release.py` use the new
-commands. The stock-VM suites (`scripts/e2e*.py`) still call the old names, which
-keeps those names tested; they must move to the new commands before the old
-names are removed.
+Scripts that call an old name fail until they change. `docs/`, `examples/`,
+the smoke test in `scripts/release.py` and the stock-VM suites
+(`scripts/e2e*.py`) use the new commands. Earlier ADRs and the dated validation
+reports keep the names that were current when they were written.
 
 `status` is cheap and `verify` reads every referenced object; the names and
 the level do not show the difference, so the help text of `verify` must. Flags

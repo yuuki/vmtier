@@ -528,8 +528,7 @@ class _IngressE2ERunner:
         bad_cfg = self._vmtier_config(dummy_start, lateness_enforced=False, catalog_dir='catalog-unasserted')
         bad_cfg_path.write_text(json.dumps(bad_cfg, indent=2) + '\n')
         self.procs.command_stats(
-            [self.vmtier_bin, 'catalog-init', '-backend', 'sqlite', '-config', bad_cfg_path,
-             '-path', bad_cfg['catalog']['path'], '-id', bad_cfg['catalog']['id']],
+            [self.vmtier_bin, 'catalog', 'init', '-config', bad_cfg_path],
             self.work / 'unasserted-init.log',
             expect_success=False,
         )
@@ -569,8 +568,7 @@ class _IngressE2ERunner:
         self.cfg_path.write_text(json.dumps(cfg, indent=2) + '\n')
         self.db_path = Path(cfg['catalog']['path']) / 'catalog.db'
         self.procs.command_stats(
-            [self.vmtier_bin, 'catalog-init', '-backend', 'sqlite', '-config', self.cfg_path,
-             '-path', cfg['catalog']['path'], '-id', cfg['catalog']['id']],
+            [self.vmtier_bin, 'catalog', 'init', '-config', self.cfg_path],
             self.work / 'catalog-init.log',
         )
         self.rpc_port, self.http_port = free_port(), free_port()

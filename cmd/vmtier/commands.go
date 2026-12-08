@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -24,50 +23,58 @@ type command struct {
 	run                  func(name string, args []string) error
 }
 
-var commands = []command{
-	{"serve", "-config FILE [-listen ADDR] [-http ADDR]", "run the archive scheduler and the read RPC", prefixed(runServeCommand)},
-	{"preflight", "-config FILE -start MS -end MS [-tenant T] [-source S]", "verify one source window without publication", prefixed(runPreflightCommand)},
-	{"status", "-config FILE", "print the catalog status", runStatus},
-	{"plan", "-config FILE -tenant T -start MS -end MS", "print a bounded query plan", runPlan},
-	{"verify", "-config FILE", "read and check every referenced object (full scrub)", runVerifyCommand},
-	{"catalog init", "-config FILE", "create the configured catalog", runCatalogInit},
-	{"catalog upgrade", "-config FILE", "upgrade the catalog schema", runCatalogUpgrade},
-	{"catalog add-streams", "-config FILE", "add the configuration's new tenants and sources", prefixed(runAddStreams)},
-	{"catalog backup", "-config FILE -out DIR", "back up a stopped SQLite catalog", runCatalogBackup},
-	{"catalog restore", "-config FILE -backup DIR", "restore a backup as the configured new SQLite catalog", runCatalogRestore},
-	{"catalog import", "-config FILE -from DIR -from-id ID", "import a stopped catalog into the configured new catalog", runCatalogImport},
-	{"legacy init", "-path DIR -id ID", "create a JSON v2 catalog", runLegacyInit},
-	{"legacy catalog-server", "-path DIR -id ID [-http ADDR]", "run the JSON v2 catalog HTTP authority", runLegacyCatalogServer},
-	{"legacy archive", "-config FILE [-start MS -end MS]", "run one JSON v2 archive pass", runLegacyArchive},
-	{"legacy gateway", "-config FILE [-listen ADDR] [-http ADDR]", "run the JSON v2 read RPC", runLegacyGateway},
-	{"version", "", "print the build, schema and VM versions", func(string, []string) error {
-		writeVersion(os.Stdout, currentBuild())
-		return nil
-	}},
+var commands []command
+
+// The table is filled in init because the commands print it in their usage.
+func init() {
+	commands = []command{
+		{"serve", "-config FILE [-listen ADDR] [-http ADDR]", "run the archive scheduler and the read RPC", prefixed(runServeCommand)},
+		{"preflight", "-config FILE -start MS -end MS [-tenant T] [-source S]", "verify one source window without publication", prefixed(runPreflightCommand)},
+		{"status", "-config FILE", "print the catalog status", runStatus},
+		{"plan", "-config FILE -tenant T -start MS -end MS [-max-windows N] [-max-packs N]", "print a bounded query plan", runPlan},
+		{"verify", "-config FILE", "read and check every referenced object (full scrub)", runVerifyCommand},
+		{"catalog init", "-config FILE", "create the configured catalog", runCatalogInit},
+		{"catalog upgrade", "-config FILE", "upgrade the catalog schema", runCatalogUpgrade},
+		{"catalog add-streams", "-config FILE", "add the configuration's new tenants and sources", prefixed(runAddStreams)},
+		{"catalog backup", "-config FILE -out DIR", "back up a stopped SQLite catalog", runCatalogBackup},
+		{"catalog restore", "-config FILE -backup DIR", "restore a backup as the configured new SQLite catalog", runCatalogRestore},
+		{"catalog import", "-config FILE -from DIR -from-id ID [-timeout D]", "import a stopped catalog into the configured new catalog", runCatalogImport},
+		{"legacy init", "-path DIR -id ID", "create a JSON v2 catalog", runLegacyInit},
+		{"legacy catalog-server", "-path DIR -id ID [-http ADDR]", "run the JSON v2 catalog HTTP authority", runLegacyCatalogServer},
+		{"legacy archive", "-config FILE [-start MS -end MS]", "run one JSON v2 archive pass", runLegacyArchive},
+		{"legacy gateway", "-config FILE [-listen ADDR] [-http ADDR]", "run the JSON v2 read RPC", runLegacyGateway},
+		{"version", "", "print the build, schema and VM versions", runVersion},
+	}
+}
+
+func runVersion(name string, args []string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("version takes no arguments")
+	}
+	writeVersion(os.Stdout, currentBuild())
+	return nil
 }
 
 var commandGroups = []string{"catalog", "legacy"}
 
-// A deprecatedCommand is a one-level name from before ADR 0015. It keeps its
-// flags and behaviour and logs a warning that names its replacement.
-type deprecatedCommand struct {
-	replacement string
-	run         func(args []string) error
-}
-
-var deprecatedCommands = map[string]deprecatedCommand{
-	"inspect":                 {"status", runConfigured},
-	"archive":                 {"legacy archive", runConfigured},
-	"gateway":                 {"legacy gateway", runConfigured},
-	"catalog":                 {"legacy catalog-server", runCatalog},
-	"catalog-init":            {"catalog init (legacy init for JSON v2)", runCatalog},
-	"catalog-inspect":         {"status (plan for a query plan)", runCatalogMaintenance},
-	"catalog-upgrade":         {"catalog upgrade", runCatalogMaintenance},
-	"catalog-backup":          {"catalog backup", runCatalogMaintenance},
-	"catalog-restore":         {"catalog restore", runCatalogMaintenance},
-	"catalog-import":          {"catalog import", runCatalogMaintenance},
-	"catalog-import-postgres": {"catalog import", runPostgresImport},
-	"catalog-add-streams":     {"catalog add-streams", runAddStreams},
+// replacedCommands maps the one-level names from before ADR 0015, which no
+// longer exist, to what replaces them. It only improves the error message.
+var replacedCommands = map[string]string{
+	"inspect":                 "status",
+	"archive":                 "legacy archive",
+	"gateway":                 "legacy gateway",
+	"catalog-init":            "catalog init (legacy init for JSON v2)",
+	"catalog-inspect":         "status (plan for a query plan)",
+	"catalog-upgrade":         "catalog upgrade",
+	"catalog-backup":          "catalog backup",
+	"catalog-restore":         "catalog restore",
+	"catalog-import":          "catalog import",
+	"catalog-import-postgres": "catalog import",
+	"catalog-add-streams":     "catalog add-streams",
 }
 
 // helpOutput receives the usage that -h requests.
@@ -84,15 +91,26 @@ func prefixed(run func(args []string) error) func(string, []string) error {
 	}
 }
 
-// writeUsage lists the commands, or with a group only the group's commands.
+// writeUsage lists the commands with their flags, or with a group only the
+// group's commands.
 func writeUsage(w io.Writer, group string) {
-	fmt.Fprintf(w, "usage: vmtier %sCOMMAND [flags]\n\n", group)
+	fmt.Fprintf(w, "usage: vmtier %sCOMMAND [flags]\n", group)
 	for _, c := range commands {
 		if strings.HasPrefix(c.name, group) {
-			fmt.Fprintf(w, "  %-22s %s\n", c.name, c.summary)
+			fmt.Fprintf(w, "\n  %s\n      %s\n", commandUsage(c.name), c.summary)
 		}
 	}
-	fmt.Fprintf(w, "\nvmtier %sCOMMAND -h prints the flags of a command.\n", group)
+	fmt.Fprintf(w, "\nvmtier %sCOMMAND -h describes the flags of a command.\n", group)
+}
+
+// commandUsage returns a command's name followed by its flags.
+func commandUsage(name string) string {
+	for _, c := range commands {
+		if c.name == name && c.flags != "" {
+			return name + " " + c.flags
+		}
+	}
+	return name
 }
 
 func commandNames() string {
@@ -109,7 +127,7 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	fs.SetOutput(io.Discard)
 	err := fs.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintf(helpOutput, "usage: vmtier %s [flags]\n", fs.Name())
+		fmt.Fprintf(helpOutput, "usage: vmtier %s\n", commandUsage(fs.Name()))
 		fs.SetOutput(helpOutput)
 		fs.PrintDefaults()
 	}
@@ -129,17 +147,19 @@ func run(args []string) error {
 		if name != group {
 			continue
 		}
-		// "catalog -path DIR -id ID" is the JSON v2 authority from before the
-		// catalog group existed.
-		if name == "catalog" && len(rest) > 0 && strings.HasPrefix(rest[0], "-") && !isHelp(rest[0]) {
-			break
-		}
 		if len(rest) == 0 {
 			return fmt.Errorf("%s requires a subcommand; vmtier %s -h lists them", group, group)
 		}
 		if isHelp(rest[0]) {
 			writeUsage(helpOutput, group+" ")
 			return flag.ErrHelp
+		}
+		if strings.HasPrefix(rest[0], "-") {
+			hint := ""
+			if group == "catalog" {
+				hint = "; the JSON v2 authority is vmtier legacy catalog-server"
+			}
+			return fmt.Errorf("%s requires a subcommand before its flags; vmtier %s -h lists them%s", group, group, hint)
 		}
 		name, rest = group+" "+rest[0], rest[1:]
 	}
@@ -148,9 +168,8 @@ func run(args []string) error {
 			return c.run(name, rest)
 		}
 	}
-	if old, ok := deprecatedCommands[name]; ok {
-		slog.Warn("deprecated command; it will be removed in a later release", "command", name, "replacement", "vmtier "+old.replacement)
-		return old.run(args)
+	if replacement, ok := replacedCommands[name]; ok {
+		return fmt.Errorf("%s was replaced by vmtier %s", name, replacement)
 	}
 	return fmt.Errorf("unknown command %q; commands: %s", name, commandNames())
 }
@@ -188,7 +207,12 @@ func openStoredCatalog(name string, c *config.Config) (context.Context, context.
 		return nil, nil, nil, errBackend(name, c, "sqlite or postgres")
 	}
 	ctx, stop := signalContext()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// A SQLite open checks the whole database file and has no deadline, as in
+	// serve; an online PostgreSQL read is bounded.
+	cancel := context.CancelFunc(func() {})
+	if c.Catalog.Type == "postgres" {
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+	}
 	db, err := openCatalogForStreams(ctx, c)
 	if err != nil {
 		cancel()
@@ -270,7 +294,7 @@ func runCatalogInit(name string, args []string) error {
 	case "sqlite":
 		return initializeSQLite(ctx, c, c.Catalog.Path, c.Catalog.ID)
 	case "postgres":
-		return initializePostgres(ctx, *file, "")
+		return initializePostgres(ctx, c)
 	}
 	return errBackend(name, c, "sqlite or postgres (vmtier legacy init creates a JSON v2 catalog)")
 }
@@ -281,13 +305,13 @@ func runCatalogUpgrade(name string, args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := signalContext()
+	defer stop()
 	switch c.Catalog.Type {
 	case "sqlite":
-		ctx, stop := signalContext()
-		defer stop()
 		return upgradeSQLite(ctx, c.Catalog.Path, c.Catalog.ID)
 	case "postgres":
-		return runPostgresCatalogCommand("catalog-upgrade", *file, "", planQuery{})
+		return upgradePostgres(ctx, c)
 	}
 	return errBackend(name, c, "sqlite or postgres")
 }
@@ -322,6 +346,15 @@ func runCatalogRestore(name string, args []string) error {
 	}
 	if *backup == "" {
 		return errors.New("catalog restore requires -backup DIR")
+	}
+	// The restored catalog keeps the backup's contract and blob locator, so a
+	// configuration that differs could never open what this command creates.
+	saved, err := catalog.SQLiteBackupStatus(*backup)
+	if err != nil {
+		return err
+	}
+	if err := validateConfiguredStatus(c, saved); err != nil {
+		return fmt.Errorf("the configuration does not match the backup: %w", err)
 	}
 	ctx, stop := signalContext()
 	defer stop()

@@ -46,55 +46,19 @@ func writeCLIConfig(t *testing.T, file string, c config.Config) {
 	}
 }
 
-func TestSQLiteOfflineCommandsDoNotNeedBlobCredentials(t *testing.T) {
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+func TestSQLiteCommandsRejectMissingState(t *testing.T) {
 	root := t.TempDir()
-	_, file := sqliteCLIConfig(t, root, true)
-	dir := filepath.Join(root, "sqlite")
-	init := []string{"catalog-init", "-backend", "sqlite", "-config", file, "-path", dir, "-id", "sqlite-1"}
-	if err := run(init); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(init); err == nil {
-		t.Fatal("SQLite initialization overwrote state")
-	}
-	if err := run([]string{"catalog-inspect", "-path", dir, "-id", "sqlite-1"}); err != nil {
-		t.Fatal(err)
-	}
-	backup := filepath.Join(root, "backup")
-	if err := run([]string{"catalog-backup", "-path", dir, "-id", "sqlite-1", "-out", backup}); err != nil {
-		t.Fatal(err)
-	}
-	restored := filepath.Join(root, "restored")
-	if err := run([]string{"catalog-restore", "-backup", backup, "-path", restored, "-id", "sqlite-2"}); err != nil {
-		t.Fatal(err)
-	}
-	s, err := catalog.OpenSQLite(context.Background(), restored, "sqlite-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	status, err := s.Status(context.Background())
-	if err != nil || status.ID != "sqlite-2" || status.Generation != 0 || status.Blob.Region != "us-east-1" {
-		t.Fatalf("restored identity/contract: %+v, %v", status, err)
-	}
-	if err := run([]string{"catalog-inspect", "-path", restored, "-id", "sqlite-2"}); err == nil {
-		t.Fatal("offline command opened an owned state directory")
-	}
-}
-
-func TestSQLiteCommandsRejectMissingStateAndBadArguments(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "missing")
+	c, _ := sqliteCLIConfig(t, root, false)
+	file, dir := sqliteCatalogConfig(t, root, c, "missing", "missing")
 	for _, args := range [][]string{
-		{"catalog-inspect", "-path", dir, "-id", "missing"},
-		{"catalog-inspect", "-path", dir, "-id", "missing", "-start", "1"},
-		{"catalog-inspect", "-path", dir, "-id", "missing", "-tenant", "1:2", "-start", "2", "-end", "1"},
-		{"catalog-backup", "-path", dir, "-id", "missing"},
-		{"catalog-restore", "-path", dir, "-id", "new"},
-		{"catalog-import", "-path", dir, "-id", "new"},
-		{"catalog-init", "-backend", "sqlite", "-path", dir, "-id", "new"},
-		{"catalog", "-backend", "sqlite", "-path", dir, "-id", "new"},
+		{"status", "-config", file},
+		{"verify", "-config", file},
+		{"plan", "-config", file, "-tenant", "1:2", "-start", "3600000", "-end", "7200000"},
+		{"catalog", "upgrade", "-config", file},
+		{"catalog", "add-streams", "-config", file},
+		{"catalog", "backup", "-config", file, "-out", filepath.Join(root, "backup")},
+		{"catalog", "restore", "-config", file, "-backup", filepath.Join(root, "no-backup")},
+		{"catalog", "import", "-config", file, "-from", filepath.Join(root, "no-source"), "-from-id", "source-v2"},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("accepted %v", args)
@@ -150,39 +114,4 @@ func writeV2Fixture(t *testing.T, c config.Config) (start, end int64, dataKey st
 		t.Fatal(err)
 	}
 	return start, end, dataKey
-}
-
-func TestSQLiteCLIImportsV2AndSelectsCommittedWindow(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	c, file := sqliteCLIConfig(t, root, false)
-	start, end, dataKey := writeV2Fixture(t, c)
-	dest := filepath.Join(root, "sqlite")
-	args := []string{"catalog-import", "-from", c.Catalog.Path, "-config", file, "-path", dest, "-id", "imported"}
-	// A changed policy cannot silently reinterpret the legacy coverage.
-	c.ArchiveAge = "4h"
-	writeCLIConfig(t, file, c)
-	if err := run(args); err == nil {
-		t.Fatal("import accepted a different archive policy")
-	}
-	if _, err := os.Stat(dest); !os.IsNotExist(err) {
-		t.Fatal("rejected import left live state")
-	}
-	c.ArchiveAge = "3h"
-	writeCLIConfig(t, file, c)
-	if err := run(args); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"catalog-inspect", "-path", dest, "-id", "imported", "-tenant", "1:2", "-start", "3600000", "-end", "7200000", "-max-windows", "1", "-max-packs", "1"}); err != nil {
-		t.Fatal(err)
-	}
-	s, err := catalog.OpenSQLite(ctx, dest, "imported")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	plan, err := s.Select(ctx, catalog.Selection{Tenant: "1:2", Start: start, End: end})
-	if err != nil || plan.CoverageEnd != end || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 1 || plan.Windows[0].Packs[0].DataKey != dataKey {
-		t.Fatalf("imported window differs: %+v, %v", plan, err)
-	}
 }

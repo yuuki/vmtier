@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,27 +13,8 @@ import (
 )
 
 type postgresImportOptions struct {
-	file, from, sourceID string
-	timeout              time.Duration
-}
-
-func parsePostgresImportOptions(args []string) (postgresImportOptions, error) {
-	var opt postgresImportOptions
-	if len(args) == 0 {
-		return opt, errors.New("catalog-import-postgres requires command arguments")
-	}
-	fs := flag.NewFlagSet("catalog-import-postgres", flag.ContinueOnError)
-	fs.StringVar(&opt.file, "config", "", "PostgreSQL configuration with a new catalog ID")
-	fs.StringVar(&opt.from, "from", "", "stopped SQLite catalog directory")
-	fs.StringVar(&opt.sourceID, "source-id", "", "expected SQLite catalog ID")
-	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "maximum metadata import duration (positive, at most 24h)")
-	if err := parseFlags(fs, args[1:]); err != nil {
-		return opt, err
-	}
-	if fs.NArg() != 0 || opt.file == "" || opt.from == "" || opt.sourceID == "" {
-		return opt, errors.New("catalog-import-postgres requires -config FILE -from SQLITE_DIRECTORY -source-id ID, with no positional arguments")
-	}
-	return opt, validateImportTimeout(opt.timeout)
+	from, sourceID string
+	timeout        time.Duration
 }
 
 func validateImportTimeout(timeout time.Duration) error {
@@ -60,21 +40,6 @@ func validatePostgresImportSource(ctx context.Context, source *catalog.SQLite, c
 		return errors.New("SQLite source blob locator differs from configured PostgreSQL blob locator; refusing import")
 	}
 	return nil
-}
-
-func runPostgresImport(args []string) error {
-	opt, err := parsePostgresImportOptions(args)
-	if err != nil {
-		return err
-	}
-	c, err := config.Read(opt.file)
-	if err != nil {
-		return err
-	}
-	if c.Catalog.Type != "postgres" {
-		return errors.New("catalog-import-postgres requires catalog.type=postgres")
-	}
-	return importPostgres(c, opt)
 }
 
 // importPostgres imports the stopped SQLite catalog of opt into the fresh

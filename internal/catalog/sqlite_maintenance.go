@@ -186,6 +186,14 @@ func (s *SQLite) Backup(ctx context.Context, outDir string) error {
 	return publishMaintenanceDirectory(stage, dest)
 }
 
+// SQLiteBackupStatus returns the catalog status that a backup's metadata
+// records. RestoreSQLite refuses a database image that disagrees with it, so a
+// caller can compare a configuration with the backup before restoring.
+func SQLiteBackupStatus(backupDir string) (SQLiteStatus, error) {
+	meta, err := readBackupMetadata(filepath.Join(backupDir, backupMetadataFile))
+	return meta.Status, err
+}
+
 // RestoreSQLite restores into a fresh directory and requires a new catalog ID.
 // It validates local reference structure without reading every historical S3
 // payload, leaving Hot headroom available for catch-up after recovery.

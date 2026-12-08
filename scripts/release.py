@@ -696,9 +696,8 @@ def smoke(args):
         grown = json.loads(run([binary, 'catalog', 'add-streams', '-config', tmp / 'grown.json'], capture=True))
         if [s.get('tenant') for s in grown.get('added', [])] != ['3:4'] or len(grown['status'].get('coverage', [])) != 2:
             raise ReleaseError(f'unexpected catalog add-streams result {grown}')
-        # A name from before the two-level commands still works until its removal.
-        if json.loads(run([binary, 'inspect', '-config', tmp / 'grown.json'], capture=True)) != grown['status']:
-            raise ReleaseError('deprecated inspect differs from the catalog status')
+        if json.loads(run([binary, 'status', '-config', tmp / 'grown.json'], capture=True)) != grown['status']:
+            raise ReleaseError('status differs from the catalog status that add-streams printed')
         if args.install_to:
             target = Path(args.install_to)
             target.parent.mkdir(parents=True, exist_ok=True)

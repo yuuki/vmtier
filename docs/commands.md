@@ -2,8 +2,9 @@
 
 Build `.bin/vmtier` using [getting started](getting-started.md). Commands have
 two levels ([ADR 0015](adr/0015-two-level-commands.md)); the table reflects
-dispatch in [`cmd/vmtier`](../cmd/vmtier). `vmtier -h` lists the commands, and
-`vmtier COMMAND -h` and `vmtier catalog -h` print flags; help exits zero. Each
+dispatch in [`cmd/vmtier`](../cmd/vmtier). `vmtier -h` and `vmtier catalog -h`
+list commands with their flags, and `vmtier COMMAND -h` describes the flags of
+one command; help prints to standard output and exits zero. Each
 command rejects flags that it does not define. `version` prints the build
 version and commit, Go version, catalog/schema, and pinned VM versions.
 
@@ -40,13 +41,12 @@ the aggregate S3 budget for verification; backups use PostgreSQL native tooling.
 `preflight` does not open a catalog. The `legacy` commands cannot be substituted
 for either service backend.
 
-## Deprecated names
+## Removed names
 
-The one-level names from before ADR 0015 keep their flags and behaviour, and
-log a warning that names the replacement. They will be removed in a later
-release; the release notes announce the removal one release ahead.
+The one-level names from before ADR 0015 no longer exist. Each fails with an
+error that names its replacement:
 
-| Deprecated | Replacement |
+| Removed | Replacement |
 | --- | --- |
 | `inspect`, `catalog-inspect` without `-tenant` | `status` |
 | `catalog-inspect -tenant ...` | `plan` |
@@ -57,7 +57,8 @@ release; the release notes announce the removal one release ahead.
 
 The replacements do not take `-backend`, `-path` or `-id`. `catalog restore` and
 `catalog import` create the catalog that the configuration describes, under its
-ID, and `-from-id` names the source's ID for both imports.
+ID, and refuse a configuration whose contract or blob locator differs from the
+backup or the source. `-from-id` names the source's ID for both imports.
 
 Time-range flags use UTC epoch **milliseconds** and half-open `[start,end)` bounds.
 Preflight requires exactly one configured tenant/source and one logical window;
