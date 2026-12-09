@@ -142,6 +142,14 @@ See [ADR 0008](adr/0008-adding-streams.md).
 Configure the [stock vmselect Hot/Cold frontend](getting-started.md#connect-the-query-frontend) with
 `-replicationFactor=1 -globalReplicationFactor=1 -search.skipSlowReplicas=false
 -search.denyPartialResponse=true -search.disableCache=true -dedup.minScrapeInterval=1ms`.
+To let vmselect cache query results instead, replace `-search.disableCache=true`
+with `-search.cacheTimestampOffset` set to at least `lateness` plus the clock
+difference between the frontend and the archiver host plus
+`-search.maxQueryDuration`, and read the
+[stock result cache](compatibility.md#stock-result-cache) conditions first: a
+fully cached query is answered without asking Cold, also during a coverage gap
+or an outage, and the cache must be reset after history changes outside the
+contract.
 The gateway RPC address is a storage node alongside Hot; the archiver's source must
 be a separate Hot-only vmselect. Do not export from the combined frontend.
 
@@ -391,7 +399,7 @@ its result, and scrapes wait for their turn, so HTTP requests cannot use up the
 catalog connections that queries need. A scrape that waits 5 seconds for its
 turn answers HTTP 503. A failed catalog check answers a fixed
 text and logs its error at most once every 10 seconds
-([ADR 0019](adr/0019-http-checks-and-source-requests.md)).
+([ADR 0020](adr/0020-http-checks-and-source-requests.md)).
 
 `/health` reports process liveness. `/serving` returns 503 while this process
 cannot pass the catalog check that every query runs (catalog unreachable, or its

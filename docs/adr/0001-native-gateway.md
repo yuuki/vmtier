@@ -36,6 +36,6 @@ Pinned primary sources are recorded in [prior-art.md](../prior-art.md).
 
 Stock VM retains expression evaluation, without copying its private query implementation. The read RPC and native codec are not stable external protocols, so version pinning and upgrade differential tests remain necessary. Full index scans, per-block Range GETs, and bounded query materialization are not claimed to be optimal at large scale.
 
-Hot and Cold cannot be skipped as interchangeable replicas. The frontend requires `replicationFactor=1`, `globalReplicationFactor=1`, `skipSlowReplicas=false`, and `denyPartialResponse=true`. Disable its result cache so an old empty result cannot hide newly published Cold data. Immutable block caching and VM result-cache consistency are separate concerns.
+Hot and Cold cannot be skipped as interchangeable replicas. The frontend requires `replicationFactor=1`, `globalReplicationFactor=1`, `skipSlowReplicas=false`, and `denyPartialResponse=true`. Disable its result cache so an old empty result cannot hide newly published Cold data ([ADR 0019](0019-stock-result-cache.md) later allowed the cache under stated conditions). Immutable block caching and VM result-cache consistency are separate concerns.
 
 Stock VM retention is not coordinated with an external archive watermark. The contract requires a finite safety margin and external ingestion enforcement; it does not promise no loss through indefinite outages. No performance superiority over Thanos or Parquet has been established.
