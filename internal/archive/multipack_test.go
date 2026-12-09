@@ -90,7 +90,9 @@ func testCrossPackConflict(t *testing.T, form packForm, badOracle bool) {
 	verifierRows, wantPuts := int64(12), uint64(6)
 	if form.normalization == NormalizeLossless {
 		verifierRows, wantPuts = 6, 2
-		if memory.NormalizerBytes != 0 || memory.NormalizerPeakBytes < 12*24 {
+		// The peak is that of the single series: its eleven rows inside the
+		// window while they are deduplicated, and its three exported blocks.
+		if memory.NormalizerBytes != 0 || memory.NormalizerPeakBytes < 11*40+3*32+256 || memory.NormalizerPeakBytes > 4096 {
 			t.Fatalf("normalizer memory missing or retained after completion: %+v", memory)
 		}
 	} else if memory.NormalizerPeakBytes != 0 {

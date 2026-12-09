@@ -10,7 +10,8 @@ no Cold tier.
 The fixture adds the cases that normalization must not change: replicas that
 hold the same rows, replicas that hold conflicting rows, blocks that cross a
 window boundary, stale markers, windows without samples, counters with resets,
-and Hot rows that overlap archived rows.
+a series with more rows in a window than one block holds, and Hot rows that
+overlap archived rows.
 
 Only disposable loopback processes and local objects are used. The Hot history
 drop reconstructs Hot; it is not natural VM retention expiry.
@@ -48,11 +49,14 @@ from e2e_serve import snapshot, wait_ready
 MINUTE = 60000
 HOUR = 3600000
 INTERVAL = 30000
+# The interval of the dense series: 14,400 rows in a window, more than the
+# 8,192 rows of one block.
+DENSE_INTERVAL = 250
 FORMS = ('lossless', 'off')
 # The tenant whose archived windows hold no samples.
 EMPTY_TENANT = '3:3'
 EXTRA_EXPRESSIONS = [
-    'conflict', 'gap_series', 'resets_total', 'overlap',
+    'conflict', 'gap_series', 'resets_total', 'overlap', 'count_over_time(dense[10m])', 'max_over_time(dense[1m])',
     'increase(resets_total[10m])', 'resets(resets_total[1h])', 'changes(conflict[10m])',
     'count_over_time(conflict[10m])', 'max_over_time(conflict[10m])', 'min_over_time(conflict[10m])',
     'stale_samples_over_time(conflict[10m])', 'count_over_time(duplicates[10m])',
@@ -96,7 +100,8 @@ def node_series(start, boundary, node):
 def shared_series(start, boundary):
     """Series that every replica receives, written in addition to the shared fixture."""
     times = list(range(start, boundary, INTERVAL))
-    reset_at = (len(times) // 3, 2 * HOUR // INTERVAL)  # inside a window, and at a window start
+    # One reset half an hour into the first window, and one at a window start.
+    reset_at = (HOUR // (2 * INTERVAL), 2 * HOUR // INTERVAL)
     counter, value = [], 0.0
     for i, t in enumerate(times):
         value = 0.0 if i in reset_at else value + 7
@@ -106,6 +111,8 @@ def shared_series(start, boundary):
         # between them has no sample of this series.
         ({'__name__': 'gap_series'}, [(t, 1.0) for t in times if t < start + HOUR or t >= boundary - HOUR]),
         ({'__name__': 'resets_total', 'job': 'demo'}, counter),
+        # More rows in each window than one block holds.
+        ({'__name__': 'dense'}, [(t, (i % 4000) * .25) for i, t in enumerate(range(start, boundary, DENSE_INTERVAL))]),
         # Archived rows that later Hot rows overlap; see late_series.
         ({'__name__': 'overlap', 'case': 'higher'}, [(t, 10.0) for t in times]),
         ({'__name__': 'overlap', 'case': 'lower'}, [(t, 10.0) for t in times]),
@@ -131,25 +138,37 @@ def late_series(start, boundary):
 
 
 def index_rows(store, packs):
-    """Rows, blocks and bytes that the committed packs hold, read from their indexes."""
+    """Rows, blocks and bytes that the committed packs hold, read from their indexes.
+
+    The blocks of a series are compared across all packs of its window: two of
+    them overlap when one starts at or before the end of an earlier one.
+    """
     total = {'rows': 0, 'blocks': 0, 'series': 0, 'data_bytes': 0, 'index_bytes': 0,
-             'blocks_outside_window': 0, 'overlapping_blocks': 0}
+             'blocks_outside_window': 0, 'overlapping_blocks': 0, 'series_with_several_blocks': 0}
+    by_series = {}
     for ref in packs:
         index = json.loads((store / ref['index_key']).read_bytes())
         total['data_bytes'] += ref['data_bytes']
         total['index_bytes'] += ref['index_bytes']
         total['series'] += len(index['series'])
         for series in index['series']:
-            previous = None
+            key = (ref['window_id'], json.dumps(series['labels'], sort_keys=True))
             for block in series['blocks']:
                 total['rows'] += block['rows']
                 total['blocks'] += 1
                 if block['min_timestamp'] < index['start_ms'] or block['max_timestamp'] >= index['end_ms']:
                     total['blocks_outside_window'] += 1
-                if previous is not None and block['min_timestamp'] <= previous:
-                    total['overlapping_blocks'] += 1
-                previous = block['max_timestamp']
+                by_series.setdefault(key, []).append((block['min_timestamp'], block['max_timestamp']))
+    for blocks in by_series.values():
+        blocks.sort()
+        total['series_with_several_blocks'] += len(blocks) > 1
+        total['overlapping_blocks'] += sum(later[0] <= earlier[1] for earlier, later in zip(blocks, blocks[1:]))
     return total
+
+
+def has_result(data):
+    """Whether an API answer or a raw export holds at least one series or value."""
+    return bool(data['result'] if isinstance(data, dict) else data)
 
 
 def raw_export(port, tenant, start, end):
@@ -173,6 +192,7 @@ class _NormalizationRunner:
         self.tenants = ['1:2', '7:9', EMPTY_TENANT]
         self.services = {}
         self.comparisons = 0
+        self.nonempty = 0
         self.report = {
             'started_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'status': 'running', 'backend': 'local', 'replicas': 2,
@@ -304,6 +324,10 @@ class _NormalizationRunner:
         assert logical == expected, f'archived {logical} samples, the reference holds {expected}'
         assert normalized['rows'] == logical, (normalized, logical)
         assert normalized['blocks_outside_window'] == 0 and normalized['overlapping_blocks'] == 0, normalized
+        # The dense series needs two blocks in each window of each tenant with
+        # archived samples, so the overlap check compares real pairs of blocks.
+        dense_windows = (len(self.tenants) - 1) * (self.boundary - self.start) // HOUR
+        assert normalized['series_with_several_blocks'] >= dense_windows, normalized
         assert normalized_counters['vmtier_archive_normalized_windows_total'] == \
             normalized_counters['vmtier_archive_committed_windows_total']
         assert exported_counters['vmtier_archive_normalized_windows_total'] == 0
@@ -331,29 +355,46 @@ class _NormalizationRunner:
         shared = [expr for expr in expressions(self.boundary) if ' @ ' not in expr or end >= self.boundary]
         return shared + [f'temperature @ {(self.boundary - HOUR) / 1000}'] + EXTRA_EXPRESSIONS
 
+    def compare_one(self, expected, actual, context):
+        """Compare one answer with the reference, and report whether it holds data."""
+        compare(expected, actual, context)
+        self.comparisons += 1
+        self.nonempty += has_result(expected)
+        return has_result(expected)
+
     def compare_queries(self, port, context, start, end):
         """Compare the raw samples and every expression of one frontend with the reference."""
+        # An instant query near the end of the range, and when the range also
+        # covers Hot, one inside the archived range.
+        instants = sorted({end - 7 * MINUTE, min(end, self.boundary - 1) - 7 * MINUTE})
         for tenant in self.tenants:
-            compare(raw_export(self.ref.select, tenant, start, end), raw_export(port, tenant, start, end),
-                    f'{context}: raw samples of {tenant}')
-            self.comparisons += 1
+            raw = self.compare_one(raw_export(self.ref.select, tenant, start, end),
+                                   raw_export(port, tenant, start, end), f'{context}: raw samples of {tenant}')
+            ranges = archived_instants = 0
             for expr in self.query_expressions(end):
                 params = {'query': expr, 'start': start / 1000, 'end': end / 1000, 'step': '60s', 'nocache': '1'}
-                compare(api(self.ref.select, tenant, 'query_range', params),
-                        api(port, tenant, 'query_range', params), f'{context}: {expr} of {tenant}')
-                instant = {'query': expr, 'time': (end - 7 * MINUTE) / 1000, 'nocache': '1'}
-                compare(api(self.ref.select, tenant, 'query', instant),
-                        api(port, tenant, 'query', instant), f'{context}: instant {expr} of {tenant}')
-                self.comparisons += 2
+                ranges += self.compare_one(api(self.ref.select, tenant, 'query_range', params),
+                                           api(port, tenant, 'query_range', params), f'{context}: {expr} of {tenant}')
+                for at in instants:
+                    instant = {'query': expr, 'time': at / 1000, 'nocache': '1'}
+                    found = self.compare_one(api(self.ref.select, tenant, 'query', instant),
+                                             api(port, tenant, 'query', instant),
+                                             f'{context}: instant {expr} at {at} of {tenant}')
+                    archived_instants += found and at < self.boundary
+            # A comparison of two empty answers proves little: most answers of
+            # a tenant with archived samples must hold data.
+            if tenant != EMPTY_TENANT:
+                expressions_count = len(self.query_expressions(end))
+                assert raw and 2 * ranges > expressions_count and 2 * archived_instants > expressions_count, (
+                    f'{context}: {tenant} compared mostly empty answers', raw, ranges, archived_instants)
             # The label index of stock VM has a granularity of one day, so the
             # reference also returns the labels of series that have samples
             # only after the archived range. Compare the metadata only when
             # the frontend also reads Hot.
             for path in ('labels', 'label/__name__/values', 'label/case/values', 'series') if end >= self.boundary else ():
                 params = {'match[]': '{__name__!=""}', 'start': start / 1000, 'end': end / 1000}
-                compare(api(self.ref.select, tenant, path, params), api(port, tenant, path, params),
-                        f'{context}: {path} of {tenant}')
-                self.comparisons += 1
+                self.compare_one(api(self.ref.select, tenant, path, params), api(port, tenant, path, params),
+                                 f'{context}: {path} of {tenant}')
 
     def check_cold_only(self):
         for form, service in self.services.items():
@@ -392,8 +433,18 @@ class _NormalizationRunner:
             port = free_port()
             start_select(self.procs, f'late-select-{form}', port, [*self.hot.storage_read, service['rpc']])
             self.compare_queries(port, f'Hot rows conflict with archived rows, {form}', self.start, self.end)
+        # The new Hot holds no archived row of the series that received no
+        # late row, so those samples came from Cold. This query runs last: an
+        # empty answer of Hot before the late rows are written hides them from
+        # later queries of the same range.
+        for tenant in self.tenants:
+            left = request(f'http://127.0.0.1:{self.hot.select}/select/{tenant}/prometheus/api/v1/export?' +
+                           urllib.parse.urlencode({'match[]': '{__name__=~"dense|gap_series|resets_total|temperature"}',
+                                                   'start': self.start / 1000, 'end': (self.boundary - 1) / 1000}))
+            assert not left.strip(), f'archived samples remain in the recreated Hot: {left[:500]}'
         self.report['checks'].append(
-            'Hot rows that are greater, smaller or stale at archived timestamps merge with each archive as they merge in the reference')
+            'Hot rows that are greater, smaller or stale at archived timestamps merge with each archive as they merge in the reference; '
+            'the recreated Hot holds no archived row of the other series')
 
     def run(self):
         report_path = self.work / 'results.json'
@@ -408,6 +459,7 @@ class _NormalizationRunner:
             self.check_conflicting_overlap()
             assert int(time.time() * 1000) < self.deadline_ms, 'run exceeded the 30-minute fixed archive horizon'
             self.report['exact_comparisons'] = self.comparisons
+            self.report['comparisons_with_data'] = self.nonempty
             self.report['status'] = 'passed'
         except Exception as error:
             self.report['status'], self.report['failure'] = 'failed', str(error)[:4000]
@@ -418,6 +470,7 @@ class _NormalizationRunner:
             report_path.write_text(json.dumps(self.report, indent=2, sort_keys=True) + '\n')
             print(json.dumps({'status': self.report['status'], 'failure': self.report.get('failure'),
                               'results': str(report_path), 'exact_comparisons': self.comparisons,
+                              'comparisons_with_data': self.nonempty,
                               'rows_per_logical_sample': self.report.get('rows_per_logical_sample')}, indent=2),
                   flush=True)
 

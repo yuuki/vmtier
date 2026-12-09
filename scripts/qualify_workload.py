@@ -100,6 +100,21 @@ def process_cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
 
 
+def stored_form(metrics, windows, requested):
+    """The stored form that the archive metrics show, checked against the requested one.
+
+    Every committed window is either normalized or was archived unchanged
+    after a refused normalization.
+    """
+    normalized = int(metrics.get('vmtier_archive_normalized_windows_total', 0))
+    fallbacks = int(metrics.get('vmtier_archive_normalization_fallbacks_total', 0))
+    if requested == 'off':
+        assert normalized == 0 and fallbacks == 0, (normalized, fallbacks)
+        return 'off'
+    assert normalized + fallbacks >= windows and normalized <= windows, (normalized, fallbacks, windows)
+    return 'lossless' if normalized == windows else f'lossless with {windows - normalized} windows archived unchanged'
+
+
 def amplification(physical_rows, logical_samples):
     """Rows that the committed packs hold for each logical sample."""
     return physical_rows / logical_samples if logical_samples else None
@@ -322,6 +337,7 @@ def run(work, args):
         if args.archive_normalization:
             cfg['archive_normalization'] = args.archive_normalization
         report['fixture']['archive_normalization'] = args.archive_normalization or 'lossless'
+        report['fixture']['archive_only'] = args.archive_only
         config_path.write_text(json.dumps(cfg, indent=2) + '\n')
         report['config'] = cfg
         report['effective_limits'] = {'rpc_concurrency': 8, 'rpc_duration_seconds': 30,
@@ -430,9 +446,10 @@ def run(work, args):
             finally:
                 observation['finished_generation'] = snapshot(database)['state']['generation']
 
-        sampler.phase = 'archive-catchup-with-queries'
-        background_thread = threading.Thread(target=background_queries, daemon=True)
-        background_thread.start()
+        sampler.phase = 'archive-catchup' if args.archive_only else 'archive-catchup-with-queries'
+        if not args.archive_only:
+            background_thread = threading.Thread(target=background_queries, daemon=True)
+            background_thread.start()
         began = time.monotonic()
         cpu_before = process_cpu_seconds(process.pid)
         report['source_outage']['seconds'] = began - outage_started
@@ -442,8 +459,9 @@ def run(work, args):
         catchup_seconds = time.monotonic() - began
         cpu_after = process_cpu_seconds(process.pid)
         background_stop.set()
-        background_thread.join(timeout=35)
-        assert not background_thread.is_alive(), 'background query did not drain'
+        if background_thread:
+            background_thread.join(timeout=35)
+            assert not background_thread.is_alive(), 'background query did not drain'
         stable = snapshot(database)
         report['archive'] = {'catchup_seconds': catchup_seconds,
                              'logical_samples_per_second': samples / catchup_seconds,
@@ -453,8 +471,11 @@ def run(work, args):
                              'generation': stable['state']['generation'], 'coverage': stable['coverage'],
                              'metrics': metrics(http_port)}
         if cpu_before is not None and cpu_after is not None:
-            # The service also answers the concurrent queries of this phase.
+            # Without --archive-only the service also answers the concurrent
+            # queries of this phase, so this is not the cost of the archive.
             report['archive']['vmtier_cpu_seconds'] = cpu_after - cpu_before
+        report['archive']['stored_form'] = stored_form(
+            report['archive']['metrics'], len(stable['windows']), report['fixture']['archive_normalization'])
         # Preserve completed publication evidence before failing a concurrent
         # query qualification. An oversized query does not imply archive failure.
         report['concurrent_archive_queries']['failures'] = background_errors
@@ -479,6 +500,15 @@ def run(work, args):
                 raise
         report['archive']['initial_retention_safety_headroom_seconds'] = (
             horizon['start_ms'] + 240 * HOUR - 30 * 60000 - horizon['created_at_ms']) / 1000
+        if args.archive_only:
+            assert len(stable['windows']) == args.tenants * args.history_hours
+            assert all(row['end_ms'] == horizon['boundary_ms'] for row in stable['coverage'])
+            assert report['archive']['metrics']['vmtier_archive_samples_total'] == samples, (
+                'Committed sample count differs from generated logical input', report['archive'], samples)
+            del report['concurrent_archive_queries']
+            report['checks'].append('Archive catch-up alone: no query ran while the service archived')
+            report['status'] = 'passed'
+            return
         concurrency = report['concurrent_archive_queries']
         concurrency['commits_after_queries_started'] = (
             concurrency['finished_generation'] - concurrency['started_generation']
@@ -673,7 +703,12 @@ def main():
     parser.add_argument('--gomaxprocs', type=positive_int)
     parser.add_argument('--archive-normalization', choices=['lossless', 'off'],
                         help='stored form of new windows; omitted uses the default of the binary (lossless)')
+    parser.add_argument('--archive-only', action='store_true',
+                        help='measure the archive catch-up without concurrent queries and stop; '
+                             'this compares the archive cost of the stored forms')
     args = parser.parse_args()
+    if args.archive_only and (args.require_cache_pressure or args.require_concurrent_pressure):
+        parser.error('--archive-only runs no query, so it cannot require query pressure')
     if not 2 <= args.dense_hours <= args.history_hours <= 168:
         parser.error('require 2 <= dense-hours <= history-hours <= 168')
     if args.shared_query_mib < args.query_mib:

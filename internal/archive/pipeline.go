@@ -76,9 +76,11 @@ type windowBuild struct {
 
 // buildVerifiedPacks builds and verifies the packs of one window. attempt
 // starts an attempt and returns its pack callback. With normalization, a
-// window that cannot be normalized is exported again and archived with its
-// exported blocks unchanged, so that an unusual window does not stop the
-// coverage of its stream (ADR 0021). Every other failure fails the window.
+// window that the builder does not normalize is exported again and archived
+// with its exported blocks unchanged, so that an unusual window does not stop
+// the coverage of its stream (ADR 0021). The builder decides that before it
+// emits a pack, so the first attempt has staged nothing. Every other failure
+// fails the window.
 func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, attempt func() func(*pack.Index, []byte) error) (windowBuild, error) {
 	if cfg.Normalization == NormalizeOff {
 		return buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
@@ -86,6 +88,9 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	build, err := buildWindow(ctx, cfg, source, tenant, start, end, true, attempt())
 	if !errors.Is(err, pack.ErrNotNormalizable) {
 		return build, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return build, ctxErr
 	}
 	slog.Warn("archive window is not normalizable; archiving its exported blocks unchanged", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "error", err)
 	build, err = buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
@@ -129,12 +134,22 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 	if err != nil {
 		return build, err
 	}
-	// A normalized pack holds exactly the samples that the source confirmed:
-	// a row outside the window or a second row of one timestamp is a defect.
-	if normalize && uint64(build.stats.StoredSamples) != build.samples {
-		return build, fmt.Errorf("normalized packs of tenant %s source %s hold %d rows, but the source confirmed %d samples", tenant.String(), source.ID, build.stats.StoredSamples, build.samples)
+	if normalize {
+		if err := checkNormalizedRows(build.stats.StoredSamples, build.samples); err != nil {
+			return build, fmt.Errorf("tenant %s source %s: %w", tenant.String(), source.ID, err)
+		}
 	}
 	return build, nil
+}
+
+// checkNormalizedRows fails a normalized window whose packs do not hold
+// exactly the samples that the source confirmed: a row outside the window or
+// a second row of one timestamp is a defect.
+func checkNormalizedRows(stored int, confirmed uint64) error {
+	if stored < 0 || uint64(stored) != confirmed {
+		return fmt.Errorf("normalized packs hold %d rows, but the source confirmed %d samples", stored, confirmed)
+	}
+	return nil
 }
 
 // windowVerifier collects the samples that the packs of one window hold, as

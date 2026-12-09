@@ -1,9 +1,10 @@
 import unittest
 
 import os
+import time
 
 from qualify_workload import (ADMISSION_KEY, HOUR, INTERVAL, amplification, batches, pending_pressure,
-                              process_cpu_seconds, workload_horizon)
+                              process_cpu_seconds, stored_form, workload_horizon)
 
 
 class WorkloadFixtureTests(unittest.TestCase):
@@ -57,8 +58,27 @@ class WorkloadFixtureTests(unittest.TestCase):
         self.assertIsNone(amplification(10, 0))
 
     def test_cpu_time_of_a_running_and_a_missing_process(self):
-        self.assertGreaterEqual(process_cpu_seconds(os.getpid()), 0)
+        before = process_cpu_seconds(os.getpid())
+        deadline = time.process_time() + .3
+        while time.process_time() < deadline:
+            pass
+        used = process_cpu_seconds(os.getpid()) - before
+        # The process used 0.3 s of CPU; the kernel counts in ticks of 10 ms.
+        self.assertGreaterEqual(used, .25)
+        self.assertLess(used, 2)
         self.assertIsNone(process_cpu_seconds(2 ** 22 + 1))
+
+    def test_stored_form_is_read_from_the_archive_metrics(self):
+        normalized = {'vmtier_archive_normalized_windows_total': 240, 'vmtier_archive_normalization_fallbacks_total': 0}
+        self.assertEqual(stored_form(normalized, 240, 'lossless'), 'lossless')
+        self.assertEqual(stored_form({}, 240, 'off'), 'off')
+        partly = {'vmtier_archive_normalized_windows_total': 238, 'vmtier_archive_normalization_fallbacks_total': 2}
+        self.assertEqual(stored_form(partly, 240, 'lossless'), 'lossless with 2 windows archived unchanged')
+        # A binary that ignores the setting must not pass as the requested form.
+        with self.assertRaises(AssertionError):
+            stored_form(normalized, 240, 'off')
+        with self.assertRaises(AssertionError):
+            stored_form({}, 240, 'lossless')
 
 
 if __name__ == '__main__':

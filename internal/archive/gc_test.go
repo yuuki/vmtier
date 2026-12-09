@@ -144,8 +144,14 @@ func testCollectionAfterUploadFault(t *testing.T, form packForm, mode string, fa
 // publication, makes that publication fail: the catalog never references a
 // claimed object. The next attempt publishes with fresh keys.
 func TestCollectorClaimBeforePublicationFailsTheAttempt(t *testing.T) {
-	server, _ := newSQLiteSource(t, packForms[0].sourceMode)
-	cfg := packForms[0].threePackConfig(server.URL)
+	for _, form := range packForms {
+		t.Run(form.name, func(t *testing.T) { testCollectorClaimBeforePublicationFailsTheAttempt(t, form) })
+	}
+}
+
+func testCollectorClaimBeforePublicationFailsTheAttempt(t *testing.T, form packForm) {
+	server, _ := newSQLiteSource(t, form.sourceMode)
+	cfg := form.threePackConfig(server.URL)
 	a, catalogPath := newSQLiteArchiver(t, cfg)
 	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
 	ctx := context.Background()
@@ -321,8 +327,14 @@ func retentionEnding(end int64, window time.Duration) time.Duration {
 // Cold retention retires the windows below the boundary from the catalog and
 // garbage collection then deletes their objects; later windows stay readable.
 func TestCollectorRetiresWindowsBelowColdRetention(t *testing.T) {
-	server, _ := newSQLiteSource(t, packForms[0].sourceMode)
-	cfg := packForms[0].threePackConfig(server.URL)
+	for _, form := range packForms {
+		t.Run(form.name, func(t *testing.T) { testCollectorRetiresWindowsBelowColdRetention(t, form) })
+	}
+}
+
+func testCollectorRetiresWindowsBelowColdRetention(t *testing.T, form packForm) {
+	server, _ := newSQLiteSource(t, form.sourceMode)
+	cfg := form.threePackConfig(server.URL)
 	a, catalogPath := newSQLiteArchiver(t, cfg)
 	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
 	ctx := context.Background()

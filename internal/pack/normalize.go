@@ -14,25 +14,31 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 )
 
-// ErrNotNormalizable reports that a window was read completely, but its
-// normalized form could not be built: a sample has no lossless encoding, or
-// the normalized blocks do not fit the pack bounds. The caller can archive the
-// same window with BuildPacks, which keeps the exported blocks unchanged.
-var ErrNotNormalizable = errors.New("native window cannot be normalized within pack bounds")
+// ErrNotNormalizable reports that a window was read completely, but that its
+// normalized form was not built: a sample has no lossless encoding, a series
+// would need more blocks than its export has, or the normalized blocks do not
+// fit the pack bounds. The builder decides this before it emits a pack. The
+// caller can archive the same window with BuildPacks, which keeps the
+// exported blocks unchanged.
+var ErrNotNormalizable = errors.New("native window is not stored in normalized form")
 
 // errOrdinaryNaN reports a decimal pair that decodes to a NaN other than the
 // stale marker, such as zero with a scale beyond the float64 range.
 var errOrdinaryNaN = errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
 
-// decimalSampleBytes is the memory of one decoded DecimalSample.
-const decimalSampleBytes = 24
+// normalizerRowBytes is the memory that one row inside the window needs while
+// its series is deduplicated: a decoded DecimalSample of 24 bytes, and the
+// timestamp and float64 value of 16 bytes that the pinned deduplicator reads
+// when two rows share a timestamp.
+const normalizerRowBytes = 40
 
-// retainedBlockOverhead and retainedSeriesOverhead estimate the slice
-// headers and the map entry that a retained block and a series need besides
-// their bytes.
+// retainedBlockOverhead, normalizedBlockOverhead and retainedSeriesOverhead
+// estimate what a retained exported block, a retained normalized block with
+// its reference, and a series need besides their bytes.
 const (
-	retainedBlockOverhead  = 32
-	retainedSeriesOverhead = 256
+	retainedBlockOverhead   = 32
+	normalizedBlockOverhead = 192
+	retainedSeriesOverhead  = 256
 )
 
 // BuildNormalizedPacks consumes one native export like BuildPacks, but stores
@@ -43,13 +49,22 @@ const (
 // the pinned portable decoder. An emitted block therefore holds no row outside
 // the window and no two rows with the same timestamp.
 //
+// The builder emits the first pack only after it has normalized every series
+// and has found that all blocks fit the pack bounds. A window for which it
+// returns ErrNotNormalizable has therefore emitted nothing. A series must not
+// need more normalized blocks than it has exported blocks with a row inside
+// the window, so that the normalized form of a series never has more rows or
+// more blocks than its exported form.
+//
 // The input bounds are those of BuildPacks: maxSamples counts physical rows
 // before clipping and deduplication, and MaxInputBytes applies to the whole
 // stream. A native export does not group the blocks of a series, so the
 // encoded blocks that have a row inside the window are retained until the
-// stream ends: at most MaxInputBytes. The rows of one series at a time are
-// then decoded, at 24 bytes for each row inside the window. observe, when it
-// is not nil, receives the sum of both as it changes.
+// stream ends: at most MaxInputBytes. Each series is then decoded alone, at
+// 40 bytes for each of its rows inside the window, and its exported blocks
+// are replaced by its normalized blocks, which are retained until they are
+// placed: at most MaxInputBytes as well. observe, when it is not nil, receives
+// the sum as it changes.
 // Emitted packs are not proof of successful completion, as for BuildPacks.
 func BuildNormalizedPacks(r io.Reader, tenant Tenant, start, end int64, limits Limits, maxPacks, maxSamples int, observe func(retainedBytes int64), emit func(*Index, []byte) error) (stats BuildStats, err error) {
 	l, err := limits.normalized()
@@ -67,7 +82,7 @@ func BuildNormalizedPacks(r io.Reader, tenant Tenant, start, end int64, limits L
 	if err := readNativeHeader(lr, start, end); err != nil {
 		return stats, err
 	}
-	w := &normalizedWindow{start: start, end: end, maxSamples: maxSamples, stats: &stats, observe: observe, series: map[string]*normalizedSeries{}, byName: map[string]*normalizedSeries{}}
+	w := &normalizedWindow{tenant: tenant, start: start, end: end, limits: l, maxPacks: maxPacks, maxSamples: maxSamples, stats: &stats, observe: observe, series: map[string]*normalizedSeries{}, byName: map[string]*normalizedSeries{}}
 	defer observe(0)
 	for {
 		name, payload, err := readNativeRecord(lr, l)
@@ -84,13 +99,27 @@ func BuildNormalizedPacks(r io.Reader, tenant Tenant, start, end int64, limits L
 	if lr.N <= 0 {
 		return stats, errors.New("native export exceeds input limit")
 	}
-	return stats, w.emitPacks(tenant, l, maxPacks, emit)
+	keys := make([]string, 0, len(w.series))
+	for key := range w.series {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if err := w.normalize(keys); err != nil {
+		return stats, fmt.Errorf("%w: %w", ErrNotNormalizable, err)
+	}
+	if err := w.place(keys, true, nil); err != nil {
+		return stats, fmt.Errorf("%w: %w", ErrNotNormalizable, err)
+	}
+	return stats, w.place(keys, false, emit)
 }
 
 // normalizedWindow retains the exported blocks of one window until its native
-// export ends.
+// export ends, and then the normalized blocks until they are placed.
 type normalizedWindow struct {
+	tenant       Tenant
 	start, end   int64
+	limits       Limits
+	maxPacks     int
 	maxSamples   int
 	physicalRows int
 	stats        *BuildStats
@@ -98,8 +127,10 @@ type normalizedWindow struct {
 	series       map[string]*normalizedSeries
 	// byName finds the series of a native metric name that was seen before,
 	// without parsing the name again.
-	byName   map[string]*normalizedSeries
-	retained int64
+	byName map[string]*normalizedSeries
+	// retained estimates the memory of the series and of their exported and
+	// normalized blocks. normalizedBytes is the part of the normalized blocks.
+	retained, normalizedBytes int64
 }
 
 type normalizedSeries struct {
@@ -109,6 +140,8 @@ type normalizedSeries struct {
 	// and rows counts their rows inside the window.
 	payloads [][]byte
 	rows     int
+	// blocks holds the normalized blocks, which replace payloads.
+	blocks []encodedPortableBlock
 }
 
 // bounds returns the half-open index range of the timestamps inside the
@@ -120,7 +153,8 @@ func (w *normalizedWindow) bounds(ts []int64) (lo, hi int) {
 }
 
 // add validates one native record, counts its physical rows and retains its
-// block when a row lies inside the window.
+// block when a row lies inside the window. Like BuildPacks, it keeps nothing
+// of a record that has no row inside the window.
 func (w *normalizedWindow) add(name, payload []byte) error {
 	pb, err := decodePortable(payload)
 	if err != nil {
@@ -134,9 +168,15 @@ func (w *normalizedWindow) add(name, payload []byte) error {
 	w.stats.Records++
 	s := w.byName[string(name)]
 	if s == nil {
+		// BuildPacks checks the name of every record, so the same exports
+		// fail in both forms.
 		labels, err := nativeLabels(name)
 		if err != nil {
 			return err
+		}
+		lo, hi := w.bounds(pb.ts)
+		if lo == hi {
+			return nil
 		}
 		canonical, _ := json.Marshal(labels)
 		key := string(canonical)
@@ -175,65 +215,81 @@ func (w *normalizedWindow) samples(s *normalizedSeries) ([]DecimalSample, error)
 	return out, nil
 }
 
-// emitPacks deduplicates and encodes each series in the order of its
-// canonical labels, releasing the retained blocks of a series as soon as its
-// normalized blocks are placed.
-func (w *normalizedWindow) emitPacks(tenant Tenant, l Limits, maxPacks int, emit func(*Index, []byte) error) error {
-	keys := make([]string, 0, len(w.series))
-	for key := range w.series {
-		keys = append(keys, key)
+// normalize replaces the exported blocks of each series by its normalized
+// blocks, one series at a time. It emits nothing.
+func (w *normalizedWindow) normalize(keys []string) error {
+	for _, key := range keys {
+		s := w.series[key]
+		w.observe(w.retained + int64(s.rows)*normalizerRowBytes)
+		samples, err := w.samples(s)
+		if err != nil {
+			return err
+		}
+		if samples, err = DeduplicateDecimalSamples(samples); err != nil {
+			return err
+		}
+		blocks, err := encodeLosslessBlocks(samples, w.limits.MaxBlockBytes, len(s.payloads))
+		if errors.Is(err, errBlockBudget) {
+			return fmt.Errorf("a series needs more normalized blocks than its %d exported blocks", len(s.payloads))
+		}
+		if err != nil {
+			return fmt.Errorf("encode normalized series: %w", err)
+		}
+		for _, payload := range s.payloads {
+			w.retained -= int64(cap(payload)) + retainedBlockOverhead
+		}
+		s.payloads, s.blocks = nil, blocks
+		for _, blk := range blocks {
+			w.normalizedBytes += int64(cap(blk.payload)) + normalizedBlockOverhead
+			w.retained += int64(cap(blk.payload)) + normalizedBlockOverhead
+		}
+		if w.normalizedBytes > w.limits.MaxInputBytes {
+			return errors.New("normalized blocks exceed the input limit")
+		}
+		w.observe(w.retained)
 	}
-	sort.Strings(keys)
+	return nil
+}
+
+// place puts the normalized blocks of each series into packs, in the order of
+// the canonical labels. A dry placement only reports whether the blocks fit
+// the pack bounds; the other one emits the packs and releases the blocks of a
+// series as soon as they are placed.
+func (w *normalizedWindow) place(keys []string, dry bool, emit func(*Index, []byte) error) error {
 	var emitErr error
-	rot := &packRotation{tenant: tenant, start: w.start, end: w.end, limits: l, maxPacks: maxPacks, stats: w.stats}
+	rot := &packRotation{tenant: w.tenant, start: w.start, end: w.end, limits: w.limits, maxPacks: w.maxPacks, stats: w.stats, dry: dry}
 	rot.emit = func(idx *Index, data []byte) error {
 		emitErr = emit(idx, data)
 		return emitErr
 	}
 	rot.builder = rot.newBuilder()
-	// An error of the caller's callback is the caller's own, and no form can
-	// store an ordinary NaN; every other error after a complete read belongs
-	// to the normalized form.
+	// An error of the caller's callback is the caller's own. The dry placement
+	// has shown that the blocks fit, so that no other error is expected here;
+	// if one occurs, it belongs to the normalized form.
 	fail := func(err error) error {
-		if emitErr != nil {
-			return emitErr
-		}
-		if errors.Is(err, errOrdinaryNaN) {
+		if emitErr != nil || dry {
 			return err
 		}
 		return fmt.Errorf("%w: %w", ErrNotNormalizable, err)
 	}
 	for _, key := range keys {
 		s := w.series[key]
-		if len(s.payloads) == 0 {
-			// Every exported row of the series lies outside the window.
-			continue
-		}
-		decoded := int64(s.rows) * decimalSampleBytes
-		w.observe(w.retained + decoded)
-		samples, err := w.samples(s)
-		if err != nil {
-			return fail(err)
-		}
-		samples, err = DeduplicateDecimalSamples(samples)
-		if err != nil {
-			return fail(err)
-		}
-		blocks, err := encodeCompactedBlocks(samples, l.MaxBlockBytes)
-		if err != nil {
-			return fail(fmt.Errorf("encode normalized series: %w", err))
-		}
-		for _, blk := range blocks {
+		for _, blk := range s.blocks {
 			if err := rot.place(key, s.labels, s.name, blk.payload, blk.ref); err != nil {
 				return fail(err)
 			}
-			w.stats.StoredSamples += blk.ref.Rows
-			w.stats.StoredBlocks++
+			if !dry {
+				w.stats.StoredSamples += blk.ref.Rows
+				w.stats.StoredBlocks++
+			}
 		}
-		for _, payload := range s.payloads {
-			w.retained -= int64(cap(payload)) + retainedBlockOverhead
+		if dry {
+			continue
 		}
-		s.payloads = nil
+		for _, blk := range s.blocks {
+			w.retained -= int64(cap(blk.payload)) + normalizedBlockOverhead
+		}
+		s.blocks = nil
 		w.observe(w.retained)
 	}
 	if err := rot.flush(); err != nil {
@@ -245,13 +301,16 @@ func (w *normalizedWindow) emitPacks(tenant Tenant, l Limits, maxPacks int, emit
 // DeduplicateDecimalSamples orders rows by timestamp and applies the pinned
 // VictoriaMetrics deduplicator with the 1 ms interval of the catalog contract.
 // Each surviving sample keeps the exact native (Value, Scale) pair of a source
-// row whose float64 value the deduplicator selected. It reorders rows.
+// row whose float64 value has the bits that the deduplicator returned. It
+// reorders rows and returns a prefix of their storage.
 //
 // The 1 ms deduplicator keeps one sample for each timestamp: the greatest
 // value that is not a stale marker, or a stale marker when every row of that
 // timestamp is one. That choice does not depend on the order or on the
 // grouping of the rows, so deduplicating a subset first does not change what a
-// later deduplication of the whole set returns.
+// later deduplication of the whole set returns. The one exception is a
+// timestamp whose greatest values are both zeros of different sign: the
+// deduplicator keeps the last of them, in stock VictoriaMetrics as here.
 func DeduplicateDecimalSamples(rows []DecimalSample) ([]DecimalSample, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -260,24 +319,30 @@ func DeduplicateDecimalSamples(rows []DecimalSample) ([]DecimalSample, error) {
 	if !slices.IsSortedFunc(rows, byTimestamp) {
 		slices.SortStableFunc(rows, byTimestamp)
 	}
+	if uniqueTimestamps(rows) {
+		// With the 1 ms interval the deduplicator changes nothing when no
+		// two rows share a timestamp.
+		for _, r := range rows {
+			if isOrdinaryNaN(r.Float64()) {
+				return nil, errOrdinaryNaN
+			}
+		}
+		return rows, nil
+	}
 	ts := make([]int64, len(rows))
 	vs := make([]float64, len(rows))
-	unique := true
 	for i, r := range rows {
 		ts[i] = r.Timestamp
 		vs[i] = r.Float64()
-		if math.IsNaN(vs[i]) && !decimal.IsStaleNaN(vs[i]) {
+		if isOrdinaryNaN(vs[i]) {
 			return nil, errOrdinaryNaN
 		}
-		unique = unique && (i == 0 || ts[i-1] != ts[i])
 	}
-	if unique {
-		// With the 1 ms interval the deduplicator changes nothing when no
-		// two rows share a timestamp.
-		return rows, nil
-	}
+	// The deduplicator writes its result over ts and vs, so compare against
+	// the rows. A survivor is written at or before the first row of its
+	// timestamp, which keeps every row that is still to be read.
 	dts, dvs := storage.DeduplicateSamples(ts, vs, 1)
-	out := make([]DecimalSample, 0, len(dts))
+	out := rows[:0]
 	src := 0
 	for i := range dts {
 		for src < len(rows) && rows[src].Timestamp < dts[i] {
@@ -296,4 +361,19 @@ func DeduplicateDecimalSamples(rows []DecimalSample) ([]DecimalSample, error) {
 		}
 	}
 	return out, nil
+}
+
+// uniqueTimestamps reports whether no two neighbours of the ordered rows share
+// a timestamp.
+func uniqueTimestamps(rows []DecimalSample) bool {
+	for i := 1; i < len(rows); i++ {
+		if rows[i-1].Timestamp == rows[i].Timestamp {
+			return false
+		}
+	}
+	return true
+}
+
+func isOrdinaryNaN(f float64) bool {
+	return math.IsNaN(f) && !decimal.IsStaleNaN(f)
 }

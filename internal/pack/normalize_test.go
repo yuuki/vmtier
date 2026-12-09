@@ -120,21 +120,47 @@ func queryView(t *testing.T, packs []builtPack, reverseTies bool) (map[string][]
 }
 
 func sameView(a, b map[string][]viewSample) bool {
+	return compareViews(a, b, false)
+}
+
+// sameViewExceptZeroSign also accepts zeros of different sign. The pinned
+// deduplicator keeps the last zero of a timestamp whose greatest values are
+// +0 and -0, so the sign of such a sample follows the order of the rows, in
+// stock VictoriaMetrics as in the packs.
+func sameViewExceptZeroSign(a, b map[string][]viewSample) bool {
+	return compareViews(a, b, true)
+}
+
+func compareViews(a, b map[string][]viewSample, ignoreZeroSign bool) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	const signBit = uint64(1) << 63
 	for key, rows := range a {
 		other, ok := b[key]
 		if !ok || len(rows) != len(other) {
 			return false
 		}
 		for i := range rows {
-			if rows[i] != other[i] {
+			zeros := ignoreZeroSign && rows[i].bits&^signBit == 0 && other[i].bits&^signBit == 0
+			if rows[i].ts != other[i].ts || (rows[i].bits != other[i].bits && !zeros) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// blocksBySeries counts the stored blocks of each series.
+func blocksBySeries(packs []builtPack) map[string]int {
+	out := map[string]int{}
+	for _, p := range packs {
+		for _, s := range p.idx.Series {
+			key, _ := json.Marshal(s.Labels)
+			out[string(key)] += len(s.Blocks)
+		}
+	}
+	return out
 }
 
 // requireNormalized asserts the stored form of normalized packs: every block
@@ -361,41 +387,80 @@ func TestNormalizedPacksRotateAndKeepInputBounds(t *testing.T) {
 	}
 }
 
+// scaleRecord frames one exported block of series x with raw decimal values.
+func scaleRecord(ts []int64, value int64, scale int16) []byte {
+	values := make([]int64, len(ts))
+	for i := range values {
+		values[i] = value
+	}
+	export, _ := nativeFixture(0, 1, map[string]string{"__name__": "x"}, ts, values, scale)
+	return export[16:]
+}
+
+func exportOf(start, end int64, records ...[]byte) []byte {
+	out := encoding.MarshalInt64(nil, start)
+	out = encoding.MarshalInt64(out, end-1)
+	for _, r := range records {
+		out = append(out, r...)
+	}
+	return out
+}
+
 // Two exported blocks of one series whose decimal scales have no common
-// lossless scale interleave after the merge. Each normalized block then holds
-// a single sample, which needs more packs than the window may have, while the
-// two exported blocks fit. The caller archives such a window unchanged.
-func TestWindowThatCannotBeNormalizedKeepsThePhysicalPath(t *testing.T) {
+// lossless scale interleave after the merge. Each normalized block would hold
+// a single sample: 1,200 blocks in place of two. The builder refuses that form
+// before it emits a pack, and the caller archives the window unchanged.
+func TestSeriesThatNeedsMoreBlocksThanItsExportIsNotNormalized(t *testing.T) {
 	const start, end, rows = int64(0), int64(4000), 600
 	odd, even := make([]int64, rows), make([]int64, rows)
-	small, large := make([]int64, rows), make([]int64, rows)
 	for i := range odd {
 		even[i], odd[i] = int64(2*i), int64(2*i+1)
-		small[i], large[i] = 3, 7
 	}
-	first, _ := nativeFixture(start, end, map[string]string{"__name__": "x"}, even, small, 0)
-	second, _ := nativeFixture(start, end, map[string]string{"__name__": "x"}, odd, large, 40)
-	export := append(append([]byte(nil), first...), second[16:]...)
-	limits := Limits{MaxBlocks: 1}
+	export := exportOf(start, end, scaleRecord(even, 3, 0), scaleRecord(odd, 7, 40))
 	var physical, normalized []builtPack
-	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1024, 10000, collectPacks(&physical)); err != nil || len(physical) != 2 {
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 10000, collectPacks(&physical)); err != nil || len(physical) != 1 {
 		t.Fatalf("physical packs=%d: %v", len(physical), err)
 	}
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1024, 10000, nil, collectPacks(&normalized))
-	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "pack count limit") {
+	peak, last := int64(0), int64(-1)
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 10000, func(n int64) { peak, last = max(peak, n), n }, collectPacks(&normalized))
+	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "more normalized blocks than its 2 exported blocks") {
 		t.Fatalf("error: %v", err)
 	}
-	if stats.PhysicalSamples != 2*rows || stats.NativeInputBytes != int64(len(export)) {
-		t.Fatalf("partial statistics lost: %+v", stats)
+	if len(normalized) != 0 {
+		t.Fatalf("%d packs emitted for a window that is not normalized", len(normalized))
 	}
-	// With enough packs the same window is normalized into one-sample blocks
-	// that return the same samples.
-	normalized = nil
-	stats, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 10000, nil, collectPacks(&normalized))
-	if err != nil || stats.StoredBlocks != 2*rows {
+	if stats.PhysicalSamples != 2*rows || stats.NativeInputBytes != int64(len(export)) || stats.StoredSamples != 0 {
+		t.Fatalf("statistics: %+v", stats)
+	}
+	if peak < 2*rows*normalizerRowBytes || last != 0 {
+		t.Fatalf("observed peak=%d last=%d", peak, last)
+	}
+}
+
+// Exported blocks of different scales that follow each other are split only
+// between them: the normalized form has one block for each run of samples
+// that one scale can hold, not the many blocks of a repeated halving.
+func TestNormalizedBlocksSplitOnlyWhereTheScaleForcesIt(t *testing.T) {
+	const start, end, rows = int64(0), int64(20000), 5000
+	first, second := make([]int64, rows), make([]int64, rows)
+	for i := range first {
+		first[i], second[i] = int64(i), int64(rows+i)
+	}
+	export := exportOf(start, end, scaleRecord(first, 3, 0), scaleRecord(second, 7, 40))
+	var physical, normalized []builtPack
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 100000, collectPacks(&physical)); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 100000, nil, collectPacks(&normalized))
+	if err != nil || stats.StoredBlocks != 2 || stats.StoredSamples != 2*rows {
 		t.Fatalf("stats=%+v err=%v", stats, err)
 	}
 	requireNormalized(t, normalized, start, end, stats)
+	for _, ref := range normalized[0].idx.Series[0].Blocks {
+		if ref.Rows != rows {
+			t.Fatalf("block of %d rows: the split is not at the change of scale", ref.Rows)
+		}
+	}
 	want, _ := queryView(t, physical, false)
 	got, _ := queryView(t, normalized, false)
 	if !sameView(want, got) {
@@ -403,12 +468,178 @@ func TestWindowThatCannotBeNormalizedKeepsThePhysicalPath(t *testing.T) {
 	}
 }
 
-func TestOrdinaryNaNIsRejectedWithoutFallback(t *testing.T) {
-	// Zero with a scale beyond the float64 range decodes to 0*Inf.
-	export, _ := nativeFixture(0, 100, map[string]string{"__name__": "x"}, []int64{1, 2}, []int64{0, 0}, 400)
-	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 4, 100, nil, func(*Index, []byte) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), "ordinary NaN") || errors.Is(err, ErrNotNormalizable) {
+// A clipped block can need more bytes than the exported block that it comes
+// from, so the normalized form can need more packs than the exported one. The
+// builder finds that before it emits a pack.
+func TestNormalizedBlocksThatDoNotFitThePacksEmitNothing(t *testing.T) {
+	const start, end = int64(1000), int64(2000)
+	var records []nativeRecord
+	for _, name := range []string{"a", "b"} {
+		ts, values := make([]int64, 400), make([]float64, 400)
+		for i := range ts {
+			ts[i], values[i] = int64(10*i), 5
+		}
+		records = append(records, nativeRecord{labels: map[string]string{"__name__": name}, ts: ts, values: values})
+	}
+	export := nativeExport(start, end, records...)
+	var physical, normalized []builtPack
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 10000, collectPacks(&physical)); err != nil || len(physical) != 1 {
+		t.Fatalf("physical packs=%d: %v", len(physical), err)
+	}
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 10000, nil, collectPacks(&normalized))
+	if err != nil || len(normalized) != 1 {
+		t.Fatalf("normalized packs=%d: %v", len(normalized), err)
+	}
+	requireNormalized(t, normalized, start, end, stats)
+	exported, clipped := physical[0].idx.Size, normalized[0].idx.Size
+	if clipped <= exported {
+		t.Skipf("the pinned codec stores the clipped blocks in %d bytes and the exported ones in %d", clipped, exported)
+	}
+	// One pack of the exported size holds the exported form only.
+	limits := Limits{MaxPackBytes: exported}
+	physical, normalized = nil, nil
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1, 10000, collectPacks(&physical)); err != nil || len(physical) != 1 {
+		t.Fatalf("physical packs=%d: %v", len(physical), err)
+	}
+	_, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1, 10000, nil, collectPacks(&normalized))
+	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "pack count limit") {
 		t.Fatalf("error: %v", err)
+	}
+	if len(normalized) != 0 {
+		t.Fatalf("%d packs emitted for a window that is not normalized", len(normalized))
+	}
+}
+
+// Zero with a scale beyond the float64 range decodes alone to 0*Inf, an
+// ordinary NaN, but the batch decoder of the pinned VM serves a block of such
+// zeros as zeros. The normalized form does not judge such a block: the
+// exported form does.
+func TestBlockThatOnlyTheBatchDecoderServesIsNotNormalized(t *testing.T) {
+	export, _ := nativeFixture(0, 100, map[string]string{"__name__": "x"}, []int64{1, 2}, []int64{0, 0}, 400)
+	emitted := 0
+	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 4, 100, nil, func(*Index, []byte) error {
+		emitted++
+		return nil
+	})
+	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "ordinary NaN") || emitted != 0 {
+		t.Fatalf("emitted=%d error: %v", emitted, err)
+	}
+	var physical []builtPack
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 4, 100, collectPacks(&physical)); err != nil {
+		t.Fatal(err)
+	}
+	view, _ := queryView(t, physical, false)
+	for _, rows := range view {
+		for _, r := range rows {
+			if r.bits != 0 {
+				t.Fatalf("exported form serves %v", view)
+			}
+		}
+	}
+}
+
+// A pack index rejects a label that is not valid UTF-8. The exported form
+// meets that when it completes the pack; the normalized form must meet it
+// before it emits an earlier pack of the window.
+func TestInvalidLabelFailsBeforeAnyNormalizedPackIsEmitted(t *testing.T) {
+	export := nativeExport(0, 100, floatRecord("a", []int64{1}, 1),
+		nativeRecord{labels: map[string]string{"__name__": "b", "l": "\xff"}, ts: []int64{1}, values: []float64{1}})
+	limits := Limits{MaxBlocks: 1}
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, 0, 100, limits, 4, 100, func(*Index, []byte) error { return nil }); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("exported form: %v", err)
+	}
+	emitted := 0
+	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, limits, 4, 100, nil, func(*Index, []byte) error {
+		emitted++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "UTF-8") || emitted != 0 {
+		t.Fatalf("emitted=%d error: %v", emitted, err)
+	}
+}
+
+// A record without a row inside the window is not stored, so its native name
+// must not fail the window: BuildPacks accepts a second label order there.
+// Nothing of such a record is retained.
+func TestRecordOutsideTheWindowDoesNotAffectTheNormalizedForm(t *testing.T) {
+	const start, end = int64(1000), int64(2000)
+	var a, b storage.MetricName
+	a.MetricGroup, b.MetricGroup = []byte("x"), []byte("x")
+	a.AddTag("p", "1")
+	a.AddTag("q", "2")
+	b.AddTag("q", "2")
+	b.AddTag("p", "1")
+	record := func(mn *storage.MetricName, ts ...int64) []byte {
+		name := mn.MarshalNoAccountIDProjectID(nil)
+		var blk storage.Block
+		blk.Init(&storage.TSID{}, ts, make([]int64, len(ts)), 0, 64)
+		payload := blk.MarshalPortable(nil)
+		out := encoding.MarshalUint32(nil, uint32(len(name)))
+		out = append(out, name...)
+		out = encoding.MarshalUint32(out, uint32(len(payload)))
+		return append(out, payload...)
+	}
+	export := exportOf(start, end, record(&a, 1100, 1200), record(&b, 900, 2100))
+	var physical, normalized []builtPack
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, collectPacks(&physical)); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, nil, collectPacks(&normalized))
+	if err != nil || stats.StoredSamples != 2 || stats.Records != 2 || stats.PhysicalSamples != 4 {
+		t.Fatalf("stats=%+v err=%v", stats, err)
+	}
+	want, _ := queryView(t, physical, false)
+	got, _ := queryView(t, normalized, false)
+	if !sameView(want, got) {
+		t.Fatal("query view differs")
+	}
+	// Both label orders inside the window fail in both forms.
+	export = exportOf(start, end, record(&a, 1100), record(&b, 1200))
+	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, func(*Index, []byte) error { return nil }); err == nil {
+		t.Fatal("exported form accepted two label orders of one series")
+	}
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, nil, func(*Index, []byte) error { return nil }); err == nil || errors.Is(err, ErrNotNormalizable) {
+		t.Fatalf("error: %v", err)
+	}
+	// A window whose every record lies outside retains nothing.
+	peak := int64(0)
+	export = exportOf(start, end, record(&a, 900, 2100), record(&b, 100))
+	if stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, func(n int64) { peak = max(peak, n) }, func(*Index, []byte) error { return nil }); err != nil || peak != 0 || stats.StoredSamples != 0 {
+		t.Fatalf("peak=%d stats=%+v err=%v", peak, stats, err)
+	}
+}
+
+// A negative value below the float64 range decodes to -0. When +0 and -0
+// conflict at one timestamp, the pinned deduplicator keeps the last one, and
+// the normalized form stores exactly that zero for the order of the export.
+func TestConflictingZerosKeepTheSignThatThePinnedDeduplicatorSelects(t *testing.T) {
+	value, scale := decimal.FromFloat(-1e-310)
+	if f := decimal.ToFloat(value, scale); f != 0 || !math.Signbit(f) {
+		t.Fatalf("%v is not a negative zero", f)
+	}
+	positive, negative := scaleRecord([]int64{10}, 0, 0), scaleRecord([]int64{10}, value, scale)
+	signs := map[bool]int{}
+	for _, export := range [][]byte{exportOf(0, 100, positive, negative), exportOf(0, 100, negative, positive)} {
+		var physical, normalized []builtPack
+		if err := BuildPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 16, 1000, collectPacks(&physical)); err != nil {
+			t.Fatal(err)
+		}
+		stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 16, 1000, nil, collectPacks(&normalized))
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireNormalized(t, normalized, 0, 100, stats)
+		want, _ := queryView(t, physical, false)
+		got, _ := queryView(t, normalized, false)
+		if !sameView(want, got) {
+			t.Fatalf("physical %x, normalized %x", want, got)
+		}
+		for _, rows := range got {
+			signs[rows[0].bits != 0]++
+		}
+	}
+	if signs[true] != 1 || signs[false] != 1 {
+		t.Fatalf("the two export orders must keep different zeros: %v", signs)
 	}
 }
 
@@ -448,14 +679,16 @@ func TestDeduplicateDecimalSamplesFollowsThePinnedSemantics(t *testing.T) {
 }
 
 // fuzzValues are the values of the deduplication fuzz target: numbers that
-// tie and conflict, both infinities and the stale marker.
-var fuzzValues = []float64{0, 1, 2, -1, 0.5, 1e-9, 1e18, math.Inf(1), math.Inf(-1), decimal.StaleNaN}
+// tie and conflict, both zeros, both infinities and the stale marker.
+var fuzzValues = []float64{0, math.Copysign(0, -1), 1, 2, -1, 0.5, 1e-9, 1e18, math.Inf(1), math.Inf(-1), decimal.StaleNaN}
 
 // FuzzDeduplicationIgnoresOrderAndGrouping checks the property that makes
 // normalization exact (ADR 0021): the 1 ms deduplicator returns the same
 // samples for every order of the rows of one timestamp, and deduplicating a
 // part of the rows first does not change the result. Stock vmselect merges
 // the normalized Cold rows with Hot rows in an order vmtier does not control.
+// The sign of a zero is the one exception: of +0 and -0 at one timestamp the
+// deduplicator keeps the last one, whatever is archived.
 func FuzzDeduplicationIgnoresOrderAndGrouping(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 9, 1, 2, 1, 9, 2, 9, 2, 9}, uint8(4), int64(1))
 	f.Add([]byte{0, 7, 0, 8, 0, 1, 3, 3, 3, 4, 5, 9, 5, 0}, uint8(7), int64(42))
@@ -501,7 +734,8 @@ func FuzzDeduplicationIgnoresOrderAndGrouping(f *testing.F) {
 				t.Fatalf("got %v, want %v", got, want)
 			}
 			for i := range got {
-				if got[i].ts != want[i].ts || math.Float64bits(got[i].v) != math.Float64bits(want[i].v) {
+				zeros := got[i].v == 0 && want[i].v == 0
+				if got[i].ts != want[i].ts || (math.Float64bits(got[i].v) != math.Float64bits(want[i].v) && !zeros) {
 					t.Fatalf("got %v, want %v", got, want)
 				}
 			}
@@ -523,6 +757,13 @@ func FuzzBuildNormalizedPacks(f *testing.F) {
 	seeds = append(seeds,
 		nativeExport(0, 100, floatRecord("x", []int64{0, 10, 20}, 1, decimal.StaleNaN, 3), floatRecord("x", []int64{0, 10, 20}, 2, 5, decimal.StaleNaN)),
 		nativeExport(0, 100, floatRecord("x", []int64{-5, 0, 99, 100}, 1, 2, 3, 4), floatRecord("y", []int64{50}, math.Inf(1)), floatRecord("x", []int64{0, 99}, 1e-12, 1e12)),
+		// Zeros of both signs at one timestamp, a block that only the batch
+		// decoder serves, and scales without a common lossless scale.
+		exportOf(0, 100, scaleRecord([]int64{10}, 0, 0), scaleRecord([]int64{10}, -1, -310), scaleRecord([]int64{10, 20}, 0, 0)),
+		exportOf(0, 100, scaleRecord([]int64{1, 2}, 0, 400)),
+		nativeExport(0, 100, floatRecord("a", []int64{1}, 1), nativeRecord{labels: map[string]string{"__name__": "b", "l": "\xff"}, ts: []int64{1}, values: []float64{1}}),
+		exportOf(0, 100, scaleRecord([]int64{0, 2, 4}, 3, 0), scaleRecord([]int64{1, 3, 5}, 7, 40)),
+		exportOf(0, 100, scaleRecord([]int64{0, 1, 2}, 3, 0), scaleRecord([]int64{3, 4, 5}, 7, 40), scaleRecord([]int64{-5, 100}, 1, 0)),
 	)
 	for _, seed := range seeds {
 		f.Add(seed, uint8(0))
@@ -546,10 +787,13 @@ func FuzzBuildNormalizedPacks(f *testing.F) {
 		physicalStats, physicalErr := BuildPacksMeasured(bytes.NewReader(data), Tenant{3, 4}, 0, 100, limits, 1024, 10000000, collectPacks(&physical))
 		if err != nil {
 			// The normalized form adds no failure of the input itself: it
-			// fails only where the physical path fails, where it cannot store
-			// the window, or on a value that no form can serve.
-			if physicalErr == nil && !errors.Is(err, ErrNotNormalizable) && !errors.Is(err, errOrdinaryNaN) {
+			// fails only where the physical path fails, or it leaves the
+			// window to the physical path before it emits a pack.
+			if physicalErr == nil && !errors.Is(err, ErrNotNormalizable) {
 				t.Fatalf("normalization failed on an export that the physical path accepts: %v", err)
+			}
+			if errors.Is(err, ErrNotNormalizable) && len(normalized) != 0 {
+				t.Fatalf("%d packs emitted for a window that is not normalized: %v", len(normalized), err)
 			}
 			return
 		}
@@ -560,10 +804,21 @@ func FuzzBuildNormalizedPacks(f *testing.F) {
 		if stats.PhysicalSamples != physicalStats.PhysicalSamples || stats.Records != physicalStats.Records || stats.NativeInputBytes != physicalStats.NativeInputBytes || stats.StoredSamples > physicalStats.StoredSamples {
 			t.Fatalf("accounting differs: normalized %+v, physical %+v", stats, physicalStats)
 		}
+		// No series has more blocks than in the physical form.
+		exported := blocksBySeries(physical)
+		for key, blocks := range blocksBySeries(normalized) {
+			if blocks > exported[key] {
+				t.Fatalf("series %s has %d normalized blocks and %d exported blocks", key, blocks, exported[key])
+			}
+		}
+		// The physical packs hold the rows of a series in the order of the
+		// export, so their view in that order is what the pinned deduplicator
+		// returns for the export. Another order of equal timestamps can only
+		// change the sign of a zero.
 		want, _ := queryView(t, physical, false)
 		reversed, _ := queryView(t, physical, true)
 		got, _ := queryView(t, normalized, false)
-		if !sameView(want, got) || !sameView(reversed, got) {
+		if !sameView(want, got) || !sameViewExceptZeroSign(reversed, got) {
 			t.Fatalf("query view differs:\nphysical   %v\nnormalized %v", want, got)
 		}
 	})

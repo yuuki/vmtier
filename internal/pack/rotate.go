@@ -90,10 +90,13 @@ type packRotation struct {
 	builder      *rotatingBuilder
 	packs        int
 	physicalRows int
+	// dry makes the rotation place records without copying their bytes and
+	// without emitting packs: it only decides whether the records fit.
+	dry bool
 }
 
 func (p *packRotation) newBuilder() *rotatingBuilder {
-	return &rotatingBuilder{idx: &Index{Version: FormatVersion, VMVersion: VMVersion, VMRevision: VMRevision, Tenant: p.tenant, Start: p.start, End: p.end, SHA256: strings64Zero, Series: []Series{}}, ids: map[string]int{}}
+	return &rotatingBuilder{idx: &Index{Version: FormatVersion, VMVersion: VMVersion, VMRevision: VMRevision, Tenant: p.tenant, Start: p.start, End: p.end, SHA256: strings64Zero, Series: []Series{}}, ids: map[string]int{}, dry: p.dry}
 }
 
 // flush emits the current pack, unless it is empty, and starts a new one.
@@ -104,13 +107,20 @@ func (p *packRotation) flush() error {
 	if p.packs >= p.maxPacks {
 		return errors.New("archive window exceeds pack count limit")
 	}
-	p.builder.idx.Size = int64(len(p.builder.data))
-	p.builder.idx.SHA256 = Sum(p.builder.data)
-	if _, err := MarshalIndex(p.builder.idx, p.limits); err != nil {
-		return err
-	}
-	if err := p.emit(p.builder.idx, p.builder.data); err != nil {
-		return err
+	p.builder.idx.Size = p.builder.size
+	if p.dry {
+		// The index is complete except for the checksum of the data.
+		if err := ValidateIndex(p.builder.idx, p.limits); err != nil {
+			return err
+		}
+	} else {
+		p.builder.idx.SHA256 = Sum(p.builder.data)
+		if _, err := MarshalIndex(p.builder.idx, p.limits); err != nil {
+			return err
+		}
+		if err := p.emit(p.builder.idx, p.builder.data); err != nil {
+			return err
+		}
 	}
 	p.packs++
 	p.builder = p.newBuilder()
@@ -180,8 +190,11 @@ func (p *packRotation) place(key string, labels map[string]string, name, payload
 const strings64Zero = "0000000000000000000000000000000000000000000000000000000000000000"
 
 type rotatingBuilder struct {
-	idx         *Index
-	data        []byte
+	idx  *Index
+	data []byte
+	// size is the length of the pack data; a dry builder does not hold data.
+	size        int64
+	dry         bool
 	ids         map[string]int
 	blocks      int
 	indexBudget int64
@@ -195,7 +208,7 @@ func (b *rotatingBuilder) add(key string, labels map[string]string, name, payloa
 	if exists && !bytes.Equal(b.idx.Series[si].NativeName, name) {
 		return false, errors.New("inconsistent native name ordering for identical labels")
 	}
-	if b.blocks >= l.MaxBlocks || (!exists && len(b.idx.Series) >= l.MaxSeries) || int64(len(payload)) > l.MaxPackBytes-int64(len(b.data)) {
+	if b.blocks >= l.MaxBlocks || (!exists && len(b.idx.Series) >= l.MaxSeries) || int64(len(payload)) > l.MaxPackBytes-b.size {
 		return false, nil
 	}
 	budget := b.indexBudget + 256
@@ -210,11 +223,11 @@ func (b *rotatingBuilder) add(key string, labels map[string]string, name, payloa
 	} else if len(b.idx.Series[si].Blocks) > 0 {
 		seriesBytes++
 	}
-	ref.Offset = int64(len(b.data))
+	ref.Offset = b.size
 	encodedRef, _ := json.Marshal(ref)
 	seriesBytes += int64(len(encodedRef))
 	header := *b.idx
-	header.Size = int64(len(b.data)) + int64(len(payload))
+	header.Size = b.size + int64(len(payload))
 	header.Series = []Series{}
 	encodedHeader, _ := json.Marshal(&header)
 	if budget > l.MaxIndexBytes || int64(len(encodedHeader))+seriesBytes > l.MaxIndexBytes {
@@ -226,7 +239,10 @@ func (b *rotatingBuilder) add(key string, labels map[string]string, name, payloa
 		b.idx.Series = append(b.idx.Series, Series{Labels: labels, NativeName: name, Blocks: []BlockRef{}})
 	}
 	b.idx.Series[si].Blocks = append(b.idx.Series[si].Blocks, ref)
-	b.data = append(b.data, payload...)
+	if !b.dry {
+		b.data = append(b.data, payload...)
+	}
+	b.size += int64(len(payload))
 	b.blocks++
 	b.indexBudget, b.seriesBytes = budget, seriesBytes
 	return true, nil

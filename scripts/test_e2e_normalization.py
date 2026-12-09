@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from e2e_common import STALE
-from e2e_normalization import HOUR, INTERVAL, index_rows, late_series, node_series, shared_series
+from e2e_normalization import (DENSE_INTERVAL, HOUR, INTERVAL, has_result, index_rows, late_series, node_series,
+                               shared_series)
 
 
 def by_case(series):
@@ -40,8 +41,17 @@ class NormalizationFixtureTest(unittest.TestCase):
         counter = [value for _, value in sorted(series['resets_total'].items())]
         resets = [i for i in range(1, len(counter)) if counter[i] < counter[i - 1]]
         # One reset inside a window and one at the first sample of a window.
-        self.assertEqual(resets, [len(counter) // 3, 2 * HOUR // INTERVAL])
+        self.assertEqual(len(resets), 2)
+        self.assertNotEqual(resets[0] * INTERVAL % HOUR, 0)
+        self.assertLess(resets[0] * INTERVAL, HOUR)
         self.assertEqual(self.start + resets[1] * INTERVAL, self.start + 2 * HOUR)
+
+    def test_dense_series_needs_several_blocks_in_a_window(self):
+        dense = by_case(shared_series(self.start, self.boundary))['dense']
+        first_window = [t for t in dense if t < self.start + HOUR]
+        self.assertEqual(len(first_window), HOUR // DENSE_INTERVAL)
+        self.assertGreater(len(first_window), 8192)
+        self.assertGreater(len(set(dense.values())), 1000)
 
     def test_late_rows_lie_at_archived_timestamps(self):
         archived = by_case(shared_series(self.start, self.boundary))
@@ -62,15 +72,31 @@ class IndexRowsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             store = Path(root)
             index = {'start_ms': 100, 'end_ms': 200, 'series': [
-                {'blocks': [{'rows': 3, 'min_timestamp': 100, 'max_timestamp': 150},
-                            {'rows': 2, 'min_timestamp': 151, 'max_timestamp': 199}]},
+                {'labels': {'__name__': 'a'}, 'blocks': [{'rows': 3, 'min_timestamp': 100, 'max_timestamp': 150},
+                                                         {'rows': 2, 'min_timestamp': 151, 'max_timestamp': 199}]},
                 # A block that starts before the window, and one that overlaps it.
-                {'blocks': [{'rows': 4, 'min_timestamp': 90, 'max_timestamp': 160},
-                            {'rows': 4, 'min_timestamp': 160, 'max_timestamp': 200}]}]}
+                {'labels': {'__name__': 'b'}, 'blocks': [{'rows': 4, 'min_timestamp': 90, 'max_timestamp': 160},
+                                                         {'rows': 4, 'min_timestamp': 160, 'max_timestamp': 200}]}]}
             (store / 'index.json').write_text(json.dumps(index))
-            total = index_rows(store, [{'index_key': 'index.json', 'data_bytes': 7, 'index_bytes': 9}])
-        self.assertEqual(total, {'rows': 13, 'blocks': 4, 'series': 2, 'data_bytes': 7, 'index_bytes': 9,
-                                 'blocks_outside_window': 2, 'overlapping_blocks': 1})
+            # A second pack of the same window holds a block of series a that
+            # overlaps a block of the first pack, and one of another window
+            # holds the same range, which is no overlap.
+            second = {'start_ms': 100, 'end_ms': 200, 'series': [
+                {'labels': {'__name__': 'a'}, 'blocks': [{'rows': 1, 'min_timestamp': 199, 'max_timestamp': 199}]}]}
+            (store / 'second.json').write_text(json.dumps(second))
+            refs = [{'index_key': 'index.json', 'data_bytes': 7, 'index_bytes': 9, 'window_id': 1},
+                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 1},
+                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 2}]
+            total = index_rows(store, refs)
+        self.assertEqual(total, {'rows': 15, 'blocks': 6, 'series': 4, 'data_bytes': 9, 'index_bytes': 11,
+                                 'blocks_outside_window': 2, 'overlapping_blocks': 2,
+                                 'series_with_several_blocks': 2})
+
+    def test_empty_answers_are_recognized(self):
+        self.assertFalse(has_result([]))
+        self.assertFalse(has_result({'resultType': 'matrix', 'result': []}))
+        self.assertTrue(has_result(['line']))
+        self.assertTrue(has_result({'resultType': 'vector', 'result': [{}]}))
 
 
 if __name__ == '__main__':
