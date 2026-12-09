@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -144,7 +146,11 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	}
 	var stats serviceStats
 	stats.windowFailures.init(c)
-	web := &http.Server{Handler: serveMux(c, reader, api, blobs, &stats), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	mux := serveMux(ctx, c, reader, api, blobs, &stats)
+	// No endpoint reads a request body. The shared checks end with ctx; wait
+	// for them before the deferred catalog close releases the SQLite lock.
+	defer func() { cancel(); mux.Wait() }()
+	web := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	defer func() {
 		cancel()
 		shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -281,47 +287,170 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 	}
 }
 
-func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs objectstore.BlobStore, stats *serviceStats) http.Handler {
-	mux := http.NewServeMux()
+// httpCheckTimeout bounds the catalog work of one HTTP check or scrape.
+const httpCheckTimeout = 5 * time.Second
+
+// catalogCheckFailed is the whole answer of a failed catalog check. The error
+// can name the database host or user, so it goes to the service log only.
+const catalogCheckFailed = "catalog check failed; see the service log"
+
+// sharedCheck runs one catalog check at a time for an HTTP endpoint and gives
+// its result to every request that arrives while it runs. The HTTP listener
+// has no authentication: without this, each request would hold one of the
+// catalog connections that queries need. A request can therefore receive the
+// result of a check that started up to httpCheckTimeout before it.
+type sharedCheck struct {
+	// base ends with the service, and so do the checks; a nil base never ends.
+	base context.Context
+	// running counts the checks in flight, for the shutdown to wait for.
+	running *sync.WaitGroup
+	mu      sync.Mutex
+	flight  *checkFlight
+	logged  atomic.Int64
+}
+
+type checkFlight struct {
+	done chan struct{}
+	body string
+	err  error
+}
+
+// run returns the public answer and the error of check. The check does not
+// end with the request that started it, because other requests share it; it
+// ends with the service. A panic of the check becomes its error: the check
+// runs outside the handler, where net/http would not recover it.
+func (s *sharedCheck) run(ctx context.Context, check func(context.Context) (string, error)) (string, error) {
+	s.mu.Lock()
+	flight := s.flight
+	if flight == nil {
+		flight = &checkFlight{done: make(chan struct{})}
+		s.flight = flight
+		base := s.base
+		if base == nil {
+			base = context.Background()
+		}
+		checkCtx, cancel := context.WithTimeout(base, httpCheckTimeout)
+		if s.running != nil {
+			s.running.Add(1)
+		}
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					flight.body, flight.err = catalogCheckFailed, fmt.Errorf("HTTP check panicked: %v", p)
+				}
+				cancel()
+				s.mu.Lock()
+				s.flight = nil
+				s.mu.Unlock()
+				close(flight.done)
+				if s.running != nil {
+					s.running.Done()
+				}
+			}()
+			flight.body, flight.err = check(checkCtx)
+		}()
+	}
+	s.mu.Unlock()
+	select {
+	case <-flight.done:
+		return flight.body, flight.err
+	case <-ctx.Done():
+		return catalogCheckFailed, ctx.Err()
+	}
+}
+
+// serve answers "ok", or 503 with the public answer of a failed check. It logs
+// a withheld error at most once every 10 seconds, so a failing check cannot
+// fill the log.
+func (s *sharedCheck) serve(w http.ResponseWriter, r *http.Request, name string, check func(context.Context) (string, error)) {
+	body, err := s.run(r.Context(), check)
+	if err == nil {
+		fmt.Fprintln(w, "ok")
+		return
+	}
+	// Missing coverage is ordinary and has its own answer and metrics; only a
+	// failure whose cause the answer withholds is logged.
+	now := time.Now().UnixNano()
+	if last := s.logged.Load(); body == catalogCheckFailed && r.Context().Err() == nil && now-last >= int64(10*time.Second) && s.logged.CompareAndSwap(last, now) {
+		slog.Warn("HTTP check failed", "endpoint", name, "error", err)
+	}
+	http.Error(w, body, http.StatusServiceUnavailable)
+}
+
+// serviceMux is the handler of the HTTP listener. Wait returns when no shared
+// catalog check runs any more; call it after the service context ended and
+// before the catalog closes.
+type serviceMux struct {
+	*http.ServeMux
+	checks sync.WaitGroup
+}
+
+func (m *serviceMux) Wait() { m.checks.Wait() }
+
+func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *gateway.API, blobs objectstore.BlobStore, stats *serviceStats) *serviceMux {
+	mux := &serviceMux{ServeMux: http.NewServeMux()}
+	serving := sharedCheck{base: ctx, running: &mux.checks}
+	ready := sharedCheck{base: ctx, running: &mux.checks}
+	// One scrape at a time reads the catalog; the others wait for their turn.
+	scrape := make(chan struct{}, 1)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	// /serving is the load balancer check: this process passes the catalog
 	// check that every query runs. It leaves archive lag to /ready, because
 	// all gateways of a catalog share their coverage: a check that followed it
 	// would remove them together, and fail the queries outside the lag too.
 	mux.HandleFunc("/serving", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		if _, err := reader.CatalogStatus(ctx); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		fmt.Fprintln(w, "ok")
+		serving.serve(w, r, "/serving", func(ctx context.Context) (string, error) {
+			_, err := reader.CatalogStatus(ctx)
+			return catalogCheckFailed, err
+		})
 	})
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		if _, err := reader.Ready(ctx); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		fmt.Fprintln(w, "ok")
+		ready.serve(w, r, "/ready", func(ctx context.Context) (string, error) {
+			coverage, err := reader.Ready(ctx)
+			if err != nil && coverage != nil {
+				// Missing coverage: the message holds only the tenant and
+				// the window bounds that /metrics also reports.
+				return err.Error(), err
+			}
+			return catalogCheckFailed, err
+		})
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		writeCoreQueryMetrics(w, reader, api)
-		fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
-		leader := 0
-		if stats.leader.Load() {
-			leader = 1
+		wait, stopWait := context.WithTimeout(r.Context(), httpCheckTimeout)
+		defer stopWait()
+		select {
+		case scrape <- struct{}{}:
+		case <-wait.Done():
+			http.Error(w, "another scrape is in progress", http.StatusServiceUnavailable)
+			return
 		}
-		fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
-		writeObjectStoreMetrics(w, blobs)
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		writeCapacityMetrics(ctx, w, reader, api, stats)
-		writeCatalogMetrics(ctx, w, c, reader)
+		// Render under the turn, answer after it: a client that reads its
+		// answer slowly, or not at all, must not keep the other scrapes waiting.
+		var out bytes.Buffer
+		func() {
+			defer func() { <-scrape }()
+			ctx, cancel := context.WithTimeout(r.Context(), httpCheckTimeout)
+			defer cancel()
+			writeServiceMetrics(ctx, &out, c, reader, api, blobs, stats)
+		}()
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write(out.Bytes())
 	})
 	return mux
+}
+
+// writeServiceMetrics writes every metric of one scrape.
+func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, reader *cold.Reader, api *gateway.API, blobs objectstore.BlobStore, stats *serviceStats) {
+	writeCoreQueryMetrics(w, reader, api)
+	fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
+	leader := 0
+	if stats.leader.Load() {
+		leader = 1
+	}
+	fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
+	writeObjectStoreMetrics(w, blobs)
+	writeCapacityMetrics(ctx, w, reader, api, stats)
+	writeCatalogMetrics(ctx, w, c, reader)
 }
 
 // writeObjectStoreMetrics writes the I/O counters and the S3 budget counters

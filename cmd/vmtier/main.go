@@ -43,7 +43,7 @@ func runConfiguredOperation(operation string, c *config.Config) error {
 // verifyPackData fetches a pack payload, verifies its length and SHA-256
 // against idx, and decodes every block.
 func verifyPackData(ctx context.Context, blobs objectstore.BlobStore, dataKey string, idx *pack.Index) error {
-	data, err := blobs.Get(ctx, dataKey)
+	data, err := objectstore.GetAtMost(ctx, blobs, dataKey, idx.Size)
 	if err != nil {
 		return err
 	}

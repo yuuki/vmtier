@@ -105,7 +105,7 @@ func verifyStreamWindows(ctx context.Context, db catalog.Repository, blobs objec
 }
 
 func verifyCatalogPack(ctx context.Context, blobs objectstore.BlobStore, window catalog.Window, ref catalog.PackRef) error {
-	b, err := blobs.Get(ctx, ref.IndexKey)
+	b, err := objectstore.GetAtMost(ctx, blobs, ref.IndexKey, ref.IndexBytes)
 	if err != nil {
 		return err
 	}

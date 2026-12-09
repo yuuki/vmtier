@@ -601,3 +601,34 @@ func TestTenantSetAndWindowAlignmentChangesRejected(t *testing.T) {
 		})
 	}
 }
+
+// A source that answers with a redirect fails the request: the default client
+// never follows it to another host, and it ignores the environment proxy.
+func TestSourceClientFollowsNoRedirectAndNoProxy(t *testing.T) {
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Store(true) }))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer source.Close()
+	client := sourceClient()
+	defer client.CloseIdleConnections()
+	if sourceClient() != client {
+		t.Fatal("each pass would open new connections: the default client is not shared")
+	}
+	resp, err := request(context.Background(), Config{HTTPClient: client}, source.URL)
+	if err == nil {
+		resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "source HTTP status 302") {
+		t.Fatalf("redirect answer: %v", err)
+	}
+	if followed.Load() {
+		t.Fatal("source client followed a redirect")
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil {
+		t.Fatal("source client can use an environment proxy")
+	}
+}

@@ -598,7 +598,7 @@ func (c *Compactor) loadSourcePack(ctx context.Context, tenant pack.Tenant, w ca
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	idxData, err := c.Store.Get(ctx, ref.IndexKey)
+	idxData, err := objectstore.GetAtMost(ctx, c.Store, ref.IndexKey, ref.IndexBytes)
 	if err != nil {
 		return fmt.Errorf("read source index %q: %w", ref.IndexKey, err)
 	}
@@ -612,7 +612,7 @@ func (c *Compactor) loadSourcePack(ctx context.Context, tenant pack.Tenant, w ca
 	if idx.Tenant != tenant || idx.Start != w.Start || idx.End != w.End || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
 		return errors.New("source index disagrees with committed catalog descriptor")
 	}
-	packData, err := c.Store.Get(ctx, ref.DataKey)
+	packData, err := objectstore.GetAtMost(ctx, c.Store, ref.DataKey, ref.DataBytes)
 	if err != nil {
 		return fmt.Errorf("read source pack %q: %w", ref.DataKey, err)
 	}

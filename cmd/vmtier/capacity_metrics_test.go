@@ -95,7 +95,7 @@ func TestCapacityMetricsObserveAuthorityAndQueryRefusals(t *testing.T) {
 	var stats serviceStats
 	stats.windowFailures.init(&c)
 	stats.windowFailures.record("1:2", "hot", context.DeadlineExceeded)
-	mux := serveMux(&c, reader, api, store, &stats)
+	mux := serveMux(context.Background(), &c, reader, api, store, &stats)
 	scrape := func() string {
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -162,7 +162,7 @@ func TestPostgresCapacityMetricsOmitOnlyLocalFiles(t *testing.T) {
 	}
 	var stats serviceStats
 	stats.windowFailures.init(&c)
-	mux := serveMux(&c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
+	mux := serveMux(context.Background(), &c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
 	scrape := func() string {
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))

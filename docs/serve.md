@@ -89,7 +89,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `store.type` | `s3` or `local`. Local blobs require `store.path`, distinct from the catalog directory, and no S3 fields or request limits. |
 | `store.endpoint`, `store.region`, `store.bucket`, `store.prefix` | S3 location. Bucket is required. Omitted endpoint uses the AWS endpoint; omitted region is `us-east-1`; omitted prefix uses the bucket root. Custom endpoints are HTTP(S) origins without credentials, query, or path. The client uses path-style addressing. |
 | `tenants` | 1–100 unique account/project IDs, for example `"1:2"`. |
-| `sources` | 1–100 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries. Each URL is a Hot-only vmselect base URL covering all shards for that source. IDs use the catalog ID character rules. |
+| `sources` | 1–100 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries. Each URL is a Hot-only vmselect base URL covering all shards for that source. Requests go directly to it: vmtier follows no redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY` for sources. IDs use the catalog ID character rules. |
 | `archive_age`, `lateness`, `hot_retention`, `safety_margin`, `window` | Required timing policy: `H > L >= 0`, positive safety margin and window, and `R > H + safety_margin + window`. Set retention to match the actual Hot deployment. |
 | `coverage_start_ms` | Required positive epoch milliseconds, divisible by the window width in milliseconds. Choose the earliest complete window still available from Hot; history before it is outside the coverage guarantee. |
 | `lateness_enforced` | Must be `true` only after every ingestion path enforces `lateness`: Hot serves each accepted sample within `lateness` of its timestamp, on this host's clock, which includes Hot's delay between accepting and serving a write ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)). This is an operator assertion, not an ingestion control. |
@@ -393,6 +393,14 @@ archive process or independent maintenance client against its bucket.
 See [operations](operations.md#monitoring) for shared gateway metrics, catalog
 capacity accounting, and failure handling.
 
+The HTTP listener has no authentication. `/serving`, `/ready` and `/metrics`
+each run one catalog read at a time: requests that arrive during a check share
+its result, and scrapes wait for their turn, so HTTP requests cannot use up the
+catalog connections that queries need. A scrape that waits 5 seconds for its
+turn answers HTTP 503. A failed catalog check answers a fixed
+text and logs its error at most once every 10 seconds
+([ADR 0020](adr/0020-http-checks-and-source-requests.md)).
+
 `/health` reports process liveness. `/serving` returns 503 while this process
 cannot pass the catalog check that every query runs (catalog unreachable, or its
 contract or blob locator differs from the configuration); use it for load balancer
@@ -452,7 +460,7 @@ Published windows survive restart; an interrupted attempt does not advance cover
 | Startup rejects missing state or an unexpected ID | Confirm the working directory, catalog path, and ID. Initialize only a new deployment; restore missing existing state from backup. |
 | State-directory lock error | Stop the current owner before maintenance. Use `/ready` and `/metrics` to observe a running service. |
 | Contract or blob locator mismatch | Compare the configured fixed fields with offline `status -config FILE`, which prints the stored contract and blob locator before it reports the difference; do not initialize over existing state. |
-| `/health` succeeds but `/ready` returns 503 | Read the response and archive error logs; inspect per-stream lag/headroom metrics. Initial catch-up and an unavailable source can both leave coverage incomplete, and so does each newly eligible window until it is published. If `/serving` also returns 503, the catalog check fails: read its response. |
+| `/health` succeeds but `/ready` returns 503 | Read the response and archive error logs; inspect per-stream lag/headroom metrics. Initial catch-up and an unavailable source can both leave coverage incomplete, and so does each newly eligible window until it is published. If `/serving` also returns 503, the catalog check fails: read the `HTTP check failed` warning in the service log. The response does not repeat the error, which can name the database. |
 | Metadata or broad queries time out | Check query range/cardinality, S3 budget waits, and the frontend deadline. Larger deadlines do not increase throughput or remove the gateway's 30-second cap. |
 | A window exceeds a pack or verifier limit | Use [preflight](preflight.md) on representative data before initialization. Rotation does not remove whole-window or single-record bounds; a bound catalog's window width cannot be edited in place. |
 | Queries fail with `memory_admission` | Check `vmtier_query_memory_reserved_bytes` and refusal metrics. The shared budget permits only a bounded number of full per-query reservations; changing it requires workload/memory qualification. |

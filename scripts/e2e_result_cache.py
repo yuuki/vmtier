@@ -499,15 +499,31 @@ class _ResultCacheRunner:
                 remote_write(cluster.insert, tenant, series)
                 cluster.flush()
 
+        def settled(series_count):
+            """Return the reference answer once both clusters serve the write.
+
+            flush() waits a fixed time for vminsert's buffered write. On a
+            loaded runner the write can reach a cluster after the flush, and
+            its samples become searchable a moment later. Hot is read without
+            a cache, so the checks that follow fail only for the result cache.
+            """
+            deadline = time.monotonic() + 60
+            while True:
+                expected = api(self.ref.select, tenant, 'query_range', params)
+                if len(expected['result']) == series_count and \
+                        normalize(api(self.fresh, tenant, 'query_range', params)) == normalize(expected):
+                    return expected
+                assert time.monotonic() < deadline, f'{series_count} series did not become searchable in both clusters'
+                for cluster in (self.ref, self.hot):
+                    cluster.flush()
+
         write(on_time)
-        expected = api(self.ref.select, tenant, 'query_range', params)
-        assert len(expected['result']) == 1
+        expected = settled(1)
         for port in (self.cached, self.short):
             compare(expected, api(port, tenant, 'query_range', params), 'before the late sample')
         # Ten to twelve minutes old: allowed by the 30-minute lateness bound.
         write(late)
-        expected = api(self.ref.select, tenant, 'query_range', params)
-        assert len(expected['result']) == 2
+        expected = settled(2)
         compare(expected, api(self.cached, tenant, 'query_range', params), 'offset equal to the lateness')
         compare(expected, api(self.fresh, tenant, 'query_range', params), 'cache disabled')
         stale = api(self.short, tenant, 'query_range', params)

@@ -44,7 +44,7 @@ func NewLocal(dir string, maxBytes int64) (*Local, error) {
 func (s *Local) Close() error    { return s.root.Close() }
 func (s *Local) Stats() Snapshot { return s.stats.snapshot() }
 
-func (s *Local) get(key string) ([]byte, error) {
+func (s *Local) get(key string, max int64) ([]byte, error) {
 	f, err := s.root.Open(key)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
@@ -57,10 +57,10 @@ func (s *Local) get(key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > s.max {
+	if !fi.Mode().IsRegular() || fi.Size() > max {
 		return nil, fmt.Errorf("invalid or oversized object")
 	}
-	b, err := readBounded(f, s.max)
+	b, err := readBounded(f, max)
 	if err != nil {
 		return nil, err
 	}
@@ -68,14 +68,24 @@ func (s *Local) get(key string) ([]byte, error) {
 }
 
 func (s *Local) Get(ctx context.Context, key string) ([]byte, error) {
+	return s.GetBounded(ctx, key, s.max)
+}
+
+var _ BoundedGetter = (*Local)(nil)
+
+// GetBounded is Get for an object of at most maxBytes.
+func (s *Local) GetBounded(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	if err := validKey(key); err != nil {
 		return nil, err
+	}
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("invalid object size bound")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.stats.gets.Add(1)
-	b, err := s.get(key)
+	b, err := s.get(key, min(maxBytes, s.max))
 	s.stats.downloaded.Add(uint64(len(b)))
 	return b, err
 }
@@ -156,7 +166,7 @@ func (s *Local) Put(ctx context.Context, key string, data []byte) error {
 		return err
 	}
 	defer unlock()
-	old, err := s.get(key)
+	old, err := s.get(key, s.max)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}

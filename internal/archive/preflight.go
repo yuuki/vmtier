@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/yuuki/vmtier/internal/catalog"
@@ -96,7 +95,7 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 		return errors.New("preflight requires exactly one configured tenant, source, and complete logical window")
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
+		cfg.HTTPClient = sourceClient()
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000

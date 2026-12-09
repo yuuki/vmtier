@@ -193,7 +193,7 @@ func TestServiceWorkerCollectsUnpublishedObjects(t *testing.T) {
 	}
 	scrape := func() string {
 		recorder := httptest.NewRecorder()
-		serveMux(&c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		serveMux(context.Background(), &c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		return recorder.Body.String()
 	}
 	// The ledger measures the recorded objects before they are collected.

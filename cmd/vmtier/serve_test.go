@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -185,15 +186,17 @@ func TestServingCheckIgnoresArchiveLag(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stats serviceStats
-	mux := serveMux(&c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
+	mux := serveMux(context.Background(), &c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
+	var body string
 	status := func(path string) int {
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		body = strings.TrimSpace(recorder.Body.String())
 		return recorder.Code
 	}
 	// Nothing is published, so coverage is far behind the required end.
-	if got := status("/ready"); got != http.StatusServiceUnavailable {
-		t.Fatalf("/ready with missing coverage: status %d", got)
+	if got := status("/ready"); got != http.StatusServiceUnavailable || !strings.Contains(body, "archive coverage for 1:2") {
+		t.Fatalf("/ready with missing coverage: status %d, body %q", got, body)
 	}
 	if got := status("/serving"); got != http.StatusOK {
 		t.Fatalf("/serving with missing coverage: status %d", got)
@@ -201,7 +204,151 @@ func TestServingCheckIgnoresArchiveLag(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := status("/serving"); got != http.StatusServiceUnavailable {
-		t.Fatalf("/serving without a catalog: status %d", got)
+	// A catalog error can name the database; the answer never repeats it.
+	for _, path := range []string{"/serving", "/ready"} {
+		if got := status(path); got != http.StatusServiceUnavailable || body != catalogCheckFailed {
+			t.Fatalf("%s without a catalog: status %d, body %q", path, got, body)
+		}
 	}
+}
+
+// Requests that arrive while a check runs share it, so unauthenticated HTTP
+// requests cannot hold more than one catalog connection per endpoint.
+func TestSharedCheckRunsOneCatalogCheckAtATime(t *testing.T) {
+	var check sharedCheck
+	var runs atomic.Int64
+	started, release := make(chan struct{}), make(chan struct{})
+	slow := func(context.Context) (string, error) {
+		if runs.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return catalogCheckFailed, errors.New("dial tcp db.internal:5432: refused")
+	}
+	const callers = 16
+	results := make(chan string, callers)
+	call := func() {
+		body, err := check.run(context.Background(), slow)
+		if err == nil {
+			body = "no error"
+		}
+		results <- body
+	}
+	go call()
+	<-started
+	// A caller that gives up leaves the shared check running.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := check.run(gone, slow); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller: %v", err)
+	}
+	for range callers {
+		if _, err := check.run(gone, slow); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled caller: %v", err)
+		}
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("a caller started check %d while another ran", got)
+	}
+	for range callers - 1 {
+		go call()
+	}
+	close(release)
+	for range callers {
+		if body := <-results; body != catalogCheckFailed {
+			t.Fatalf("shared answer %q", body)
+		}
+	}
+}
+
+// A shared check ends with the service and a panic inside it is an error of
+// the check, not of the process.
+func TestSharedCheckEndsWithServiceAndRecoversPanics(t *testing.T) {
+	base, stop := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	check := sharedCheck{base: base, running: &running}
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, err := check.run(context.Background(), func(ctx context.Context) (string, error) {
+			close(entered)
+			<-ctx.Done()
+			return catalogCheckFailed, ctx.Err()
+		})
+		result <- err
+	}()
+	<-entered
+	stop()
+	running.Wait()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("check after the service ended: %v", err)
+	}
+	body, err := (&sharedCheck{}).run(context.Background(), func(context.Context) (string, error) { panic("boom") })
+	if err == nil || body != catalogCheckFailed || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("panicking check: %q, %v", body, err)
+	}
+}
+
+type stalledWriter struct {
+	header  http.Header
+	stalled chan struct{}
+	release chan struct{}
+}
+
+func (w *stalledWriter) Header() http.Header { return w.header }
+func (w *stalledWriter) WriteHeader(int)     {}
+func (w *stalledWriter) Write(b []byte) (int, error) {
+	select {
+	case <-w.stalled:
+	default:
+		close(w.stalled)
+	}
+	<-w.release
+	return len(b), nil
+}
+
+// A client that does not read its /metrics answer holds no scrape turn: the
+// next scrape is answered while the first answer is still being written.
+func TestStalledScrapeDoesNotBlockOtherScrapes(t *testing.T) {
+	c, _ := sqliteCLIConfig(t, t.TempDir(), false)
+	c.Catalog.Type, c.Catalog.Path = "sqlite", filepath.Join(t.TempDir(), "catalog")
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := c.BlobLocator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := catalog.CreateSQLite(context.Background(), c.Catalog.Path, c.Catalog.ID, c.ArchiveContract(), blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := c.OpenBlobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closer, ok := store.(interface{ Close() error }); ok {
+		defer closer.Close()
+	}
+	reader, err := c.RepositoryReader(store, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats serviceStats
+	mux := serveMux(context.Background(), &c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
+	stalled := &stalledWriter{header: http.Header{}, stalled: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	}()
+	<-stalled.stalled
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "vmtier_ready") {
+		t.Fatalf("scrape behind a stalled client: status %d", recorder.Code)
+	}
+	close(stalled.release)
+	<-done
 }

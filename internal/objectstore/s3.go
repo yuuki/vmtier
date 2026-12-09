@@ -248,14 +248,15 @@ func s3Error(err error) error {
 	return err
 }
 
-func (s *S3) get(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+// get reads the range [offset,offset+length) of an object, or with a zero
+// length the whole object when it has at most max bytes.
+func (s *S3) get(ctx context.Context, key string, offset, length, max int64) ([]byte, error) {
 	if err := validKey(key); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	in := &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.prefix + key)}
-	max := s.max
 	if length > 0 {
 		if err := checkRange(offset, length, s.max); err != nil {
 			return nil, err
@@ -302,13 +303,22 @@ func validateS3RangeResponse(out *s3.GetObjectOutput, offset, length int64) erro
 }
 
 func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
-	return s.get(ctx, key, 0, 0)
+	return s.get(ctx, key, 0, 0, s.max)
+}
+
+// GetBounded is Get for an object of at most maxBytes: a larger
+// Content-Length is refused before the body is read.
+func (s *S3) GetBounded(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("invalid object size bound")
+	}
+	return s.get(ctx, key, 0, 0, min(maxBytes, s.max))
 }
 func (s *S3) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
 	if err := checkRange(offset, length, s.max); err != nil {
 		return nil, err
 	}
-	return s.get(ctx, key, offset, length)
+	return s.get(ctx, key, offset, length, s.max)
 }
 
 // Put uploads under an attempt-unique key. The caller may retry identical bytes
@@ -332,6 +342,7 @@ func (s *S3) putSingle(ctx context.Context, key string, data []byte) error {
 }
 
 var (
+	_ BoundedGetter     = (*S3)(nil)
 	_ Deleter           = (*S3)(nil)
 	_ MultipartUploader = (*S3)(nil)
 	_ MultipartAborter  = (*S3)(nil)

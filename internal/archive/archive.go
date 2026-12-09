@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
@@ -181,6 +182,31 @@ func endpoint(source Source, t pack.Tenant, path string, q url.Values) string {
 func seconds(ms int64) string {
 	return strconv.FormatInt(ms/1000, 10) + "." + fmt.Sprintf("%03d", ms%1000)
 }
+
+// sourceClient is the one default client of a process, so that every pass
+// reuses its connections to the sources.
+var sourceClient = sync.OnceValue(newSourceClient)
+
+// newSourceClient builds the default client of the export and verification
+// requests. A source is a fixed vmselect base URL: the client follows no
+// redirect and uses no environment proxy, so neither a source's answer nor
+// HTTP_PROXY can send these requests to another host. A redirect answer fails
+// the request like every other status that is not 200.
+func newSourceClient() *http.Client {
+	client := &http.Client{
+		Timeout: 2 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = transport.Clone()
+		transport.Proxy = nil
+		client.Transport = transport
+	}
+	return client
+}
+
 func request(ctx context.Context, c Config, address string) (*http.Response, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if e != nil {
