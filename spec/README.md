@@ -27,11 +27,12 @@ interleaving of two archivers over a few windows while:
 | `mode` (`follower`, `leader`, `draining`), `StepDown` | `runPostgresArchiveLoop`, `runArchiveLeadership` in [`cmd/vmtier/postgres_service.go`](../cmd/vmtier/postgres_service.go) |
 | `LoadStatus`, `StartAttempt`, stale `localGen`/`localCov` | `RunPass`, `publishStream` in [`internal/archive/sqlite.go`](../internal/archive/sqlite.go) |
 | `Put`, `VerifyUpload`, fresh keys | `uploadPack` in [`internal/archive/pipeline.go`](../internal/archive/pipeline.go) |
+| `CreateMultipart`, `RecordMultipart`, `UploadParts`, `CompleteMultipart`, `AbortMultipart`, `mpu`, `ledgerUpload` | `S3.PutRecorded`, `S3.AbortMultipartUpload` in [`internal/objectstore/multipart.go`](../internal/objectstore/multipart.go) and `RecordMultipartUpload` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go) |
 | `ledger`, the recording in `StartAttempt` | `RecordPendingObjects` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), called by `uploadPack` before its PUT |
 | `Publish` | `publishWindow`, `consumePending`, `writePublication`, `reserveObjectKey` in [`internal/catalog/postgres.go`](../internal/catalog/postgres.go) |
 | `StartCompact`, `CompactCommit` | `Compactor.RunPass` in [`internal/archive/compact.go`](../internal/archive/compact.go) and `CompactWindows` in [`internal/catalog/postgres_compact.go`](../internal/catalog/postgres_compact.go) |
 | `Retire`, `origin`, `retired` | `RetireWindows` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), driven by `Collector.retire` in [`internal/archive/gc.go`](../internal/archive/gc.go) |
-| `gc`, `GcClaim`, `GcDelete`, `GcForget`, `GcAbandon` | `Collector.RunPass` in [`internal/archive/gc.go`](../internal/archive/gc.go): `ClaimUnpublishedObjects`, then `Delete` from the collector's memory, then `ForgetDeletedObjects`; a failed deletion (`DeferClaimedObjects`) or a crash abandons the key, which stays claimed. Ledger calls in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go) |
+| `gc`, `GcClaim`, `GcAbort`, `GcDelete`, `GcForget`, `GcAbandon` | `Collector.RunPass` in [`internal/archive/gc.go`](../internal/archive/gc.go): `ClaimUnpublishedObjectsWithUploads`, then `AbortMultipartUpload` (if recorded) and `Delete` as separate S3 calls from the collector's memory, then `ForgetDeletedObjects`; a failed abort/deletion (`DeferClaimedObjects`) or a crash abandons the key, which stays claimed. Ledger calls in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go) |
 | `strays` | Uploads that land after their key stopped being pending: acknowledged late orphans |
 | `LeaseValid` | `validateLease`, with `clock_timestamp()` as `dbNow` |
 
@@ -48,8 +49,9 @@ equal if and only if their keys are. Each span has one pack.
 | `CoverageContiguous` | Coverage of each stream is contiguous from its retained start and partitioned by non-overlapping spans. A failed attempt never advances it. |
 | `GenerationCounts` | Each publication and compaction increments generation; remaining base windows plus retired base windows never exceed generation. |
 | `ReferencedObjectsVerified` | Every key in the catalog names an object holding exactly the verified span. Orphans are allowed; garbage collection never deletes a referenced object. |
-| `PublishedKeysUnrecorded` | A published key has no ledger record, so garbage collection can never claim it. |
+| `PublishedKeysUnrecorded` | A published key has no ledger record or upload ID, so garbage collection can never claim it. |
 | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a late orphan: compaction, retirement and garbage collection leave nothing else behind. |
+| `MultipartUploadsAccounted` | Every incomplete multipart upload holding uploaded parts is durably recorded with its upload ID in the ledger, so garbage collection can abort it after a crash. |
 | `MonotoneFencing` | No publication or compaction commits after one made with a newer fencing token. |
 | `TokensUnique` | A fencing token is handed to one owner only. |
 | `WindowsAppendOnly` | Published spans leave only by atomic compaction replacement or Cold retention, which moves the stream's start past them and never back. |
@@ -71,6 +73,9 @@ the model does not pass vacuously.
 | `VmtierPublication_CompactReplay.cfg` | pass | Window compaction with lost database replies, idempotent replay, Cold retention, and garbage collection. |
 | `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | Without lease fencing, a stale leader publishes or compacts after its successor committed, caught even when compaction removes earlier rows from `windows`. |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | Compaction that does not record superseded source keys in the ledger leaks them permanently. |
+| `VmtierPublication_Multipart.cfg` | pass | S3 multipart upload with durable upload-ID recording before part upload, immediate abort on failure, crash abandonment, Cold retention, and two-step GC abort/delete. |
+| `VmtierPublication_MultipartCompact.cfg` | pass | S3 multipart upload combined with window compaction and lost database replies (including lost `RecordMultipart` replies). |
+| `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | Uploading parts without recording `upload_id` in the ledger leaves an uncollectable multipart upload with stored parts after a crash. |
 | `VmtierPublication_NoPendingCheck.cfg` | `ReferencedObjectsVerified` violated | A publication that consumes the record without checking that it is still pending publishes a key that garbage collection claimed; the collector then deletes its object. |
 | `VmtierPublication_RetireUnrecorded.cfg` | `StoredObjectsAccounted` violated | Retirement that does not record the retired key leaves the object behind for good. |
 | `VmtierPublication_NoFencingCatalog.cfg` | pass | Without the lease check in `publishWindow`, the catalog still stays consistent. |

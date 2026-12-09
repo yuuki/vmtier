@@ -21,7 +21,7 @@ The configuration names the catalog: every command except
 | `plan -config FILE -tenant T -start MS -end MS` | SQLite/PostgreSQL bounded reference plan; optional `-max-windows N -max-packs N` | [Inspection](sqlite-catalog.md#build-and-initialization) |
 | `verify -config FILE` | Read and validate every referenced object and native block | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |
 | `catalog init -config FILE` | Explicit SQLite or PostgreSQL initialization | [SQLite](sqlite-catalog.md#build-and-initialization), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
-| `catalog upgrade -config FILE` | Schema upgrade: SQLite offline (1, 2 or 3 to 4), PostgreSQL with old writers stopped (1, 2, 3 or 4 to 5) | [SQLite](sqlite-catalog.md#upgrade-an-earlier-schema), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
+| `catalog upgrade -config FILE` | Schema upgrade: SQLite offline (1, 2, 3 or 4 to 5), PostgreSQL with old writers stopped (1, 2, 3, 4 or 5 to 6) | [SQLite](sqlite-catalog.md#upgrade-an-earlier-schema), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
 | `catalog add-streams -config FILE` | Add the configuration's new tenants and sources (SQLite offline, PostgreSQL online) | [Add streams](serve.md#add-tenants-or-sources) |
 | `catalog backup -config FILE -out DIR` | Offline SQLite backup | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
 | `catalog restore -config FILE -backup DIR` | Offline SQLite restore as the configuration's new catalog | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |

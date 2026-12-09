@@ -10,9 +10,13 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
-var _ ObjectLedger = (*Postgres)(nil)
+var (
+	_ ObjectLedger    = (*Postgres)(nil)
+	_ MultipartLedger = (*Postgres)(nil)
+)
 
 // postgresNowMS is the database clock in Unix milliseconds. Every client of a
 // shared catalog ages pending keys by this one clock.
@@ -97,10 +101,65 @@ func (p *Postgres) RecordPendingObjects(ctx context.Context, tenant string, obje
 	return tx.Commit()
 }
 
+// RecordMultipartUpload attaches uploadID to a pending key of the current
+// database incarnation before any part is uploaded, failing with
+// ErrUnrecordedObject if the key is not pending or already has an upload ID.
+func (p *Postgres) RecordMultipartUpload(ctx context.Context, key, uploadID string) error {
+	if !validObjectKey(key, "tenants/") {
+		return fmt.Errorf("%w: invalid object key", ErrInvalidPublication)
+	}
+	if err := objectstore.ValidUploadID(uploadID); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPublication, err)
+	}
+	tx, err := p.beginWriteTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Ledger writers read catalog_state before pending_objects (see upgradeFrom).
+	state, err := p.readStatus(ctx, tx, false)
+	if err != nil {
+		return err
+	}
+	if err = checkClaimedKey(state.Contract, key); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPublication, err)
+	}
+	incarnation, err := p.incarnation(ctx, tx)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE `+p.table("pending_objects")+` SET upload_id=$1 WHERE object_key=$2 AND state=$3 AND incarnation=$4 AND upload_id IS NULL`, uploadID, key, pendingState, incarnation)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrUnrecordedObject
+	}
+	return tx.Commit()
+}
+
 // ClaimUnpublishedObjects claims old pending keys. Rows that a concurrent
 // publication has locked are skipped; a publication that waits for a claimed
 // row finds it no longer pending and fails.
 func (p *Postgres) ClaimUnpublishedObjects(ctx context.Context, minAge time.Duration, limit int) ([]string, error) {
+	claimed, err := p.ClaimUnpublishedObjectsWithUploads(ctx, minAge, limit)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(claimed))
+	for i, item := range claimed {
+		keys[i] = item.Key
+	}
+	return keys, nil
+}
+
+// ClaimUnpublishedObjectsWithUploads claims old pending keys and returns each
+// key with any recorded multipart upload ID.
+func (p *Postgres) ClaimUnpublishedObjectsWithUploads(ctx context.Context, minAge time.Duration, limit int) ([]ClaimedObject, error) {
 	if err := validateClaim(minAge, limit); err != nil {
 		return nil, err
 	}
@@ -127,35 +186,35 @@ func (p *Postgres) ClaimUnpublishedObjects(ctx context.Context, minAge time.Dura
 	// their record time: a key whose deletion keeps failing moves behind the
 	// keys recorded before its last attempt and cannot starve them. Pending
 	// keys of another database incarnation are never claimed.
-	keys, err := scanStringRows(ctx, tx, `WITH old AS (
- SELECT object_key FROM `+p.table("pending_objects")+`
+	claimed, err := scanClaimedObjects(ctx, tx, `WITH old AS (
+ SELECT object_key, state FROM `+p.table("pending_objects")+`
  WHERE state=$4 OR (state=$1 AND incarnation=$5 AND created_ms <= `+postgresNowMS+` - $2) OR (state=$6 AND created_ms <= `+postgresNowMS+` - $7)
  ORDER BY created_ms, object_key LIMIT $3 FOR UPDATE SKIP LOCKED)
 UPDATE `+p.table("pending_objects")+` AS ledger
  SET state=$4, created_ms=CASE WHEN ledger.state=$4 THEN ledger.created_ms ELSE `+postgresNowMS+` END
- FROM old WHERE ledger.object_key = old.object_key RETURNING ledger.object_key`,
+ FROM old WHERE ledger.object_key = old.object_key RETURNING ledger.object_key, old.state, ledger.upload_id`,
 		pendingState, minAge.Milliseconds(), limit, deletingState, incarnation, retiredState, retiredAge(minAge).Milliseconds())
 	if err != nil {
 		return nil, err
 	}
-	if err = p.verifyClaimedKeys(ctx, tx, state.Contract, keys); err != nil {
+	if err = p.verifyClaimedObjects(ctx, tx, state.Contract, claimed); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return keys, nil
+	return claimed, nil
 }
 
-func (p *Postgres) verifyClaimedKeys(ctx context.Context, tx *sql.Tx, contract Contract, keys []string) error {
-	for _, key := range keys {
-		if err := checkClaimedKey(contract, key); err != nil {
+func (p *Postgres) verifyClaimedObjects(ctx context.Context, tx *sql.Tx, contract Contract, claimed []ClaimedObject) error {
+	for _, item := range claimed {
+		if err := checkClaimedKey(contract, item.Key); err != nil {
 			return err
 		}
 		// Publication consumes pending records, so a published key here means
 		// a damaged ledger. Refuse to direct any deletion at a published object.
 		var published bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+p.table("object_keys")+` WHERE object_key=$1)`, key).Scan(&published); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+p.table("object_keys")+` WHERE object_key=$1)`, item.Key).Scan(&published); err != nil {
 			return err
 		}
 		if published {

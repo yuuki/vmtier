@@ -155,17 +155,17 @@ compare queries during an upgrade.
 
 | Area | Implemented requirement |
 | --- | --- |
-| PUT | Ordinary PutObject with Content-MD5; never reuse a published key. |
+| PUT / Multipart | Ordinary PutObject with Content-MD5 by default; opt-in `CreateMultipartUpload`, sequential `UploadPart` with Content-MD5, `CompleteMultipartUpload`, and `AbortMultipartUpload` above `store.multipart_threshold_bytes` ([ADR 0018](adr/0018-s3-multipart-upload.md)). Never reuse a published key. |
 | Reads | GetObject and single-range GET with correct lengths/Content-Range; verify content with SHA-256. |
-| Conditional PUT / ETag | Not required, requested, sent, or used for checksums/CAS. |
-| DELETE | Ordinary DeleteObject, only by opt-in [garbage collection](serve.md#garbage-collection) and only for keys the catalog recorded (before upload, or when [Cold retention](serve.md#cold-retention) or [window compaction](serve.md#window-compaction) retired their window) and then claimed; a missing object counts as deleted. |
-| LIST / multipart | Not used. Object discovery is not provided; garbage collection never lists the bucket. |
+| Conditional PUT / ETag | Not required, requested, sent, or used for checksums/CAS. `UploadPart`'s `ETag` is echoed only as the opaque protocol token required by `CompleteMultipartUpload`; composite multipart ETags are ignored. |
+| DELETE / Abort | Ordinary `DeleteObject` (and `AbortMultipartUpload` for recorded multipart upload IDs), only by opt-in [garbage collection](serve.md#garbage-collection) and only for keys the catalog recorded (before upload, or when [Cold retention](serve.md#cold-retention) or [window compaction](serve.md#window-compaction) retired their window) and then claimed; missing objects and uploads count as cleaned up. |
+| LIST | Not used (`ListObjects`, `ListMultipartUploads`, and `ListParts` are never called). Object discovery is not provided; garbage collection never lists the bucket. |
 | Commit / CAS | SQLite or PostgreSQL transaction per tenant/source/window in `serve` and `compact`; PostgreSQL also checks archiver fencing. |
 | Catalog identity | Stable ID, fixed contract, contiguous complete windows (immutable once committed except for compaction replacement or Cold retention). Both service backends pin the blob locator. SQLite locks its state directory; PostgreSQL uses DB-time archiver leases. |
-| S3 request budget | A process shares admission across archive/compaction/query traffic and retries. SQLite assumes a sole client; PostgreSQL divides explicit aggregate limits by the operator-enforced maximum client count. |
+| S3 request budget | A process shares admission across archive/compaction/query/multipart traffic and retries. SQLite assumes a sole client; PostgreSQL divides explicit aggregate limits by the operator-enforced maximum client count. |
 | Old S3 catalog | No automatic compatibility or migration; initialize the independent authority explicitly. |
 
-The service supports SQLite schema 4 or PostgreSQL schema 5, upgraded explicitly
+The service supports SQLite schema 5 or PostgreSQL schema 6, upgraded explicitly
 from earlier schemas with `catalog upgrade`. Both use pack/native format v1 with
 the pinned VM identity. The
 [PostgreSQL importer](postgres-migration.md) copies a stopped SQLite catalog under

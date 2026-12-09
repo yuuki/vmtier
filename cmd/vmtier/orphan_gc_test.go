@@ -222,8 +222,13 @@ func TestServiceWorkerCollectsUnpublishedObjects(t *testing.T) {
 	metrics := scrape()
 	for _, want := range []string{
 		"vmtier_orphan_gc_enabled 1\n", "vmtier_orphan_gc_passes_total 1\n", "vmtier_orphan_gc_claimed_objects_total 2\n",
+		"vmtier_orphan_gc_aborted_uploads_total 0\n",
 		"vmtier_orphan_gc_deleted_objects_total 2\n", "vmtier_orphan_gc_failed_passes_total 0\n",
 		"vmtier_object_delete_requests_total 2\n",
+		"vmtier_object_multipart_create_requests_total 0\n",
+		"vmtier_object_multipart_part_requests_total 0\n",
+		"vmtier_object_multipart_complete_requests_total 0\n",
+		"vmtier_object_multipart_abort_requests_total 0\n",
 		"vmtier_catalog_unpublished_objects{state=\"pending\"} 0\n", "vmtier_catalog_unpublished_objects{state=\"retired\"} 0\n",
 		"vmtier_catalog_unpublished_objects{state=\"deleting\"} 0\n", "vmtier_catalog_unpublished_object_bytes{state=\"pending\"} 0\n", "vmtier_cold_retired_windows_total 0\n", "vmtier_cold_retention_seconds 0.000\n", "vmtier_catalog_retired_windows 0\n",
 		fmt.Sprintf("vmtier_stream_coverage_start_ms{tenant=\"1:2\",source=\"hot\"} %d\n", c.CoverageStart),

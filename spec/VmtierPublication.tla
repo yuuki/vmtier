@@ -65,15 +65,18 @@ CONSTANTS
     Retain,           \* TRUE when Cold retention retires windows
     RecordRetired,    \* TRUE as in RetireWindows/compactWindows: record a retired key
     Compact,          \* TRUE when window compaction runs
+    Multipart,        \* TRUE when attempts may use S3 multipart upload
+    RecordUpload,     \* TRUE as in PutRecorded/RecordMultipartUpload: record upload ID before parts
     NoOwner,          \* model value: the lease row has no owner
     Absent,           \* model value: no object under a key
     Corrupt           \* model value: an object with wrong bytes
 
 ASSUME NumWindows \in Nat \ {0} /\ MaxAttempts \in Nat /\ MaxTokens \in Nat
 ASSUME TTL \in Nat \ {0} /\ MaxTime \in Nat /\ MaxLostReplies \in Nat
-ASSUME {FreshKeys, ReadBack, FencePublication, Ledger, CheckPending, Collect, Retain, RecordRetired, Compact} \subseteq BOOLEAN
+ASSUME {FreshKeys, ReadBack, FencePublication, Ledger, CheckPending, Collect, Retain, RecordRetired, Compact, Multipart, RecordUpload} \subseteq BOOLEAN
 ASSUME Retain => Ledger
 ASSUME Compact => (Ledger /\ FreshKeys)
+ASSUME Multipart => (Ledger /\ FreshKeys)
 ASSUME (CheckPending \/ Collect) => Ledger
 
 Indexes == 0..(NumWindows - 1)
@@ -88,7 +91,8 @@ MaxGen   == IF Compact THEN Cardinality(Wins) + MaxAttempts ELSE Cardinality(Win
 Keys == IF FreshKeys THEN 1..MaxAttempts ELSE Wins
 
 Modes  == {"follower", "leader", "draining"}
-Phases == {"none", "staged", "uploaded", "verified"}
+Phases == {"none", "staged", "mpu_created", "mpu_recorded", "mpu_parts", "uploaded", "verified"}
+MpuStates == {"none", "created", "parts"}
 \* pending_objects: "none" (no row), "pending", "retired" or "deleting"
 \* (claimed).
 LedgerStates == {"none", "pending", "retired", "deleting"}
@@ -105,6 +109,7 @@ VARIABLES
     coverage,     \* coverage.end_ms of each stream, as a window index
     windows,      \* committed windows/spans with their pack key (the digest)
     objects,      \* blob store: key -> stored value
+    mpu,          \* S3 incomplete multipart upload state per key
     nextAttempt,  \* attempts started so far
     lostReplies,  \* database replies lost so far
     mode,         \* archiver role, as runPostgresArchiveLoop sees it
@@ -114,6 +119,7 @@ VARIABLES
     stage,        \* the archiver's current attempt (publication or compaction)
     granted,      \* history: <<token, owner>> of every acquisition
     ledger,       \* pending_objects: state of each key
+    ledgerUpload, \* pending_objects.upload_id recorded for each key
     origin,       \* coverage.start_ms of each stream, as a window index
     retired,      \* catalog_state.retired_windows (in base windows)
     gc,           \* the collector: the key it claimed and how far it got
@@ -121,16 +127,16 @@ VARIABLES
     maxToken,     \* history: highest fencing token that committed a publish or compaction
     fencingBroken \* history: TRUE if a commit ever used a token < maxToken
 
-vars == <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
+vars == <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
           lostReplies, mode, held, localGen, localCov, stage, granted, ledger,
-          origin, retired, gc, strays, maxToken, fencingBroken>>
+          ledgerUpload, origin, retired, gc, strays, maxToken, fencingBroken>>
 
 gcvars == <<gc, strays>>
-GcPhases == {"idle", "claimed", "deleted"}
+GcPhases == {"idle", "claimed", "aborted", "deleted"}
 
 fencing   == <<maxToken, fencingBroken>>
 retention == <<origin, retired>>
-catalog   == <<lease, gen, coverage, windows, ledger, retention, fencing>>
+catalog   == <<lease, gen, coverage, windows, ledger, ledgerUpload, retention, fencing>>
 local     == <<mode, held, localGen, localCov, stage>>
 
 -----------------------------------------------------------------------------
@@ -153,6 +159,7 @@ TypeOK ==
     /\ windows \subseteq WindowRows
     /\ \A x \in windows : x.idx < x.end
     /\ objects \in [Keys -> SpanVals \cup {Absent, Corrupt}]
+    /\ mpu \in [Keys -> MpuStates]
     /\ nextAttempt \in 0..MaxAttempts
     /\ lostReplies \in 0..MaxLostReplies
     /\ mode \in [Archivers -> Modes]
@@ -162,9 +169,10 @@ TypeOK ==
     /\ stage \in [Archivers -> StageRows]
     /\ granted \subseteq (1..MaxTokens) \X Archivers
     /\ ledger \in [Keys -> LedgerStates]
+    /\ ledgerUpload \in [Keys -> BOOLEAN]
     /\ origin \in [Streams -> 0..NumWindows]
     /\ retired \in 0..Cardinality(Wins)
-    /\ gc \in [key : Keys \cup {NoKey}, phase : GcPhases]
+    /\ gc \in [key : Keys \cup {NoKey}, phase : GcPhases, hasUpload : BOOLEAN]
     /\ strays \subseteq Keys
     /\ maxToken \in 0..MaxTokens
     /\ fencingBroken \in BOOLEAN
@@ -192,6 +200,7 @@ Init ==
     /\ coverage = [s \in Streams |-> 0]
     /\ windows = {}
     /\ objects = [k \in Keys |-> Absent]
+    /\ mpu = [k \in Keys |-> "none"]
     /\ nextAttempt = 0
     /\ lostReplies = 0
     /\ mode = [p \in Archivers |-> "follower"]
@@ -201,9 +210,10 @@ Init ==
     /\ stage = [p \in Archivers |-> NoStage]
     /\ granted = {}
     /\ ledger = [k \in Keys |-> "none"]
+    /\ ledgerUpload = [k \in Keys |-> FALSE]
     /\ origin = [s \in Streams |-> 0]
     /\ retired = 0
-    /\ gc = [key |-> NoKey, phase |-> "idle"]
+    /\ gc = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
     /\ strays = {}
     /\ maxToken = 0
     /\ fencingBroken = FALSE
@@ -213,7 +223,7 @@ Init ==
 Tick ==
     /\ dbNow < MaxTime
     /\ dbNow' = dbNow + 1
-    /\ UNCHANGED <<catalog, objects, nextAttempt, lostReplies, local, granted, gcvars>>
+    /\ UNCHANGED <<catalog, objects, mpu, nextAttempt, lostReplies, local, granted, gcvars>>
 
 \* AcquireLease: take an unowned or expired lease with the next fencing token,
 \* or return the live lease of the same owner without extending it (a retry
@@ -232,8 +242,8 @@ Acquire(p) ==
            /\ mode' = [mode EXCEPT ![p] = IF lost THEN "follower" ELSE "leader"]
            /\ held' = [held EXCEPT ![p] = IF lost THEN 0 ELSE next.token]
            /\ CountLost(lost)
-    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt,
-                   localGen, localCov, stage, ledger, retention, fencing, gcvars>>
+    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, mpu, nextAttempt,
+                   localGen, localCov, stage, ledger, ledgerUpload, retention, fencing, gcvars>>
 
 \* RenewLease extends only a live acquisition. Any error, including a lost
 \* reply to a renewal that did commit, makes runArchiveLeadership cancel and
@@ -245,15 +255,15 @@ Renew(p) ==
         /\ lease' = IF ok THEN [lease EXCEPT !.expires = dbNow + TTL] ELSE lease
         /\ mode' = IF ok /\ ~lost THEN mode ELSE [mode EXCEPT ![p] = "draining"]
         /\ CountLost(lost)
-    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt, held,
-                   localGen, localCov, stage, granted, ledger, retention, fencing, gcvars>>
+    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, mpu, nextAttempt, held,
+                   localGen, localCov, stage, granted, ledger, ledgerUpload, retention, fencing, gcvars>>
 
 \* The context of the leadership ends for another reason (shutdown, a renewal
 \* timeout): the archive work is cancelled and drained.
 StepDown(p) ==
     /\ mode[p] = "leader"
     /\ mode' = [mode EXCEPT ![p] = "draining"]
-    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, held,
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, held,
                    localGen, localCov, stage, granted, gcvars>>
 
 \* ReleaseLease after the worker drained. The fencing counter is kept. The
@@ -268,9 +278,9 @@ Release(p) ==
                  ELSE lease
     /\ mode' = [mode EXCEPT ![p] = "follower"]
     /\ held' = [held EXCEPT ![p] = 0]
-    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, nextAttempt,
+    /\ UNCHANGED <<dbNow, gen, coverage, windows, objects, mpu, nextAttempt,
                    lostReplies, localGen, localCov, stage, granted, ledger,
-                   retention, fencing, gcvars>>
+                   ledgerUpload, retention, fencing, gcvars>>
 
 \* RunPass starts with Status: one consistent read of the catalog.
 LoadStatus(p) ==
@@ -278,7 +288,7 @@ LoadStatus(p) ==
     /\ Idle(p)
     /\ localGen' = [localGen EXCEPT ![p] = gen]
     /\ localCov' = [localCov EXCEPT ![p] = coverage]
-    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode,
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, mode,
                    held, stage, granted, gcvars>>
 
 \* publishStream: the next window of a stream after the coverage the archiver
@@ -296,8 +306,8 @@ StartAttempt(p, s) ==
                 [stream |-> s, idx |-> i, end |-> i + 1, key |-> k,
                  phase |-> "staged", expected |-> {}]]
     /\ nextAttempt' = nextAttempt + 1
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, lostReplies,
-                   mode, held, localGen, localCov, granted, retention, fencing, gcvars>>
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
+                   mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
 
 \* Compactor.RunPass: select a contiguous range [lo, hi) of >= 2 committed
 \* windows of stream s, record a fresh key as pending, and save their digests
@@ -319,10 +329,10 @@ StartCompact(p, s) ==
                 [stream |-> s, idx |-> lo, end |-> hi, key |-> k,
                  phase |-> "staged", expected |-> {x.key : x \in src}]]
     /\ nextAttempt' = nextAttempt + 1
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, lostReplies,
-                   mode, held, localGen, localCov, granted, retention, fencing, gcvars>>
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
+                   mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
 
-\* blobs.Put of the verified export or compacted pack. It may store wrong bytes.
+\* blobs.Put (single PutObject) of the verified export or compacted pack.
 Put(p) ==
     LET st == stage[p] IN
     /\ mode[p] \in {"leader", "draining"}
@@ -331,8 +341,86 @@ Put(p) ==
         objects' = [objects EXCEPT ![st.key] = v]
     /\ stage' = [stage EXCEPT ![p].phase = IF ReadBack THEN "uploaded" ELSE "verified"]
     /\ strays' = IF Ledger /\ ledger[st.key] # "pending" THEN strays \cup {st.key} ELSE strays
+    /\ UNCHANGED <<dbNow, catalog, mpu, nextAttempt, lostReplies, mode, held,
+                   localGen, localCov, granted, gc>>
+
+\* CreateMultipartUpload starts a multipart upload with zero parts stored yet.
+CreateMultipart(p) ==
+    LET st == stage[p] IN
+    /\ Multipart
+    /\ mode[p] \in {"leader", "draining"}
+    /\ st.phase = "staged"
+    /\ mpu[st.key] = "none"
+    /\ mpu' = [mpu EXCEPT ![st.key] = "created"]
+    /\ stage' = [stage EXCEPT ![p].phase = IF RecordUpload THEN "mpu_created" ELSE "mpu_recorded"]
+    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode, held,
+                   localGen, localCov, granted, gcvars>>
+
+\* RecordMultipartUpload records upload_id in pending_objects before any part
+\* is uploaded. If garbage collection already claimed the key, the call fails
+\* with ErrUnrecordedObject and PutRecorded immediately aborts the upload.
+RecordMultipart(p) ==
+    LET st == stage[p]
+        ok == ledger[st.key] = "pending" /\ ~ledgerUpload[st.key]
+    IN
+    /\ Multipart
+    /\ RecordUpload
+    /\ mode[p] \in {"leader", "draining"}
+    /\ st.phase = "mpu_created"
+    /\ IF ok
+       THEN \E lost \in Replies :
+            /\ ledgerUpload' = [ledgerUpload EXCEPT ![st.key] = TRUE]
+            /\ stage' = [stage EXCEPT ![p] =
+                            IF lost THEN NoStage ELSE [st EXCEPT !.phase = "mpu_recorded"]]
+            /\ CountLost(lost)
+            /\ UNCHANGED mpu
+       ELSE /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
+            /\ stage' = [stage EXCEPT ![p] = NoStage]
+            /\ UNCHANGED <<ledgerUpload, lostReplies>>
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
+                   mode, held, localGen, localCov, granted, ledger,
+                   retention, fencing, gcvars>>
+
+\* UploadPart stores part bytes on S3 while the upload has not been aborted.
+UploadParts(p) ==
+    LET st == stage[p] IN
+    /\ Multipart
+    /\ mode[p] \in {"leader", "draining"}
+    /\ st.phase = "mpu_recorded"
+    /\ IF mpu[st.key] = "created"
+       THEN /\ mpu' = [mpu EXCEPT ![st.key] = "parts"]
+            /\ stage' = [stage EXCEPT ![p].phase = "mpu_parts"]
+       ELSE /\ stage' = [stage EXCEPT ![p] = NoStage]
+            /\ UNCHANGED mpu
+    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode, held,
+                   localGen, localCov, granted, gcvars>>
+
+\* CompleteMultipartUpload finalizes uploaded parts into an object.
+CompleteMultipart(p) ==
+    LET st == stage[p] IN
+    /\ Multipart
+    /\ mode[p] \in {"leader", "draining"}
+    /\ st.phase = "mpu_parts"
+    /\ IF mpu[st.key] = "parts"
+       THEN /\ \E v \in {<<st.stream, st.idx, st.end>>, Corrupt} :
+                objects' = [objects EXCEPT ![st.key] = v]
+            /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
+            /\ stage' = [stage EXCEPT ![p].phase = IF ReadBack THEN "uploaded" ELSE "verified"]
+            /\ strays' = IF Ledger /\ ledger[st.key] # "pending" THEN strays \cup {st.key} ELSE strays
+       ELSE /\ stage' = [stage EXCEPT ![p] = NoStage]
+            /\ UNCHANGED <<objects, mpu, strays>>
     /\ UNCHANGED <<dbNow, catalog, nextAttempt, lostReplies, mode, held,
                    localGen, localCov, granted, gc>>
+
+\* AbortMultipartUpload on upload failure frees any uploaded parts immediately.
+AbortMultipart(p) ==
+    LET st == stage[p] IN
+    /\ Multipart
+    /\ st.phase \in {"mpu_created", "mpu_recorded", "mpu_parts"}
+    /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
+    /\ stage' = [stage EXCEPT ![p] = NoStage]
+    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode, held,
+                   localGen, localCov, granted, gcvars>>
 
 \* blobs.Get and bytes.Equal (plus independent decode verification for compaction).
 VerifyUpload(p) ==
@@ -343,14 +431,15 @@ VerifyUpload(p) ==
             IF objects[st.key] = <<st.stream, st.idx, st.end>>
             THEN [st EXCEPT !.phase = "verified"]
             ELSE NoStage]
-    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode,
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, mode,
                    held, localGen, localCov, granted, gcvars>>
 
-\* An attempt fails or times out at any point. Its objects stay as orphans.
+\* An attempt fails, times out, or crashes at any point without cleanup.
+\* Its objects or incomplete multipart uploads stay for garbage collection.
 Abandon(p) ==
     /\ ~Idle(p)
     /\ stage' = [stage EXCEPT ![p] = NoStage]
-    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, mode,
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, mode,
                    held, localGen, localCov, granted, gcvars>>
 
 \* publishWindow: one transaction under the catalog_state row lock.
@@ -382,6 +471,8 @@ Publish(p) ==
         /\ fencingBroken' = IF commit /\ held[p] < maxToken THEN TRUE ELSE fencingBroken
         /\ ledger' = IF commit /\ Ledger
                      THEN [ledger EXCEPT ![st.key] = "none"] ELSE ledger
+        /\ ledgerUpload' = IF commit /\ Ledger
+                           THEN [ledgerUpload EXCEPT ![st.key] = FALSE] ELSE ledgerUpload
         /\ CountLost(lost)
         /\ IF lost
            THEN UNCHANGED <<mode, localGen, localCov, stage>>
@@ -394,7 +485,7 @@ Publish(p) ==
                 /\ mode' = IF leaseOK THEN mode
                            ELSE [mode EXCEPT ![p] = "draining"]
                 /\ UNCHANGED <<localGen, localCov>>
-    /\ UNCHANGED <<dbNow, lease, objects, nextAttempt, held, granted, retention, gcvars>>
+    /\ UNCHANGED <<dbNow, lease, objects, mpu, nextAttempt, held, granted, retention, gcvars>>
 
 \* compactWindows: one transaction under the catalog_state row lock.
 \* Checks lease, ExpectedDigests contiguity, pending key, replaces source
@@ -430,6 +521,8 @@ CompactCommit(p) ==
                              ELSE IF RecordRetired /\ (\E x \in existing : x.key = k) THEN "retired"
                              ELSE ledger[k]]
                      ELSE ledger
+        /\ ledgerUpload' = IF commit
+                           THEN [ledgerUpload EXCEPT ![st.key] = FALSE] ELSE ledgerUpload
         /\ CountLost(lost)
         /\ IF lost
            THEN UNCHANGED <<mode, localGen, localCov, stage>>
@@ -441,9 +534,9 @@ CompactCommit(p) ==
                 /\ mode' = IF leaseOK THEN mode
                            ELSE [mode EXCEPT ![p] = "draining"]
                 /\ UNCHANGED <<localGen, localCov>>
-    /\ UNCHANGED <<dbNow, lease, coverage, objects, nextAttempt, held, granted, retention, gcvars>>
+    /\ UNCHANGED <<dbNow, lease, coverage, objects, mpu, nextAttempt, held, granted, retention, gcvars>>
 
-\* Collector.RunPass, one claimed key at a time.
+\* Collector.RunPass, one claimed key (with any recorded upload ID) at a time.
 GcClaim(k) ==
     /\ Collect
     /\ gc.phase = "idle"
@@ -452,32 +545,43 @@ GcClaim(k) ==
           /\ ledger' = [ledger EXCEPT ![k] = "deleting"]
        \/ /\ ledger[k] = "deleting"
           /\ UNCHANGED ledger
-    /\ gc' = [key |-> k, phase |-> "claimed"]
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
-                   lostReplies, local, granted, retention, fencing, strays>>
+    /\ gc' = [key |-> k, phase |-> "claimed", hasUpload |-> ledgerUpload[k]]
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
+                   lostReplies, local, granted, ledgerUpload, retention, fencing, strays>>
 
-\* Store.Delete of the claimed key, from the collector's memory.
-GcDelete ==
+\* AbortMultipartUpload for a claimed key carrying a recorded upload ID.
+GcAbort ==
     /\ gc.phase = "claimed"
+    /\ gc.hasUpload
+    /\ mpu' = [mpu EXCEPT ![gc.key] = "none"]
+    /\ gc' = [gc EXCEPT !.phase = "aborted"]
+    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, local, granted, strays>>
+
+\* Store.Delete of the claimed key, after any recorded multipart upload has been
+\* aborted (so a delete failure or crash between abort and delete stays claimed).
+GcDelete ==
+    /\ (gc.phase = "claimed" /\ ~gc.hasUpload) \/ gc.phase = "aborted"
     /\ objects' = [objects EXCEPT ![gc.key] = Absent]
     /\ gc' = [gc EXCEPT !.phase = "deleted"]
-    /\ UNCHANGED <<dbNow, catalog, nextAttempt, lostReplies, local, granted, strays>>
+    /\ UNCHANGED <<dbNow, catalog, mpu, nextAttempt, lostReplies, local, granted, strays>>
 
 \* ForgetDeletedObjects: only a record that is still deleting is removed.
 GcForget ==
     /\ gc.phase = "deleted"
     /\ ledger' = IF ledger[gc.key] = "deleting"
                  THEN [ledger EXCEPT ![gc.key] = "none"] ELSE ledger
-    /\ gc' = [key |-> NoKey, phase |-> "idle"]
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, nextAttempt,
+    /\ ledgerUpload' = IF ledger[gc.key] = "deleting"
+                       THEN [ledgerUpload EXCEPT ![gc.key] = FALSE] ELSE ledgerUpload
+    /\ gc' = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
                    lostReplies, local, granted, retention, fencing, strays>>
 
-\* A failed deletion (the key is deferred) or a crashed collector: the record
-\* stays deleting, to be claimed again.
+\* A failed abort/deletion (the key is deferred) or a crashed collector: the
+\* record stays deleting, to be claimed again.
 GcAbandon ==
     /\ gc.phase # "idle"
-    /\ gc' = [key |-> NoKey, phase |-> "idle"]
-    /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, local,
+    /\ gc' = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, local,
                    granted, strays>>
 
 \* RetireWindows: one transaction removes the oldest span of a stream,
@@ -492,17 +596,19 @@ Retire(s) ==
                      ELSE ledger
         /\ origin' = [origin EXCEPT ![s] = x.end]
         /\ retired' = retired + (x.end - x.idx)
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, objects, nextAttempt,
-                   lostReplies, local, granted, fencing, gcvars>>
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, objects, mpu, nextAttempt,
+                   lostReplies, local, granted, ledgerUpload, fencing, gcvars>>
 
 Next ==
     \/ Tick
     \/ \E k \in Keys : GcClaim(k)
-    \/ GcDelete \/ GcForget \/ GcAbandon
+    \/ GcAbort \/ GcDelete \/ GcForget \/ GcAbandon
     \/ \E s \in Streams : Retire(s)
     \/ \E p \in Archivers :
         \/ Acquire(p) \/ Renew(p) \/ StepDown(p) \/ Release(p)
         \/ LoadStatus(p) \/ Put(p) \/ VerifyUpload(p) \/ Abandon(p)
+        \/ CreateMultipart(p) \/ RecordMultipart(p) \/ UploadParts(p)
+        \/ CompleteMultipart(p) \/ AbortMultipart(p)
         \/ Publish(p) \/ CompactCommit(p)
         \/ \E s \in Streams : StartAttempt(p, s) \/ StartCompact(p, s)
 
@@ -552,7 +658,7 @@ TokensUnique ==
 \* A published key has no ledger record: garbage collection can never claim
 \* it, so it never deletes a published object.
 PublishedKeysUnrecorded ==
-    \A x \in windows : ledger[x.key] = "none"
+    \A x \in windows : ledger[x.key] = "none" /\ ~ledgerUpload[x.key]
 
 \* Every stored object is published, recorded in the ledger (so garbage
 \* collection can delete it), or a late orphan of an upload that landed
@@ -564,6 +670,13 @@ StoredObjectsAccounted ==
                 \/ \E x \in windows : x.key = k
                 \/ ledger[k] # "none"
                 \/ k \in strays
+
+\* Every incomplete multipart upload holding uploaded parts is durably recorded
+\* with its upload ID in the ledger so garbage collection can abort it.
+MultipartUploadsAccounted ==
+    (Ledger /\ Multipart) =>
+        \A k \in Keys :
+            mpu[k] = "parts" => (ledger[k] # "none" /\ ledgerUpload[k])
 
 \* Without compaction, published windows are append-only and immutable. With
 \* compaction, every committed span stays unchanged, leaves by retirement, or

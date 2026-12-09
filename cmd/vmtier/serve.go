@@ -329,7 +329,8 @@ func serveMux(c *config.Config, reader *cold.Reader, api *gateway.API, blobs obj
 func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
 	if ioStats, ok := blobs.(interface{ Stats() objectstore.Snapshot }); ok {
 		s := ioStats.Stats()
-		fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\n", s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes)
+		fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\nvmtier_object_multipart_create_requests_total %d\nvmtier_object_multipart_part_requests_total %d\nvmtier_object_multipart_complete_requests_total %d\nvmtier_object_multipart_abort_requests_total %d\n",
+			s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes, s.MultipartCreates, s.MultipartParts, s.MultipartCompletes, s.MultipartAborts)
 	}
 	if budget, ok := blobs.(interface {
 		BudgetStats() objectstore.BudgetSnapshot

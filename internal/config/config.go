@@ -26,15 +26,17 @@ var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 type Store struct {
-	Type                  string  `json:"type"`
-	Path                  string  `json:"path"`
-	Endpoint              string  `json:"endpoint"`
-	Region                string  `json:"region"`
-	Bucket                string  `json:"bucket"`
-	Prefix                string  `json:"prefix"`
-	RequestsPerSecond     float64 `json:"requests_per_second,omitempty"`
-	MaxConcurrentRequests int     `json:"max_concurrent_requests,omitempty"`
-	MaxQueuedRequests     int     `json:"max_queued_requests,omitempty"`
+	Type                    string  `json:"type"`
+	Path                    string  `json:"path"`
+	Endpoint                string  `json:"endpoint"`
+	Region                  string  `json:"region"`
+	Bucket                  string  `json:"bucket"`
+	Prefix                  string  `json:"prefix"`
+	RequestsPerSecond       float64 `json:"requests_per_second,omitempty"`
+	MaxConcurrentRequests   int     `json:"max_concurrent_requests,omitempty"`
+	MaxQueuedRequests       int     `json:"max_queued_requests,omitempty"`
+	MultipartThresholdBytes int64   `json:"multipart_threshold_bytes,omitempty"`
+	MultipartPartBytes      int64   `json:"multipart_part_bytes,omitempty"`
 }
 
 type Service struct {
@@ -291,6 +293,9 @@ func (c *Config) validateStore() error {
 		if c.Store.hasRequestLimits() {
 			return errors.New("S3 request limits do not apply to local blobs")
 		}
+		if c.Store.MultipartThresholdBytes != 0 || c.Store.MultipartPartBytes != 0 {
+			return errors.New("S3 multipart upload settings do not apply to local blobs")
+		}
 	case "s3":
 		if c.Store.Bucket == "" {
 			return errors.New("S3 blob store requires bucket")
@@ -304,8 +309,31 @@ func (c *Config) validateStore() error {
 		if c.Store.hasRequestLimits() && !c.Store.requestLimitsBounded() {
 			return errors.New("configure positive bounded S3 requests_per_second, max_concurrent_requests and max_queued_requests together")
 		}
+		if err := c.validateStoreMultipart(); err != nil {
+			return err
+		}
 	default:
 		return errors.New("store.type must be local or s3")
+	}
+	return nil
+}
+
+func (c *Config) validateStoreMultipart() error {
+	if c.Store.MultipartThresholdBytes == 0 {
+		if c.Store.MultipartPartBytes != 0 {
+			return errors.New("store.multipart_part_bytes requires store.multipart_threshold_bytes")
+		}
+		return nil
+	}
+	if c.Store.MultipartThresholdBytes < objectstore.MinMultipartPartBytes || c.Store.MultipartThresholdBytes > objectstore.DefaultMaxObjectBytes {
+		return fmt.Errorf("store.multipart_threshold_bytes must be in [%d,%d]", objectstore.MinMultipartPartBytes, objectstore.DefaultMaxObjectBytes)
+	}
+	if c.Store.MultipartPartBytes == 0 {
+		return nil
+	}
+	maxPart := min(c.Store.MultipartThresholdBytes, objectstore.MaxMultipartPartBytes)
+	if c.Store.MultipartPartBytes < objectstore.MinMultipartPartBytes || c.Store.MultipartPartBytes > maxPart {
+		return fmt.Errorf("store.multipart_part_bytes must be in [%d,%d]", objectstore.MinMultipartPartBytes, maxPart)
 	}
 	return nil
 }
@@ -349,6 +377,9 @@ func (c *Config) validateOrphanGC() error {
 	if c.Service.OrphanGCInterval == "" {
 		if c.Service.OrphanGCMinAge != "" {
 			return errors.New("service.orphan_gc_min_age requires service.orphan_gc_interval")
+		}
+		if c.Store.MultipartThresholdBytes != 0 {
+			return errors.New("store.multipart_threshold_bytes requires service.orphan_gc_interval")
 		}
 		return nil
 	}
@@ -506,7 +537,17 @@ func (c *Config) OpenBlobs() (objectstore.BlobStore, error) {
 	case "local":
 		return objectstore.NewLocal(store.Path, 64<<20)
 	case "s3":
-		return objectstore.NewS3(objectstore.S3Config{Endpoint: store.Endpoint, Region: store.Region, Bucket: store.Bucket, Prefix: store.Prefix, RequestsPerSecond: store.RequestsPerSecond, MaxConcurrentRequests: store.MaxConcurrentRequests, MaxQueuedRequests: store.MaxQueuedRequests})
+		return objectstore.NewS3(objectstore.S3Config{
+			Endpoint:                store.Endpoint,
+			Region:                  store.Region,
+			Bucket:                  store.Bucket,
+			Prefix:                  store.Prefix,
+			RequestsPerSecond:       store.RequestsPerSecond,
+			MaxConcurrentRequests:   store.MaxConcurrentRequests,
+			MaxQueuedRequests:       store.MaxQueuedRequests,
+			MultipartThresholdBytes: store.MultipartThresholdBytes,
+			MultipartPartBytes:      store.MultipartPartBytes,
+		})
 	default:
 		return nil, fmt.Errorf("unsupported store type %q", c.Store.Type)
 	}

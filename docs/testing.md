@@ -98,10 +98,16 @@ connect to an external VM or a real S3 service. S3 tests use Moto 5.2.5 and publ
 test-only credentials.
 
 `scripts/s3_compat_proxy.py` sits in front of Moto. It rejects requests containing
-`If-*` or `x-amz-copy-source-if-*` headers with 501 and strips every response ETag.
-It validates Content-MD5 on PUTs. At completion the suite checks that there were no
-conditional requests, that ETags were removed, that Range GETs occurred, and that
-every PUT carried valid Content-MD5. This is not a test against Sakura Object Storage.
+conditional headers (`If-*`, `x-amz-copy-source-if-*`, `x-amz-if-*`,
+`x-amz-mp-object-size`) and multipart LIST queries (`ListMultipartUploads`,
+`ListParts`) with 501, allows S3 multipart upload (`CreateMultipartUpload`,
+`UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`), and strips
+object-level and `CompleteMultipartUpload` ETags (passing only `UploadPart`'s
+opaque part completion token). It validates Content-MD5 on every PUT and
+requires valid Content-MD5 on every `UploadPart`. At completion the suite checks
+that there were no conditional requests, that ETags were removed, that Range GETs
+occurred, and that every PUT carried valid Content-MD5. This is not a test
+against Sakura Object Storage.
 
 `results.json` records the executor hostname, SHA-256 of binaries, harness files,
 and Go source tree, start/end UTC timestamps, and OS/Python/Moto versions.

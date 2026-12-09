@@ -138,15 +138,17 @@ func (p *Postgres) initializeImport(ctx context.Context, tx *sql.Tx, newID strin
 type importedWindows struct {
 	windows, packs, ledger uint64
 	// ledgerBytes sums the copied object sizes; ledgerUnsized counts the
-	// copied keys without a size.
+	// copied keys without a size; ledgerUploads counts keys with a recorded
+	// multipart upload ID.
 	ledgerBytes   int64
 	ledgerUnsized uint64
+	ledgerUploads uint64
 	hash          []byte
 }
 
 // copySQLiteLedger copies the object ledger of the SQLite snapshot with its
-// states, ages and object sizes, after the windows, so that published keys
-// are known. It adds the copied records to imported.
+// states, ages, object sizes, and multipart upload IDs, after the windows, so
+// that published keys are known. It adds the copied records to imported.
 func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, state Status, imported *importedWindows) error {
 	// The stopped SQLite writer cannot publish its pending keys any more, so
 	// they join the new catalog's incarnation and remain collectable.
@@ -154,7 +156,7 @@ func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, s
 	if err != nil {
 		return err
 	}
-	rows, err := snapshot.QueryContext(ctx, `SELECT object_key,created_ms,state,object_bytes FROM pending_objects ORDER BY object_key`)
+	rows, err := snapshot.QueryContext(ctx, `SELECT object_key,created_ms,state,object_bytes,upload_id FROM pending_objects ORDER BY object_key`)
 	if err != nil {
 		return err
 	}
@@ -163,10 +165,11 @@ func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, s
 		var key, recordState string
 		var created int64
 		var size sql.NullInt64
-		if err = rows.Scan(&key, &created, &recordState, &size); err != nil {
+		var uploadID sql.NullString
+		if err = rows.Scan(&key, &created, &recordState, &size, &uploadID); err != nil {
 			return err
 		}
-		if !validLedgerState(recordState) || created < 0 || !validLedgerSize(size) || checkClaimedKey(state.Contract, key) != nil {
+		if !validLedgerState(recordState) || created < 0 || !validLedgerSize(size) || !validLedgerUploadID(recordState, uploadID) || checkClaimedKey(state.Contract, key) != nil {
 			return errors.New("SQLite import source has an invalid object ledger record")
 		}
 		var published bool
@@ -176,7 +179,7 @@ func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, s
 		if published {
 			return errors.New("SQLite import source object ledger records a published object key")
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+p.table("pending_objects")+` (object_key,created_ms,state,incarnation,object_bytes) VALUES($1,$2,$3,$4,$5)`, key, created, recordState, incarnation, size); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+p.table("pending_objects")+` (object_key,created_ms,state,incarnation,object_bytes,upload_id) VALUES($1,$2,$3,$4,$5,$6)`, key, created, recordState, incarnation, size, uploadID); err != nil {
 			return err
 		}
 		imported.ledger++
@@ -184,6 +187,9 @@ func (p *Postgres) copySQLiteLedger(ctx context.Context, tx, snapshot *sql.Tx, s
 			imported.ledgerBytes += size.Int64
 		} else {
 			imported.ledgerUnsized++
+		}
+		if uploadID.Valid {
+			imported.ledgerUploads++
 		}
 	}
 	return rows.Err()
@@ -322,12 +328,12 @@ func verifyPostgresImport(ctx context.Context, tx *sql.Tx, p *Postgres, contract
 		}
 	}
 	var ledgerBytes int64
-	var ledgerUnsized uint64
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(object_bytes),0)::bigint, count(*) FILTER (WHERE object_bytes IS NULL) FROM `+p.table("pending_objects")).Scan(&ledgerBytes, &ledgerUnsized); err != nil {
+	var ledgerUnsized, ledgerUploads uint64
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(object_bytes),0)::bigint, count(*) FILTER (WHERE object_bytes IS NULL), count(*) FILTER (WHERE upload_id IS NOT NULL) FROM `+p.table("pending_objects")).Scan(&ledgerBytes, &ledgerUnsized, &ledgerUploads); err != nil {
 		return err
 	}
-	if ledgerBytes != imported.ledgerBytes || ledgerUnsized != imported.ledgerUnsized {
-		return errors.New("PostgreSQL import object ledger sizes differ from SQLite source")
+	if ledgerBytes != imported.ledgerBytes || ledgerUnsized != imported.ledgerUnsized || ledgerUploads != imported.ledgerUploads {
+		return errors.New("PostgreSQL import object ledger sizes or upload IDs differ from SQLite source")
 	}
 	// QueryRow consumes its result on Scan before pack reads use the same
 	// PostgreSQL transaction. Memory remains bounded to a single window.

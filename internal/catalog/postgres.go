@@ -13,7 +13,7 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-const PostgreSQLSchemaVersion = 5
+const PostgreSQLSchemaVersion = 6
 
 // Postgres stores catalog metadata in an explicitly initialized PostgreSQL
 // schema. It permits independent clients; publication is serialized by a row
@@ -84,15 +84,17 @@ CREATE TABLE %[1]s.packs (
 ` + postgresLeaseSchema + postgresPendingSchema
 
 // postgresPendingSchema is the object ledger added by schema 3, with the
-// object sizes of schema 4 and the end-time index of schema 5. A NULL size is
-// a key recorded before schema 4.
+// object sizes of schema 4, the end-time index of schema 5, and the multipart
+// upload ID of schema 6. A NULL size is a key recorded before schema 4; a NULL
+// upload ID is a single-PUT upload or a key recorded before schema 6.
 const postgresPendingSchema = `
 CREATE TABLE %[1]s.pending_objects (
  object_key TEXT PRIMARY KEY CHECK (octet_length(object_key) BETWEEN 1 AND 1024),
  created_ms BIGINT NOT NULL CHECK (created_ms >= 0),
  state TEXT NOT NULL CHECK (state IN ('pending', 'retired', 'deleting')),
  incarnation TEXT NOT NULL DEFAULT '' CHECK (octet_length(incarnation) <= 256),
- ` + postgresObjectBytesColumn + `
+ ` + postgresObjectBytesColumn + `,
+ ` + postgresUploadIDColumn + `
 );
 CREATE INDEX pending_objects_age ON %[1]s.pending_objects (state, created_ms);
 CREATE INDEX windows_start ON %[1]s.windows (start_ms);
@@ -106,10 +108,19 @@ const postgresCompactionUpgrade = `CREATE INDEX windows_end ON %[1]s.windows (en
 // like a pack descriptor.
 const postgresObjectBytesColumn = `object_bytes BIGINT CHECK (object_bytes IS NULL OR (object_bytes >= 0 AND object_bytes <= 67108864))`
 
+// postgresUploadIDColumn records the S3 multipart upload ID of an in-flight or
+// abandoned multipart upload, so garbage collection can abort it after a crash.
+const postgresUploadIDColumn = `upload_id TEXT CONSTRAINT pending_objects_upload_id_check CHECK (upload_id IS NULL OR (state <> 'retired' AND octet_length(upload_id) BETWEEN 1 AND 1024))`
+
 // postgresObjectBytesUpgrade adds the object sizes of schema 4 to a schema 3
 // ledger; existing keys keep no size. Adding a nullable column without a
 // default rewrites no rows.
 const postgresObjectBytesUpgrade = `ALTER TABLE %[1]s.pending_objects ADD COLUMN ` + postgresObjectBytesColumn + `;`
+
+// postgresUploadIDUpgrade adds the multipart upload ID column of schema 6 to
+// an earlier ledger; existing keys keep no upload ID. Adding a nullable column
+// without a default rewrites no rows.
+const postgresUploadIDUpgrade = `ALTER TABLE %[1]s.pending_objects ADD COLUMN ` + postgresUploadIDColumn + `;`
 
 // postgresStreamTotalsUpgrade adds the stream totals of schema 4 to the
 // coverage of an older schema; the upgrade then fills them from the packs.

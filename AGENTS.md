@@ -17,7 +17,7 @@
 ## Compatibility contracts
 - VM pin `v1.156.0-cluster`: `go.mod`, `pack.VMVersion`/`pack.VMRevision`, `scripts/vm-source.sh` change together; upgrade as `docs/compatibility.md` says.
 - Never relabel old packs or regenerate an old fixture to make a new decoder pass; pack and index format v1: `internal/pack`.
-- Catalog schemas (SQLite 4, PostgreSQL 5): `internal/catalog`; object keys: `internal/archive/pipeline.go`, `validObjectKey`, `validKey`.
+- Catalog schemas (SQLite 5, PostgreSQL 6): `internal/catalog`; object keys: `internal/archive/pipeline.go`, `validObjectKey`, `validKey`.
 - CLI commands, flags and `vmtier_*` metrics (`cmd/vmtier`); configuration keys (`internal/config`); refusal reasons (`internal/querylimit`).
 - Supported and rejected RPCs (`internal/gateway`); `/health`, `/serving`, `/ready`, `/metrics`; `release/` assets.
 
