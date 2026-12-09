@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net/http"
 	"sort"
 	"time"
 
@@ -184,7 +183,7 @@ func (a *Archiver) passConfig() (Config, error) {
 		return cfg, errors.New("require R-H > safety+window")
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
+		cfg.HTTPClient = newSourceClient()
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000
