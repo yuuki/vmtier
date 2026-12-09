@@ -58,7 +58,6 @@ type Service struct {
 type Catalog struct {
 	Type   string `json:"type"`
 	Path   string `json:"path"`
-	URL    string `json:"url"`
 	ID     string `json:"id"`
 	DSNEnv string `json:"dsn_env,omitempty"`
 }
@@ -131,10 +130,8 @@ func (c *Config) Validate() error {
 	if err := c.validateStore(); err != nil {
 		return err
 	}
-	if c.Catalog.Type == "sqlite" || c.Catalog.Type == "postgres" {
-		if _, err := c.BlobLocator(); err != nil {
-			return err
-		}
+	if _, err := c.BlobLocator(); err != nil {
+		return err
 	}
 	if _, err := c.perReplicaStore(); err != nil {
 		return err
@@ -179,9 +176,6 @@ func (c *Config) validateCompaction() error {
 			return errors.New("service.compaction_window and service.compaction_min_age require service.compaction_interval")
 		}
 		return nil
-	}
-	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
-		return errors.New("service.compaction_interval requires a SQLite or PostgreSQL catalog")
 	}
 	var ok bool
 	if c.compactionInterval, ok = serviceDuration(c.Service.CompactionInterval, 0, 10*time.Millisecond); !ok {
@@ -254,26 +248,23 @@ func (c *Config) validateColdRetention() error {
 	return nil
 }
 
-// validateCatalog also trims the trailing slashes of an HTTP catalog URL.
 func (c *Config) validateCatalog() error {
 	if !safeID.MatchString(c.Catalog.ID) || c.Catalog.ID == "." || c.Catalog.ID == ".." {
-		return errors.New("catalog.id must be a pinned nonempty safe identity (max 128 bytes); legacy S3-only catalogs require explicit migration")
+		return errors.New("catalog.id must be a pinned nonempty safe identity (max 128 bytes)")
 	}
 	switch c.Catalog.Type {
-	case "local", "sqlite":
-		return c.validateLocalCatalog()
-	case "http":
-		return c.validateHTTPCatalog()
+	case "sqlite":
+		return c.validateSQLiteCatalog()
 	case "postgres":
 		return c.validatePostgresCatalog()
 	default:
-		return errors.New("catalog.type must be local, http, sqlite or postgres; S3 is not a catalog authority")
+		return errors.New("catalog.type must be sqlite or postgres; S3 is not a catalog authority")
 	}
 }
 
-func (c *Config) validateLocalCatalog() error {
-	if c.Catalog.Path == "" || c.Catalog.URL != "" || c.Catalog.DSNEnv != "" {
-		return errors.New("local/SQLite catalog requires path and no url or dsn_env")
+func (c *Config) validateSQLiteCatalog() error {
+	if c.Catalog.Path == "" || c.Catalog.DSNEnv != "" {
+		return errors.New("SQLite catalog requires path and no dsn_env")
 	}
 	if c.Store.Type == "local" && samePath(c.Catalog.Path, c.Store.Path) {
 		return errors.New("catalog and blob directories must be distinct")
@@ -281,18 +272,9 @@ func (c *Config) validateLocalCatalog() error {
 	return nil
 }
 
-func (c *Config) validateHTTPCatalog() error {
-	u, err := url.Parse(c.Catalog.URL)
-	if err != nil || !isHTTPBaseURL(u) || (u.Path != "" && u.Path != "/") || c.Catalog.Path != "" || c.Catalog.DSNEnv != "" {
-		return errors.New("HTTP catalog requires an origin URL without credentials/path/query/fragment and no path field")
-	}
-	c.Catalog.URL = strings.TrimRight(c.Catalog.URL, "/")
-	return nil
-}
-
 func (c *Config) validatePostgresCatalog() error {
-	if !environmentName.MatchString(c.Catalog.DSNEnv) || c.Catalog.Path != "" || c.Catalog.URL != "" {
-		return errors.New("PostgreSQL catalog requires dsn_env naming an environment variable, with no path or url")
+	if !environmentName.MatchString(c.Catalog.DSNEnv) || c.Catalog.Path != "" {
+		return errors.New("PostgreSQL catalog requires dsn_env naming an environment variable, with no path")
 	}
 	if c.Store.Type != "s3" {
 		return errors.New("PostgreSQL service requires shared S3 blob storage")
@@ -343,9 +325,6 @@ func (c *Config) validateStoreMultipart() error {
 		}
 		return nil
 	}
-	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
-		return errors.New("store.multipart_threshold_bytes requires a SQLite or PostgreSQL catalog")
-	}
 	if c.Store.MultipartThresholdBytes < objectstore.MinMultipartPartBytes || c.Store.MultipartThresholdBytes > objectstore.DefaultMaxObjectBytes {
 		return fmt.Errorf("store.multipart_threshold_bytes must be in [%d,%d]", objectstore.MinMultipartPartBytes, objectstore.DefaultMaxObjectBytes)
 	}
@@ -391,8 +370,7 @@ func (c *Config) validateService() error {
 // claim the objects of an attempt that has not published.
 const DefaultOrphanGCMinAge = 24 * time.Hour
 
-// validateOrphanGC parses the optional garbage collection settings. Only the
-// service backends have the object ledger that garbage collection needs. The
+// validateOrphanGC parses the optional garbage collection settings. The
 // minimum age keeps collection from discarding attempts that may still run.
 func (c *Config) validateOrphanGC() error {
 	c.orphanGCInterval, c.orphanGCMinAge = 0, 0
@@ -404,9 +382,6 @@ func (c *Config) validateOrphanGC() error {
 			return errors.New("store.multipart_threshold_bytes requires service.orphan_gc_interval")
 		}
 		return nil
-	}
-	if c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres" {
-		return errors.New("service.orphan_gc_interval requires a SQLite or PostgreSQL catalog")
 	}
 	var ok bool
 	if c.orphanGCInterval, ok = serviceDuration(c.Service.OrphanGCInterval, 0, 10*time.Millisecond); !ok {
@@ -577,35 +552,12 @@ func (c *Config) OpenBlobs() (objectstore.BlobStore, error) {
 		return nil, fmt.Errorf("unsupported store type %q", c.Store.Type)
 	}
 }
-func (c *Config) OpenCatalog() (catalog.Store, error) {
-	switch c.Catalog.Type {
-	case "local":
-		return catalog.NewLocal(c.Catalog.Path, c.Catalog.ID, false)
-	case "http":
-		return catalog.NewHTTP(c.Catalog.URL, c.Catalog.ID, os.Getenv("VMTIER_CATALOG_TOKEN"))
-	case "sqlite", "postgres":
-		return nil, errors.New("SQLite and PostgreSQL use the bounded repository; use serve or catalog maintenance")
-	default:
-		return nil, errors.New("invalid catalog type")
-	}
-}
 func (c *Config) Archive(start, end int64) archive.Config {
 	sources := make([]archive.Source, len(c.Sources))
 	for i, s := range c.Sources {
 		sources[i] = archive.Source{ID: s.ID, URL: s.URL}
 	}
 	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}}
-}
-func (c *Config) Reader(s objectstore.BlobStore, cs catalog.Store) *cold.Reader {
-	r := &cold.Reader{Store: s, CatalogStore: cs, DedupMS: 1, LatenessMS: c.lateness.Milliseconds(), Tenants: map[string]bool{}, SourceFingerprints: map[string]string{}, CoverageStart: c.CoverageStart, Age: c.age, Window: c.window, CacheBytes: c.CacheBytes, MaxQueryBytes: c.MaxQueryBytes}
-	for _, t := range c.Tenants {
-		r.Tenants[t] = true
-	}
-	for _, s := range c.Sources {
-		r.Sources = append(r.Sources, s.ID)
-		r.SourceFingerprints[s.ID] = pack.Sum([]byte(s.URL))
-	}
-	return r
 }
 func (c *Config) Retention() time.Duration { return c.retention }
 
@@ -661,8 +613,14 @@ func (c *Config) RepositoryReader(s objectstore.BlobStore, db catalog.Repository
 	if err != nil {
 		return nil, err
 	}
-	r := c.Reader(s, nil)
-	r.Repository, r.BlobLocator = db, blob
+	r := &cold.Reader{Store: s, Repository: db, BlobLocator: blob, DedupMS: 1, LatenessMS: c.lateness.Milliseconds(), Tenants: map[string]bool{}, SourceFingerprints: map[string]string{}, CoverageStart: c.CoverageStart, Age: c.age, Window: c.window, CacheBytes: c.CacheBytes, MaxQueryBytes: c.MaxQueryBytes}
+	for _, t := range c.Tenants {
+		r.Tenants[t] = true
+	}
+	for _, s := range c.Sources {
+		r.Sources = append(r.Sources, s.ID)
+		r.SourceFingerprints[s.ID] = pack.Sum([]byte(s.URL))
+	}
 	return r, nil
 }
 

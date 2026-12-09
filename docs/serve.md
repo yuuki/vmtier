@@ -59,13 +59,12 @@ the durable parent directory, initialize the authority explicitly, then start th
 
 ```sh
 mkdir -p .state
-.bin/vmtier catalog-init -backend sqlite -config serve.json \
-  -path .state/catalog-sqlite -id sakura-serve-001
+.bin/vmtier catalog init -config serve.json
 .bin/vmtier serve -config serve.json \
   -listen 127.0.0.1:8489 -http 127.0.0.1:8490
 ```
 
-The initialization path/ID must match the service configuration. Startup refuses
+Initialization takes the path and ID from the service configuration. Startup refuses
 missing state, another owner, wrong identity, or a changed contract/blob locator.
 Startup does not silently create a catalog or contact S3 before those checks.
 Relative catalog and local blob paths resolve against the process working directory,
@@ -103,7 +102,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. See [garbage collection](#garbage-collection). |
 | `service.compaction_interval`, `service.compaction_window`, `service.compaction_min_age` | Opt-in scheduled [window compaction](#window-compaction); omitted interval disables it. `compaction_window` must be an exact whole multiple >= 2 of `window` (up to `720h`); `compaction_min_age` defaults to `24h` (up to `720h`). Requires `service.orphan_gc_interval` and `service.orphan_gc_min_age` of at least `10m`. |
 | `store.requests_per_second`, `store.max_concurrent_requests`, `store.max_queued_requests` | Shared S3 limits; see [shared S3 budget](#shared-s3-budget). |
-| `store.multipart_threshold_bytes`, `store.multipart_part_bytes` | Opt-in S3 multipart upload for large objects (`store.type = "s3"` and SQLite/PostgreSQL catalogs only); omitted or zero disables it. Threshold accepts 5 MiB–64 MiB (16 MiB recommended); part size defaults to `min(8 MiB, threshold)` and accepts `[5 MiB, min(threshold, 64 MiB)]`. See [ADR 0016](adr/0016-s3-multipart-upload.md). |
+| `store.multipart_threshold_bytes`, `store.multipart_part_bytes` | Opt-in S3 multipart upload for large objects (`store.type = "s3"` and SQLite/PostgreSQL catalogs only); omitted or zero disables it. Threshold accepts 5 MiB–64 MiB (16 MiB recommended); part size defaults to `min(8 MiB, threshold)` and accepts `[5 MiB, min(threshold, 64 MiB)]`. See [ADR 0018](adr/0018-s3-multipart-upload.md). |
 
 Initialization pins the coverage start, window, archive age, lateness, tenant set,
 source IDs/URL fingerprints, 1 ms deduplication, and normalized blob location.
@@ -126,7 +125,7 @@ existing tenant and source unchanged, then add their streams to the catalog and
 start `serve` with the new configuration:
 
 ```sh
-.bin/vmtier catalog-add-streams -config serve.json
+.bin/vmtier catalog add-streams -config serve.json
 ```
 
 Each new tenant/source pair starts and ends at one origin that the catalog chooses:
@@ -227,7 +226,7 @@ permission on the prefix) before deleting any completed object and never calls
 `ListMultipartUploads`. On a versioned bucket `DeleteObject` only adds delete
 markers; storage is reclaimed by a lifecycle rule that expires noncurrent
 versions. See [ADR 0006](adr/0006-orphan-garbage-collection.md) and
-[ADR 0016](adr/0016-s3-multipart-upload.md) for the design.
+[ADR 0018](adr/0018-s3-multipart-upload.md) for the design.
 
 ## Cold retention
 
@@ -238,7 +237,7 @@ streams. The extra window tolerates gateways whose clocks lag the catalog's by u
 a window. One catalog transaction removes up to 64 windows, and a pass runs up to 16
 of them before collecting; a backlog continues after the next archive pass. Each
 transaction records the windows' object keys in the ledger as retired and advances
-the streams' starts (`start_ms` in `catalog-inspect`) past them. Garbage collection
+the streams' starts (`start_ms` in `status`) past them. Garbage collection
 deletes the retired objects once they reach `service.orphan_gc_min_age` and at least
 10 minutes, which the catalog enforces for every process, counted from after the
 retirement committed ([ADR 0014](adr/0014-retired-keys-age-from-commit.md)); a query
@@ -309,7 +308,7 @@ automatically. Missing required Cold coverage makes the relevant query fail.
 
 ## Query work admission
 
-Both `serve` and the retained JSON v2 `gateway` reserve the entire effective
+`serve` reserves the entire effective
 `max_query_bytes` allowance before starting a Cold backend search. The top-level
 `query_memory_bytes` setting caps concurrent reservations. Defaults are 128 MiB
 per query and 256 MiB shared, permitting two simultaneous searches. An explicit
@@ -378,8 +377,7 @@ unverified. Check current provider limits before deployment. A dedicated prefix
 does not isolate bucket-wide quotas. Other clients or instances sharing the bucket
 invalidate the claim that this process controls all requests.
 
-Legacy JSON v2 commands keep their original behavior when all limit fields are zero.
-They do not share another process's budget. A SQLite service must not run a separate
+A SQLite service must not run a separate
 archive process or independent maintenance client against its bucket.
 
 ## Health, metrics, and shutdown
@@ -445,27 +443,22 @@ Published windows survive restart; an interrupted attempt does not advance cover
 | --- | --- |
 | Startup rejects missing state or an unexpected ID | Confirm the working directory, catalog path, and ID. Initialize only a new deployment; restore missing existing state from backup. |
 | State-directory lock error | Stop the current owner before maintenance. Use `/ready` and `/metrics` to observe a running service. |
-| Contract or blob locator mismatch | Compare the configured fixed fields with offline `catalog-inspect`; do not initialize over existing state. |
+| Contract or blob locator mismatch | Compare the configured fixed fields with offline `status -config FILE`, which prints the stored contract and blob locator before it reports the difference; do not initialize over existing state. |
 | `/health` succeeds but `/ready` returns 503 | Read the response and archive error logs; inspect per-stream lag/headroom metrics. Initial catch-up and an unavailable source can both leave coverage incomplete, and so does each newly eligible window until it is published. If `/serving` also returns 503, the catalog check fails: read its response. |
 | Metadata or broad queries time out | Check query range/cardinality, S3 budget waits, and the frontend deadline. Larger deadlines do not increase throughput or remove the gateway's 30-second cap. |
 | A window exceeds a pack or verifier limit | Use [preflight](preflight.md) on representative data before initialization. Rotation does not remove whole-window or single-record bounds; a bound catalog's window width cannot be edited in place. |
 | Queries fail with `memory_admission` | Check `vmtier_query_memory_reserved_bytes` and refusal metrics. The shared budget permits only a bounded number of full per-query reservations; changing it requires workload/memory qualification. |
 
-## Maintenance and JSON v2 migration
+## Maintenance
 
-Stop `serve` before running `inspect -config serve.json`, `verify -config serve.json`,
+Stop `serve` before running `status -config serve.json`, `verify -config serve.json`,
 or the catalog backup/restore commands. They acquire the same directory lock and
 refuse a live owner. Offline verification uses the same S3 budget and validates
 every referenced index, payload, and native block. Plan enough Hot headroom for the
-downtime. `archive` and `gateway` with a SQLite configuration explicitly direct the
-operator to `serve`; separate workers would defeat the ownership/request-budget model.
+downtime.
 
-Follow the [catalog management guide](sqlite-catalog.md) to import a stopped JSON v2
-catalog. The source config must retain the old catalog ID and matching source/blob
-settings. Then prepare a service config pointing to the imported SQLite directory
-and its new ID. Start `serve`, wait for readiness, and compare Cold-only/Hot/boundary
-queries before switching the query frontend. Keep old catalog state and objects
-until validation completes; do not run both archivers concurrently.
+Follow the [catalog management guide](sqlite-catalog.md) for backup, restore,
+schema upgrade, and migration.
 
 After restoring an older SQLite backup under a new ID, `serve` attempts the missing
 suffix from Hot. This succeeds only while that source history is still queryable

@@ -34,24 +34,40 @@ pre-releases (`v0.1.0-rc.1`) and do not describe them as production-supported.
 
 [Garbage collection](serve.md#garbage-collection) of objects from failed attempts
 and [Cold retention](serve.md#cold-retention) are opt-in and off by default.
-`catalog-add-streams` [adds tenants or sources](serve.md#add-tenants-or-sources) to
+`catalog add-streams` [adds tenants or sources](serve.md#add-tenants-or-sources) to
 a catalog. Unit, integration, TLA+, and Lean checks cover these three features,
 but no stock-VM differential suite exercises them yet. HA, backfill, other VM
 versions, and other platforms are outside the first-release scope. PostgreSQL
 database HA and old-primary fencing remain operator responsibilities.
 
-Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster` and use
-SQLite catalog schema 3 and PostgreSQL catalog schema 4, which record object
-sizes in the object ledger ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md))
-and committed totals per stream ([ADR 0012](adr/0012-stream-totals.md)).
+Releases after `v0.1.0-rc.4` use two-level commands
+([ADR 0016](adr/0016-two-level-commands.md)): the one-level names of
+`v0.1.0-rc.4` and earlier, such as `catalog-init` and `inspect`, no longer
+exist, and deployment scripts must change to the
+[replacements](commands.md#removed-names).
+
+Releases after `v0.1.0-rc.4` do not contain the JSON v2 runtime
+([ADR 0017](adr/0017-remove-json-v2.md)): the `legacy` commands, the catalog
+types `local` and `http`, `catalog.url` and the import of a JSON v2 catalog no
+longer exist. This is a breaking change, and the notes of the first such
+release must say so. A JSON v2 catalog that `v0.1.0-rc.4` wrote is converted
+with the `catalog-import` command of `v0.1.0-rc.4` and then upgraded, as the
+[migration path](adr/0017-remove-json-v2.md#migration-path) describes.
+
+Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster`.
+`v0.1.0-rc.4` uses SQLite catalog schema 3 and PostgreSQL catalog schema 4,
+which record object sizes in the object ledger
+([ADR 0011](adr/0011-object-sizes-in-the-ledger.md)) and committed totals per
+stream ([ADR 0012](adr/0012-stream-totals.md)); later releases use schemas 4
+and 5.
 `v0.1.0-rc.3` pinned `v1.155.0-cluster` and used SQLite schema 2 and PostgreSQL
 schema 3. A later release refuses the catalogs, backups, and packs that
-`v0.1.0-rc.3` or an earlier release created, and `catalog-upgrade` cannot convert
+`v0.1.0-rc.3` or an earlier release created, and `catalog upgrade` cannot convert
 them: it keeps the catalog's VM pin and refuses another one. Keep the old
 deployment and its objects, initialize a new catalog ID, and archive again into a
 separate state directory and object prefix, as
 [upgrading from v1.155.0-cluster](compatibility.md#upgrading-from-v11550-cluster)
-describes. `catalog-upgrade`
+describes. `catalog upgrade`
 ([SQLite](sqlite-catalog.md#upgrade-an-earlier-schema),
 [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle)) upgrades only an
 older schema that already has the `v1.156.0-cluster` pin.
@@ -60,7 +76,7 @@ older schema that already has the `v1.156.0-cluster` pin.
 
 | Asset | Contents |
 | --- | --- |
-| `vmtier-VERSION-linux-amd64.tar.gz` | `vmtier`, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `examples/serve-sakura.json`, `examples/serve-postgres.json`, `examples/systemd/vmtier.service` and `examples/systemd/vmtier.env`, `BUILD.json`, `sbom.cdx.json`, `go-version-m.txt`, and `licenses/` |
+| `vmtier-VERSION-linux-amd64.tar.gz` | `vmtier`, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `README.md` and its diagrams in `docs/images/`, `examples/serve-sakura.json`, `examples/serve-postgres.json`, `examples/systemd/vmtier.service` and `examples/systemd/vmtier.env`, `BUILD.json`, `sbom.cdx.json`, `go-version-m.txt`, and `licenses/` |
 | `vmtier-VERSION-linux-amd64.build.json` | Build record: commit, `SOURCE_DATE_EPOCH`, builder digest, Alpine package versions, Go environment, exact build command, binary SHA-256, every linked module with its `go.sum` hash, SPDX license expression, notice files, and requirements, and the C libraries compiled into modules |
 | `vmtier-VERSION-linux-amd64.cdx.json` | CycloneDX 1.6 SBOM of the binary: linked Go modules with their requirement graph, SQLite and zstd (with CPEs), the Go standard library, musl, and libgcc |
 | `SHA256SUMS` | SHA-256 of the three files above |
@@ -169,7 +185,7 @@ python3 scripts/release.py compare /path/to/downloaded /tmp/vmtier-rebuild
    | --- | --- |
    | `build (first)`, `build (second)` | Check that the tagged commit is on `main`, then build the archive in the pinned builder on separate runners; the first also runs `go test` with release tags and static musl linking; both smoke-test the archive |
    | `reproducibility` | Hashes both builds, requires identical `SHA256SUMS`, and outputs the SHA-256 of that list before any later job runs test dependencies or the binary |
-   | `qualify` | Installs the packaged binary as `.bin/vmtier`, scans it with `govulncheck -mode=binary`, and runs the workload smoke, JSON v2, `serve`, recovery, PostgreSQL HA, and SQLite-to-PostgreSQL migration suites against stock VM |
+   | `qualify` | Installs the packaged binary as `.bin/vmtier`, scans it with `govulncheck -mode=binary`, and runs the workload smoke, `serve`, recovery, PostgreSQL HA, and SQLite-to-PostgreSQL migration suites against stock VM |
    | `publish` | Runs in the `release` environment: accepts only files whose `SHA256SUMS` has the recorded SHA-256, without executing them, then attests provenance and SBOM and creates the draft release with generated notes |
 
 6. Review the draft: notes and support scope, the four assets, the attestation

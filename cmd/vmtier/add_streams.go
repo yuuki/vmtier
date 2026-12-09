@@ -21,11 +21,11 @@ import (
 func runAddStreams(args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	file := fs.String("config", "", "configuration listing the existing and the new tenants and sources")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *file == "" {
-		return errors.New("catalog-add-streams requires -config FILE")
+		return errors.New("catalog add-streams requires -config FILE and no positional arguments")
 	}
 	c, err := config.Read(*file)
 	if err != nil {
@@ -81,7 +81,7 @@ func openCatalogForStreams(ctx context.Context, c *config.Config) (streamCatalog
 		}
 		return db, nil
 	}
-	return nil, errors.New("catalog-add-streams requires catalog.type=sqlite or postgres")
+	return nil, errors.New("the command requires catalog.type=sqlite or postgres")
 }
 
 // addStreams checks the configuration against the stored catalog and adds its

@@ -93,7 +93,7 @@ func runCompactCommand(args []string) error {
 	targetStr := fs.String("window", "", "target compacted window width (defaults to service.compaction_window)")
 	minAgeStr := fs.String("min-age", "", "minimum age past window end (defaults to service.compaction_min_age or 24h)")
 	maxSpans := fs.Int("max-spans", 4, "maximum compacted spans per pass (1..1024)")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *file == "" {

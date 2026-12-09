@@ -12,10 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 
-	"github.com/yuuki/vmtier/internal/objectstore"
-	"github.com/yuuki/vmtier/internal/pack"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,112 +29,6 @@ type sqliteBackupMetadata struct {
 	DatabaseBytes  int64        `json:"database_bytes"`
 	DatabaseSHA256 string       `json:"database_sha256"`
 	Status         SQLiteStatus `json:"status"`
-}
-
-// ImportV2 imports a bound, contiguous v2 manifest into a new SQLite authority.
-// It verifies indexes one at a time; payload verification remains on the read
-// path and in maintenance. An unsuccessful import never publishes a partial DB.
-func ImportV2(ctx context.Context, dir, newID string, manifest *Manifest, blob BlobLocator, blobs objectstore.BlobStore) (*SQLite, error) {
-	if !validID(newID) || manifest == nil || newID == manifest.ID {
-		return nil, errors.New("import requires a valid new catalog ID")
-	}
-	m, entries, err := prepareImportV2Entries(manifest, blobs)
-	if err != nil {
-		return nil, err
-	}
-	stage, dest, err := stageMaintenanceDirectory(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stage)
-	s, err := CreateSQLite(ctx, stage, newID, m.Contract, blob)
-	if err != nil {
-		return nil, err
-	}
-	defer s.Close()
-	var generation uint64
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		pub, err := buildV2Publication(ctx, blobs, e)
-		if err != nil {
-			return nil, err
-		}
-		// Imported objects are referenced by the source catalog, never pending.
-		generation, err = s.publish(ctx, generation, pub, false)
-		if err != nil {
-			return nil, fmt.Errorf("import window: %w", err)
-		}
-	}
-	if err := s.Close(); err != nil {
-		return nil, err
-	}
-	if err := publishMaintenanceDirectory(stage, dest); err != nil {
-		return nil, err
-	}
-	return OpenSQLite(ctx, dest, newID)
-}
-
-func prepareImportV2Entries(manifest *Manifest, blobs objectstore.BlobStore) (*Manifest, []Entry, error) {
-	encoded, err := marshal(manifest)
-	if err != nil {
-		return nil, nil, err
-	}
-	m, err := decode(encoded)
-	if err != nil {
-		return nil, nil, err
-	}
-	if m.Generation == 0 {
-		return nil, nil, errors.New("unbound v2 catalog: initialize a new SQLite catalog instead")
-	}
-	if blobs == nil {
-		return nil, nil, errors.New("import requires the original blob store")
-	}
-	entries := append([]Entry(nil), m.Entries...)
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		if a.Tenant != b.Tenant {
-			return a.Tenant < b.Tenant
-		}
-		if a.SourceID != b.SourceID {
-			return a.SourceID < b.SourceID
-		}
-		return a.Start < b.Start
-	})
-	ends := map[string]int64{}
-	for _, e := range entries {
-		key := e.Tenant + "\x00" + e.SourceID
-		end, ok := ends[key]
-		if !ok {
-			end = m.Contract.CoverageStart
-		}
-		if e.Start != end {
-			return nil, nil, errors.New("v2 import requires contiguous coverage from coverage_start_ms; repair or rearchive gaps first")
-		}
-		ends[key] = e.End
-	}
-	return m, entries, nil
-}
-
-func buildV2Publication(ctx context.Context, blobs objectstore.BlobStore, e Entry) (Publication, error) {
-	data, err := blobs.Get(ctx, e.IndexKey)
-	if err != nil {
-		return Publication{}, fmt.Errorf("read import index %q: %w", e.IndexKey, err)
-	}
-	if pack.Sum(data) != e.IndexSHA256 {
-		return Publication{}, errors.New("import index checksum mismatch")
-	}
-	idx, err := pack.ParseIndex(data, pack.Limits{})
-	if err != nil {
-		return Publication{}, fmt.Errorf("validate import index: %w", err)
-	}
-	if idx.Tenant.String() != e.Tenant || idx.Start != e.Start || idx.End != e.End {
-		return Publication{}, errors.New("import index disagrees with catalog tenant or logical window")
-	}
-	return Publication{Tenant: e.Tenant, SourceID: e.SourceID, Start: e.Start, End: e.End,
-		Packs: []PackRef{{DataKey: e.DataKey, IndexKey: e.IndexKey, DataSHA256: idx.SHA256,
-			IndexSHA256: e.IndexSHA256, DataBytes: idx.Size, IndexBytes: int64(len(data))}}}, nil
 }
 
 // Backup creates a new directory containing a consistent database image and its
@@ -184,6 +75,14 @@ func (s *SQLite) Backup(ctx context.Context, outDir string) error {
 		return err
 	}
 	return publishMaintenanceDirectory(stage, dest)
+}
+
+// SQLiteBackupStatus returns the catalog status that a backup's metadata
+// records. RestoreSQLite refuses a database image that disagrees with it, so a
+// caller can compare a configuration with the backup before restoring.
+func SQLiteBackupStatus(backupDir string) (SQLiteStatus, error) {
+	meta, err := readBackupMetadata(filepath.Join(backupDir, backupMetadataFile))
+	return meta.Status, err
 }
 
 // RestoreSQLite restores into a fresh directory and requires a new catalog ID.

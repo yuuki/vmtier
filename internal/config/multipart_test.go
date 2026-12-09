@@ -92,14 +92,6 @@ func TestStoreMultipartConfigValidation(t *testing.T) {
 			want: "local blobs",
 		},
 		{
-			name: "json v2 catalog rejects multipart",
-			mutate: func(c *Config) {
-				c.Catalog = Catalog{Type: "local", Path: t.TempDir(), ID: "v2-cat"}
-				c.Store.MultipartThresholdBytes = 16 << 20
-			},
-			want: "SQLite or PostgreSQL",
-		},
-		{
 			name: "part bytes without threshold",
 			mutate: func(c *Config) {
 				c.Service.OrphanGCInterval = "5m"

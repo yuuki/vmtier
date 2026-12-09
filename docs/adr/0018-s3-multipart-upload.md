@@ -1,9 +1,9 @@
-# ADR 0016: S3 multipart upload for large objects
+# ADR 0018: S3 multipart upload for large objects
 
 ## Status
 
 Accepted and implemented for the service backends (#47). It bumps the catalog
-schemas to SQLite 5 and PostgreSQL 6 (`catalog-upgrade` required) while keeping
+schemas to SQLite 5 and PostgreSQL 6 (`catalog upgrade` required) while keeping
 pack and index format v1 unchanged. Multipart upload is opt-in through
 `store.multipart_threshold_bytes` (with optional `store.multipart_part_bytes`).
 Real Sakura Object Storage multipart qualification remains part of #15 before
@@ -102,7 +102,7 @@ These measurements justify two choices:
     client. Each S3 API call carries the per-request client timeout inside the
     attempt's overall context deadline.
 - **Immediate abort and crash cleanup through the object ledger.**
-  - Catalog schemas bump to **SQLite 5** and **PostgreSQL 6** (`catalog-upgrade`
+  - Catalog schemas bump to **SQLite 5** and **PostgreSQL 6** (`catalog upgrade`
     required), adding a nullable `upload_id TEXT` column to `pending_objects`
     (bounded to 1..1024 printable UTF-8 bytes without ASCII control characters,
     with DB `CHECK` constraints forbidding `upload_id` on `retired` rows and
@@ -173,7 +173,7 @@ These measurements justify two choices:
 ## Consequences
 
 - Existing SQLite (schema 1–4) and PostgreSQL (schema 1–5) catalogs require an
-  explicit `vmtier catalog-upgrade` to SQLite 5 / PostgreSQL 6; earlier releases
+  explicit `vmtier catalog upgrade` to SQLite 5 / PostgreSQL 6; earlier releases
   refuse the upgraded schema.
 - Deployments that enable `store.multipart_threshold_bytes` require
   `service.orphan_gc_interval` and S3 multipart permissions

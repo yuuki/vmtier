@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="892" viewBox="0 0 1200 892" role="img" aria-labelledby="title desc">
+  <title id="title">vmtier archive and query paths</title>
+  <desc id="desc">Stock vminsert sends samples to Hot vmstorage. Separate stock vmselect instances supply Hot-only exports and answer MetricsQL queries. The archiver and Cold gateway share the catalog and the process S3 request budget.</desc>
+  <defs>
+    <marker id="vm-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0l7 3.5L0 7z" fill="#acbed6"/>
+    </marker>
+    <marker id="write-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0l7 3.5L0 7z" fill="#f2b470"/>
+    </marker>
+    <marker id="read-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0l7 3.5L0 7z" fill="#8ad5f3"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="892" rx="20" fill="#101a2a"/>
+  <path d="M600 76v28" fill="none" stroke="#acbed6" stroke-width="2.5" marker-end="url(#vm-arrow)"/>
+  <rect x="466" y="24" width="268" height="52" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+  <g font-family="DejaVu Sans, Arial, sans-serif">
+    <text x="600" y="58" fill="#f5f8fc" font-size="23" font-weight="700" text-anchor="middle">Stock vminsert</text>
+    <text x="617" y="98" fill="#cad7e7" font-size="17">Ingestion</text>
+  </g>
+
+  <g transform="translate(0 80)">
+    <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+      <g stroke="#acbed6" marker-end="url(#vm-arrow)">
+        <path d="M194 134V66h242"/>
+        <path d="M1006 134V66H764"/>
+        <path d="M600 626v75"/>
+      </g>
+      <g stroke="#f2b470" marker-end="url(#write-arrow)">
+        <path d="M194 302v-90"/>
+        <path d="M346 405h111"/>
+        <path d="M346 581h111"/>
+      </g>
+      <g stroke="#8ad5f3" marker-end="url(#read-arrow)">
+        <path d="M1006 206v90"/>
+        <path d="M854 405H743"/>
+        <path d="M854 581H743"/>
+      </g>
+    </g>
+
+    <g font-family="DejaVu Sans, Arial, sans-serif">
+      <g text-anchor="middle">
+        <rect x="442" y="30" width="316" height="72" rx="12" fill="#322635" stroke="#a77a67" stroke-width="2"/>
+        <text x="600" y="74" fill="#f5f8fc" font-size="25" font-weight="700">Hot vmstorage</text>
+
+        <rect x="42" y="134" width="304" height="72" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+        <rect x="854" y="134" width="304" height="72" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+        <g fill="#f5f8fc" font-size="23" font-weight="700">
+          <text x="194" y="165">Stock vmselect</text>
+          <text x="1006" y="165">Stock vmselect</text>
+        </g>
+        <g fill="#cad7e7" font-size="18">
+          <text x="194" y="190">Hot-only export source</text>
+          <text x="1006" y="190">MetricsQL query frontend</text>
+          <text x="209" y="250" text-anchor="start">Native export</text>
+          <text x="209" y="274" text-anchor="start">and raw JSON</text>
+          <text x="991" y="250" text-anchor="end">vmstorage</text>
+          <text x="991" y="274" text-anchor="end">read RPC</text>
+        </g>
+
+        <rect x="463" y="355" width="274" height="100" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+        <text x="600" y="391" fill="#f5f8fc" font-size="24" font-weight="700">Catalog</text>
+        <text x="600" y="419" fill="#cad7e7" font-size="19">SQLite or PostgreSQL</text>
+        <text x="600" y="441" fill="#cad7e7" font-size="17">Authoritative coverage</text>
+
+        <rect x="463" y="536" width="274" height="90" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+        <text x="600" y="575" fill="#f5f8fc" font-size="22" font-weight="700">S3 request budget</text>
+        <text x="600" y="604" fill="#cad7e7" font-size="18">Shared per process</text>
+
+        <rect x="422" y="707" width="356" height="73" rx="12" fill="#172e43" stroke="#5f98ba" stroke-width="2"/>
+        <text x="600" y="739" fill="#f5f8fc" font-size="24" font-weight="700">S3-compatible storage</text>
+        <text x="600" y="764" fill="#c4deed" font-size="18">Immutable native packs and indexes</text>
+
+        <g font-size="17">
+          <g fill="#ffc48e">
+            <text x="402" y="393">Ledger</text>
+            <text x="402" y="431">+ commit</text>
+            <text x="402" y="569">PUT</text>
+            <text x="402" y="607">+ GET</text>
+          </g>
+          <g fill="#9edcff">
+            <text x="798" y="393">Coverage</text>
+            <text x="798" y="431">+ refs</text>
+            <text x="798" y="569">GET</text>
+            <text x="798" y="607">+ range</text>
+          </g>
+        </g>
+      </g>
+
+      <rect x="42" y="302" width="304" height="361" rx="12" fill="#292635" stroke="#a77a67" stroke-width="2"/>
+      <rect x="854" y="302" width="304" height="361" rx="12" fill="#172e43" stroke="#5f98ba" stroke-width="2"/>
+      <g font-size="16" font-weight="700" letter-spacing="1.2">
+        <text x="64" y="338" fill="#ffc48e">VMTIER SERVE</text>
+        <text x="876" y="338" fill="#9edcff">VMTIER SERVE</text>
+      </g>
+      <g fill="#f5f8fc" font-size="26" font-weight="700">
+        <text x="64" y="373">Archiver</text>
+        <text x="876" y="373">Cold gateway</text>
+      </g>
+      <path d="M64 391h260m552 0h260" stroke="#63819b" stroke-opacity=".65"/>
+
+      <g font-size="19" fill="#f5f8fc">
+        <text x="64" y="432">Export native samples</text>
+        <text x="64" y="487">Record pending object keys</text>
+        <text x="64" y="541">Upload packs and indexes</text>
+        <text x="64" y="601">Commit window coverage</text>
+
+        <text x="876" y="432">Reserve query work</text>
+        <text x="876" y="487">Check catalog coverage</text>
+        <text x="876" y="541">Read verified blocks</text>
+        <text x="876" y="601">Clip and rebuild wire blocks</text>
+      </g>
+      <g font-size="17">
+        <g fill="#e8d5c2">
+          <text x="64" y="456">Verify against raw JSON</text>
+          <text x="64" y="511">Before any upload</text>
+          <text x="64" y="565">Read back and compare bytes</text>
+          <text x="64" y="625">One publication transaction</text>
+        </g>
+        <g fill="#c4deed">
+          <text x="876" y="511">Select pack references</text>
+          <text x="876" y="565">Cache and coalesce ranges</text>
+          <text x="876" y="625">Return blocks to vmselect</text>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -13,7 +13,7 @@ and use verified TLS outside loopback tests. Provision the database and schema
 first. Initialize once with:
 
 ```sh
-.bin/vmtier catalog-init -backend postgres -config config.json -id metrics-catalog-001
+.bin/vmtier catalog init -config config.json
 ```
 
 Start on both hosts with distinct listeners reachable by the proxies:

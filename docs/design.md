@@ -33,11 +33,9 @@ measurement and release-qualification work. See
 | Reader | Repository selection, byte-bounded LRU, bounded shared misses, adjacent Range GETs, logical query work admission |
 | Remaining work | Broader workload and provider, retention, ingress, and release qualification; see the scoped reports below |
 
-The legacy [JSON v2 MVP architecture](mvp-design.md) and its
-[historical validation](validation.md) remain the regression baseline. Neither
-those results nor the subsequent implementation work establishes release capacity
-or real-provider support. The retained JSON v2 writer remains single-pack; shared
-raw verification and reader improvements do not change its catalog format.
+Neither the [historical validation](validation.md) of the earlier JSON v2 MVP
+nor the subsequent implementation work establishes release capacity or
+real-provider support.
 
 The goal remains age-based archival of existing VictoriaMetrics samples to S3,
 with queries through an unmodified stock vmselect after those samples leave Hot.
@@ -59,7 +57,7 @@ suite used no conditional requests and required no ETags. Those results establis
 compatibility for that revision and fixture, not the upgraded dependencies or
 production capacity. No real Sakura service was used.
 
-| JSON v2 MVP behavior | Practical consequence | First-release change |
+| Earlier JSON v2 MVP behavior | Practical consequence | First-release change |
 | --- | --- | --- |
 | Complete JSON catalog read, validation, and rewrite; at most 10,000 entries | With six-hour windows, ten tenants and one source reach the entry limit in 250 days; 100 tenants reach it in 25 days | Embedded SQLite, indexed selection, persisted coverage |
 | One bounded pack per tenant/source/window | A busy window exceeds the pack limit even when each native block is small | Multiple bounded packs in an atomic logical window |
@@ -107,8 +105,7 @@ cannot silently create an empty authority.
 The existing Go package boundaries remain. `internal/catalog` exposes domain
 repository operations used by both SQLite and PostgreSQL implementations.
 PostgreSQL clients connect directly to the database; no new catalog HTTP service
-is introduced. The HTTP catalog and JSON local adapters remain legacy MVP and
-migration tools. [ADR 0004](adr/0004-postgresql-catalog.md) records the concrete
+is introduced. [ADR 0004](adr/0004-postgresql-catalog.md) records the concrete
 multi-host availability requirement that extends this original single-host scope.
 
 All S3 traffic for the bucket, including verification and maintenance, must pass
@@ -163,7 +160,6 @@ redirecting relative object keys. Endpoint aliases are not auto-detected.
 The SQLite writer, catalog, and reader support multiple packs without changing
 `w`. [Pack rotation](archive-packs.md) preserves one logical window; it cannot
 bypass the whole-window native-input, physical-sample, pack-count, or time bounds.
-The retained JSON v2 writer continues to enforce a single-pack bound.
 Increasing archive age or allowed lateness in place remains rejected. Tenants and
 sources can be added with an explicit command ([ADR 0008](adr/0008-adding-streams.md));
 resharding sources or changing the rest of the fixed contract needs a future migration.
@@ -263,7 +259,7 @@ and idle polling, defaulting to 30 seconds; `service.archive_timeout` bounds eac
 window, defaulting to two minutes. A failed source is never an empty successful
 window. Scheduling resumes from persisted coverage, without a separate durable job
 queue; retry cooldowns are process-local. An internal one-pass operation supports
-tests, while the standalone `archive` CLI remains a JSON v2 tool.
+tests.
 
 The shared service writer implements the following bounded pipeline. See
 [archive packing](archive-packs.md), [incremental oracle allocation evidence](raw-oracle-validation.md),
@@ -388,7 +384,6 @@ lower values and must check current provider limits. Provider links are in
 For SQLite S3 configurations, omitting all three budget values selects 80
 `requests_per_second`, eight `max_concurrent_requests`, and 64
 `max_queued_requests`. An explicit profile must supply all three positive values.
-Legacy JSON v2 configurations with all three omitted retain unlimited S3 admission.
 The implementation uses a bounded FIFO queue; cancellation removes queued work,
 overflow returns an error, and an in-flight slot lasts until the response body is
 closed. See [service configuration and metrics](serve.md) for operational details.
@@ -396,7 +391,7 @@ closed. See [service configuration and metrics](serve.md) for operational detail
 Reduce request pressure through coalescing and caching before adding parallelism.
 Keep normal PUT, Content-MD5, application SHA-256, and TLS verification. Conditional
 PUT, ETag CAS, LIST-based discovery, and object locks are not required. Opt-in
-multipart upload ([ADR 0016](adr/0016-s3-multipart-upload.md)) adds
+multipart upload ([ADR 0018](adr/0018-s3-multipart-upload.md)) adds
 `CreateMultipartUpload`, `UploadPart` (with Content-MD5), `CompleteMultipartUpload`,
 and `AbortMultipartUpload` above `store.multipart_threshold_bytes`, still verified
 by whole-object length and SHA-256 read-back without trusting multipart ETags.
@@ -453,20 +448,12 @@ RPC access. Credentials belong in supported environment bindings, never examples
 or logs. A generic authentication server, billing system, and public catalog API
 are outside this design.
 
-## Compatibility and MVP transition
+## Compatibility and migration
 
-Keep portable pack/index v1 and the pinned VM RPC implementation. SQLite introduces
-an explicit catalog schema; do not relabel a JSON v2 manifest as a database.
-
-The implemented offline import accepts bound v2 catalogs: stop writers, validate the
-manifest and referenced indexes, import each entry as a one-pack window, recompute
-coverage, assign a new catalog ID, and compare queries before switching.
-Pin the operator-supplied blob locator during import; v2 does not record it.
-Require contiguous windows from coverage start for every tenant/source; reject
-catalogs with gaps and require repair or rearchival before import. Do not add a
-special gap-skipping publication path. For an empty, unbound MVP catalog, initialize
-a new catalog instead. Retain the old catalog and objects for rollback. No object
-conversion is needed. Verify payloads on read and schedule a full scrub separately.
+Keep portable pack/index v1 and the pinned VM RPC implementation. The catalog has
+an explicit SQLite or PostgreSQL schema. The JSON v2 MVP runtime and its import
+were removed; [ADR 0017](adr/0017-remove-json-v2.md) gives the migration path
+for a JSON v2 catalog.
 
 The earlier all-S3 v1 catalog has no automatic import. Rearchive from a complete
 source into a fresh namespace. Future VM upgrades require codec/RPC fixtures and
@@ -506,15 +493,15 @@ historical results remain evidence only for their recorded revision.
 
 | Step | Work | Required evidence |
 | --- | --- | --- |
-| 1. Catalog | SQLite, bounded selection, per-stream publication, v2 import, offline backup/restore | Atomic restart/replay, empty windows, independent tenants, import parity, restored coverage and catch-up |
+| 1. Catalog | SQLite, bounded selection, per-stream publication, offline backup/restore | Atomic restart/replay, empty windows, independent tenants, restored coverage and catch-up |
 | 2. Service | One owner, scheduler, shared S3 limiter, health/metrics | Restart resumes coverage; retries and slow bodies obey budgets; clean shutdown |
 | 3. Archive | Pack rotation, cross-pack verification, incremental oracle, capacity preflight | Multi-pack boundary/duplicate/stale cases, truncation rejection, bounded-memory refusal, exact queries |
 | 4. Reader | Indexed selection, LRU, adjacent-range coalescing, admission | Result/metadata parity, fewer GETs on an adjacent-block fixture, corruption rejection, bounded combined memory |
 | 5. Qualification | Workload/provider tests, recovery, release packaging | Published measurements and support limits, reproducible binaries and notices |
 
-Retain the 720 exact comparisons as the regression baseline. Add focused tests for
+Retain the exact stock-VM comparisons of the service suite as the regression baseline. Add focused tests for
 new transaction and multi-pack boundaries, rather than speculative fault matrices.
-Run build, unit tests, race tests, vet, and both stock-VM E2E suites after runtime
+Run build, unit tests, race tests, vet, and the stock-VM E2E suites after runtime
 changes. Documentation-only work does not require rerunning benchmarks or replacing
 historical JSON results.
 
@@ -559,7 +546,7 @@ separately from the fast recent-only Hot reconstruction by the opt-in
   attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)), Cold
   retention ([ADR 0007](adr/0007-cold-retention.md)), window compaction
   ([ADR 0015](adr/0015-window-compaction.md)), and opt-in S3 multipart upload
-  ([ADR 0016](adr/0016-s3-multipart-upload.md)) are implemented through the
+  ([ADR 0018](adr/0018-s3-multipart-upload.md)) are implemented through the
   catalog's object ledger; downsampling (#46) is tracked separately.
 - Removing tenants or sources, resharding, and transparent cross-version VM upgrades.
 - Kubernetes operators, a web UI, and another public query language/API.

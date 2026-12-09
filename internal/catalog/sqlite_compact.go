@@ -61,7 +61,7 @@ func (s *SQLite) CompactWindows(ctx context.Context, c Compaction) (uint64, erro
 func (s *SQLite) applyCompaction(ctx context.Context, tx *sql.Tx, existing []compactedSourceWindow, pub Publication, next uint64, digest string, now int64) error {
 	for _, ref := range pub.Packs {
 		for _, key := range []string{ref.DataKey, ref.IndexKey} {
-			if err := useSQLiteObjectKey(ctx, tx, key, true); err != nil {
+			if err := useSQLiteObjectKey(ctx, tx, key); err != nil {
 				return err
 			}
 		}

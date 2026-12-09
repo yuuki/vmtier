@@ -22,8 +22,8 @@ import time
 import urllib.error
 import urllib.parse
 
-from e2e import (ROOT, HTTP, Cluster, Processes, api, compare, free_port, metrics,
-                 positive_int, remote_write, request, start_select, timed)
+from e2e_common import (ROOT, HTTP, Cluster, Processes, api, compare, free_port, metrics,
+                        positive_int, remote_write, request, start_select, timed)
 from e2e_serve import provenance, snapshot, wait_ready
 
 HOUR = 3600000
@@ -310,8 +310,7 @@ def run(work, args):
                                       'stock_process_memory_allowed_bytes': 128 << 20,
                                       'stock_result_cache': 'disabled', 'dedup_interval': '1ms'}
         binary = ROOT / '.bin/vmtier'
-        procs.command_stats([binary, 'catalog-init', '-backend', 'sqlite', '-config', config_path,
-                             '-path', catalog_dir, '-id', cfg['catalog']['id']], work / 'init.log')
+        procs.command_stats([binary, 'catalog', 'init', '-config', config_path], work / 'init.log')
         rpc_port, http_port, cold_port = free_port(), free_port(), free_port()
 
         def start_service(name):

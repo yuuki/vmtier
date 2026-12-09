@@ -14,7 +14,7 @@ import (
 //
 // The totals are derived from the packs and never decide anything: no
 // constraint on them can stop a publication or a retirement, restore and
-// imports recompute them instead of trusting a copy, and catalog-upgrade
+// imports recompute them instead of trusting a copy, and catalog upgrade
 // recomputes them in place. A negative total, which only a drift can
 // produce, makes the capacity observation fail rather than report it.
 type streamTotals struct {
@@ -44,7 +44,7 @@ func streamTotalsOfPacks(windows, packs string) string {
 }
 
 // streamTotalsBackfillSQL sets every stream's totals from its packs. Schema
-// upgrades, catalog-upgrade of a current catalog, restore and the PostgreSQL
+// upgrades, catalog upgrade of a current catalog, restore and the PostgreSQL
 // import run it; it scans the whole windows and packs tables.
 func streamTotalsBackfillSQL(coverage, windows, packs string) string {
 	return `UPDATE ` + coverage + ` AS c SET (committed_packs, committed_data_bytes, committed_index_bytes) = ` + streamTotalsOfPacks(windows, packs)
@@ -85,7 +85,7 @@ func capacityFromCoverage(state Status, totals map[[2]string]streamTotals) (Capa
 			return Capacity{}, fmt.Errorf("catalog stream %s/%s has no valid totals", stream.Tenant, stream.SourceID)
 		}
 		if t.packs < 0 || t.dataBytes < 0 || t.indexBytes < 0 {
-			return Capacity{}, fmt.Errorf("catalog stream %s/%s has negative totals; catalog-upgrade recomputes them from the packs", stream.Tenant, stream.SourceID)
+			return Capacity{}, fmt.Errorf("catalog stream %s/%s has negative totals; catalog upgrade recomputes them from the packs", stream.Tenant, stream.SourceID)
 		}
 		s := StreamCapacity{Tenant: stream.Tenant, SourceID: stream.SourceID, Windows: span / state.Contract.WindowMS,
 			Packs: t.packs, CommittedDataBytes: t.dataBytes, CommittedIndexBytes: t.indexBytes}

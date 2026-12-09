@@ -10,7 +10,6 @@ import (
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/encoding"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
-	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
@@ -78,26 +77,25 @@ func TestRecordBoundaryTruncationOfConflictingDuplicates(t *testing.T) {
 			}))
 			defer source.Close()
 			cfg.Sources[0].URL = source.URL
-			store := localStore(t)
-			controls := localCatalog(t)
-			defer store.Close()
-			_, err := Run(context.Background(), store, controls, cfg, testNow)
+			a, _ := newSQLiteArchiver(t, cfg)
+			r, err := a.RunPass(context.Background(), oneWindowNow)
 			if truncate && err == nil {
 				t.Fatal("record-boundary cut discarded VM's winning duplicate values but archive committed")
 			}
 			if !truncate && err != nil {
 				t.Fatalf("complete source rejected: %v", err)
 			}
-			m, _, loadErr := catalog.Load(context.Background(), controls)
-			if loadErr != nil {
-				t.Fatal(loadErr)
+			if truncate {
+				if r.CommittedWindows != 0 {
+					t.Fatal("truncated source advanced committed coverage")
+				}
+				requireCoverage(t, a.Catalog, 0, cfg.CoverageStart)
+				return
 			}
-			if truncate && len(m.Entries) != 0 {
-				t.Fatal("truncated source advanced committed coverage")
+			if r.CommittedWindows != 1 || r.Samples != 3 {
+				t.Fatalf("complete source did not commit: %+v", r)
 			}
-			if !truncate && len(m.Entries) != 1 {
-				t.Fatal("complete source did not commit")
-			}
+			requireCoverage(t, a.Catalog, 1, cfg.EndMS)
 		})
 	}
 }

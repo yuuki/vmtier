@@ -9,13 +9,11 @@ before initialization; optional pack and query limits are described in the
 
 | File | Runtime | Object backend |
 | --- | --- | --- |
-| [serve-sakura.json](serve-sakura.json) | Current SQLite `vmtier serve` | Sakura S3 endpoint with a shared request budget |
+| [serve-sakura.json](serve-sakura.json) | SQLite `vmtier serve` | Sakura S3 endpoint with a shared request budget |
 | [serve-postgres.json](serve-postgres.json) | PostgreSQL `vmtier serve` | Shared Sakura S3 endpoint with aggregate request limits |
 | [ha/](ha/README.md) | PostgreSQL service and redundant Cold endpoint example | Shared S3 endpoint with a fixed maximum client count |
 | [ingress/](ingress/README.md) | Operator bounded-lateness `remote_write` gate and read-only HAProxy query boundary | Enforces `L` before Hot and blocks imports/mutations outside `vmtier` |
 | [systemd/](systemd/vmtier.service) | Hardened systemd unit and environment file for `vmtier serve` from a release archive | Either; credentials in `vmtier.env` |
-| [config.json](config.json) | Legacy JSON v2 `archive` / `gateway` | S3-compatible loopback endpoint |
-| [sakura.json](sakura.json) | Legacy JSON v2 `archive` / `gateway` | Sakura S3 endpoint |
 
 Release archives include `serve-sakura.json`, `serve-postgres.json`, and the
 `systemd/` files; [install a release archive](../docs/getting-started.md#install-a-release-archive)
@@ -36,7 +34,7 @@ clients. Aggregate S3 limits are divided among those clients. The [HA bundle](ha
 adds proxy configuration and deployment procedures; replace its illustrative
 addresses, coverage origin, and ingestion-policy settings before use.
 
-The four top-level JSON templates have `coverage_start_ms: 0` and `lateness_enforced: false`.
+The two top-level JSON templates have `coverage_start_ms: 0` and `lateness_enforced: false`.
 Choose a positive, UTC window-aligned coverage origin while the source history
 is still queryable. Set `lateness_enforced` only after every ingestion path enforces
 the configured lateness bound; the flag does not enforce it. Duration values use
@@ -52,9 +50,3 @@ with `{"type":"local","path":".state/objects"}`. Remove S3 request-budget fields
 they are invalid for local storage. Keep `catalog.type` as `sqlite` and use a
 catalog directory distinct from the blob directory. Local blobs do not provide
 an S3 durability guarantee.
-
-`catalog.type: "local"` means the **legacy JSON catalog** on disk; it does not
-select SQLite. The standalone `archive` and `gateway` commands reject SQLite
-and PostgreSQL configurations. Use [legacy operations](../docs/legacy-json-v2.md) for the JSON
-v2 examples, and [catalog maintenance](../docs/sqlite-catalog.md) to migrate an
-existing archive.

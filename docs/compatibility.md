@@ -1,6 +1,6 @@
 # VM compatibility and protocol boundaries
 
-The SQLite and [PostgreSQL](postgres-catalog.md) `serve` backends and legacy JSON v2 MVP target **VictoriaMetrics OSS v1.156.0-cluster**, commit **`02bcbd7e56a1d341b31dfb74d96d631e8df323f7`**. A different release is not supported merely because some of its wire or native data happens to decode. vmtier is not an official VictoriaMetrics product. The [first-release design](design.md) distinguishes implemented stages from remaining work.
+The SQLite and [PostgreSQL](postgres-catalog.md) `serve` backends target **VictoriaMetrics OSS v1.156.0-cluster**, commit **`02bcbd7e56a1d341b31dfb74d96d631e8df323f7`**. A different release is not supported merely because some of its wire or native data happens to decode. vmtier is not an official VictoriaMetrics product. The [first-release design](design.md) distinguishes implemented stages from remaining work.
 
 The [historical-version investigation](vm-version-investigation.md) records
 experimental RPC, native-format and semantic boundaries without extending this
@@ -52,7 +52,7 @@ The top-level vmselect requires `-replicationFactor=1 -globalReplicationFactor=1
 Cold metadata is calculated from actual Cold data ranges. Upstream Hot metadata can return broader ranges because its index uses daily granularity; parity is evaluated per API in E2E tests. Support does not extend to Graphite, cross-tenant discovery, or administrative statistics.
 
 Metadata uses full validated block reads, bounded caching, and adjacent-range
-coalescing. The current service and JSON v2 regression fixtures use stock
+coalescing. The current service regression fixtures use stock
 vmselect's five-second `-search.maxLabelsAPIDuration` default; see
 [service query configuration](serve.md). Historical before/after measurements are
 recorded in [metadata validation](metadata-validation.md), with broader workload
@@ -61,7 +61,7 @@ establish a production latency guarantee or qualify every dependency version.
 
 The public RPC API passes a context with a deadline to the gateway. The gateway propagates it to Cold reads and applies its own maximum request duration. The upstream server constructs this context from a second-level RPC deadline and cancels it when the storage RPC connection closes or when vmselect sends its cancel marker. Stock vmselect sends that marker on the same connection when its query context is canceled, for example by an HTTP client disconnect, while it still reads MetricBlocks. A local probe confirmed that the marker is sent after a client disconnect and that the connection is then reused without errors; cancellation of a Cold read that is still in progress has not been validated. Limits on concurrency, queueing, response bytes, and series/blocks produce explicit errors when exceeded.
 
-Both service backends and the retained JSON v2 gateway reserve logical query work
+Both service backends reserve logical query work
 before backend search, without a deliberate admission queue. Configured S3 request
 budgets use a separate bounded queue. [Memory accounting](query-memory.md) explains the allowances and
 why they are not a process RSS limit.
@@ -155,58 +155,42 @@ compare queries during an upgrade.
 
 | Area | Implemented requirement |
 | --- | --- |
-| PUT / Multipart | Ordinary PutObject with Content-MD5 by default; opt-in `CreateMultipartUpload`, sequential `UploadPart` with Content-MD5, `CompleteMultipartUpload`, and `AbortMultipartUpload` above `store.multipart_threshold_bytes` ([ADR 0016](adr/0016-s3-multipart-upload.md)). Never reuse a published key. |
+| PUT / Multipart | Ordinary PutObject with Content-MD5 by default; opt-in `CreateMultipartUpload`, sequential `UploadPart` with Content-MD5, `CompleteMultipartUpload`, and `AbortMultipartUpload` above `store.multipart_threshold_bytes` ([ADR 0018](adr/0018-s3-multipart-upload.md)). Never reuse a published key. |
 | Reads | GetObject and single-range GET with correct lengths/Content-Range; verify content with SHA-256. |
 | Conditional PUT / ETag | Not required, requested, sent, or used for checksums/CAS. `UploadPart`'s `ETag` is echoed only as the opaque protocol token required by `CompleteMultipartUpload`; composite multipart ETags are ignored. |
 | DELETE / Abort | Ordinary `DeleteObject` (and `AbortMultipartUpload` for recorded multipart upload IDs), only by opt-in [garbage collection](serve.md#garbage-collection) and only for keys the catalog recorded (before upload, or when [Cold retention](serve.md#cold-retention) or [window compaction](serve.md#window-compaction) retired their window) and then claimed; missing objects and uploads count as cleaned up. |
 | LIST | Not used (`ListObjects`, `ListMultipartUploads`, and `ListParts` are never called). Object discovery is not provided; garbage collection never lists the bucket. |
-| Commit / CAS | SQLite or PostgreSQL transaction per tenant/source/window in `serve` and `compact`; PostgreSQL also checks archiver fencing. Legacy JSON v2 uses generation CAS in its HTTP service or local adapter. |
+| Commit / CAS | SQLite or PostgreSQL transaction per tenant/source/window in `serve` and `compact`; PostgreSQL also checks archiver fencing. |
 | Catalog identity | Stable ID, fixed contract, contiguous complete windows (immutable once committed except for compaction replacement or Cold retention). Both service backends pin the blob locator. SQLite locks its state directory; PostgreSQL uses DB-time archiver leases. |
 | S3 request budget | A process shares admission across archive/compaction/query/multipart traffic and retries. SQLite assumes a sole client; PostgreSQL divides explicit aggregate limits by the operator-enforced maximum client count. |
 | Old S3 catalog | No automatic compatibility or migration; initialize the independent authority explicitly. |
 
 The service supports SQLite schema 5 or PostgreSQL schema 6, upgraded explicitly
-from earlier schemas with `catalog-upgrade`; the retained JSON
-catalog format is v2. All use pack/native format v1 with the pinned VM identity.
-Offline v2 import checks referenced indexes and copies metadata without rewriting
-objects; see [SQLite maintenance](sqlite-catalog.md). The
+from earlier schemas with `catalog upgrade`. Both use pack/native format v1 with
+the pinned VM identity. The
 [PostgreSQL importer](postgres-migration.md) copies a stopped SQLite catalog under
-a new ID without rewriting objects. SQLite `inspect` and `verify` are offline;
+a new ID without rewriting objects. SQLite `status` and `verify` are offline;
 PostgreSQL supports online inspection and verification with allocated S3 budget.
-Standalone `archive` and `gateway` reject both service catalog types.
+The JSON v2 catalog and its commands were removed;
+[ADR 0017](adr/0017-remove-json-v2.md) gives the migration path.
 
 Both service writers rotate bounded packs within one logical window and publish
-zero packs for a verified empty window; the retained JSON v2 writer emits one pack
-per window. [Capacity preflight](preflight.md) sizes the shared service pipeline
+zero packs for a verified empty window. [Capacity preflight](preflight.md) sizes the shared service pipeline
 without opening a catalog or object store.
 
-The following HTTP API belongs only to the legacy JSON v2 catalog. `serve` has no
-catalog HTTP listener. Catalog HTTP is an internal API for trusted networks, not a
-public VM API.
-
-| HTTP API | Behavior and errors |
-| --- | --- |
-| `GET /v1/catalog` | Authoritative snapshot. Missing/corrupt state or I/O failure: 503; token mismatch: 401. Clients validate ID, generation, and contract. |
-| `POST /v1/catalog/commit` | Validates JSON `expected_generation` and `manifest` for generation CAS. Conflict: 409; invalid publication: 400; durability/I/O failure: 503. |
-| Other paths or methods | 404/405. No fallback to a conditional S3 API. |
-
-The service sets `Cache-Control: no-store`; clients request no caching and reject redirects. A shared token provides coarse read/write access, not public multitenant administration or RBAC. The local adapter is for development and same-host testing. It is not a persistent rollback-detection substitute for the remote client's observed-generation checks.
+vmtier has no catalog HTTP API. `serve` reads and writes its catalog directly.
 
 The target Sakura deployment assumes conditional PUT is unavailable; exhaustive conditional-header behavior has not been demonstrated from public documentation. The [API documentation](https://manual.sakura.ad.jp/cloud/objectstorage/api.html) describes MD5 validation. Following the [2026-04-09 announcement](https://cloud.sakura.ad.jp/news/2026/04/09/objectstorage-checksum/), an old SDK is not recommended as a workaround for superseded restrictions. vmtier independently uses SHA-256 for content verification.
 
-The catalog HTTP adapter remembers observed generations within its process and
-rejects generation rollback or changed content at the same generation. Rollback
-detection across complete restarts and consistency among independently restored
-authorities are not guaranteed. SQLite and JSON v2 do not provide automatic HA.
+SQLite does not provide automatic HA.
 PostgreSQL HA relies on the [configured replication, promotion, and fencing
 policy](ha-deployment.md); neither database replicas nor independent catalogs
 should be treated as interchangeable stale authorities. SQLite restore requires
-a new catalog ID. See [legacy operations](legacy-json-v2.md) for HTTP bearer
-authentication and TLS proxy deployment.
+a new catalog ID.
 
 ## Scope of executed validation
 
-The native pack-to-gateway-to-stock-vmselect spike and exact comparisons after rebuilding Hot with recent-only data succeeded in the original architecture. Historical all-S3 catalog results remain separate. The [MVP validation report](validation.md) records the legacy independent catalog and restricted S3 proxy results. The [SQLite foundation report](sqlite-catalog-validation.md) covers the original repository and offline tools; [service validation](serve-validation.md) records runtime checks separately. Earlier results do not establish that later implementations passed the same scenarios.
+The native pack-to-gateway-to-stock-vmselect spike and exact comparisons after rebuilding Hot with recent-only data succeeded in the original architecture. Historical all-S3 catalog results remain separate. The [MVP validation report](validation.md) records the results of the removed JSON v2 catalog and the restricted S3 proxy. The [SQLite foundation report](sqlite-catalog-validation.md) covers the original repository and offline tools; [service validation](serve-validation.md) records runtime checks separately. Earlier results do not establish that later implementations passed the same scenarios.
 
 Differential tests normalize label/series ordering, compare timestamps and values without tolerance, disable result caches, and use 1ms deduplication on both sides. They provide evidence for the fixture, not every MetricsQL function, cardinality, or VM release. Local S3 test doubles and the restriction proxy do not establish real Sakura/AWS IAM, SigV4 authentication, consistency SLAs, durability, or performance.
 

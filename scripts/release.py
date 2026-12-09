@@ -39,6 +39,7 @@ ROOT_LICENSE = re.compile(r'^(licen[cs]e|copying)([.-][a-z0-9.-]*)?$', re.IGNORE
 SOURCE_SUFFIXES = {'.c', '.cc', '.cpp', '.go', '.h', '.java', '.js', '.json', '.mod', '.py', '.rs', '.s', '.sh',
                    '.sum', '.toml', '.ts', '.yaml', '.yml'}
 TOP_LEVEL_FILES = ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md')
+README_IMAGES = ('docs/images/storage-overview.svg', 'docs/images/service-architecture.svg')
 TOOLCHAIN_NOTICES = {'licenses/go/LICENSE': 'go-LICENSE', 'licenses/go/PATENTS': 'go-PATENTS',
                      'licenses/go/runtime-memmove_amd64.s-NOTICE': 'go-memmove_amd64-NOTICE'}
 MUSL_NOTICE = 'licenses/musl/COPYRIGHT'
@@ -540,9 +541,9 @@ def package(version, commit, source_date_epoch, base_image, src, out, modcache, 
     shutil.copy2(out / 'vmtier', stage / 'vmtier')
     for name in TOP_LEVEL_FILES:
         shutil.copyfile(src / name, stage / name)
-    for example in EXAMPLES:
-        (stage / example).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src / example, stage / example)
+    for name in (*README_IMAGES, *EXAMPLES):
+        (stage / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src / name, stage / name)
     shutil.copyfile(out / 'go-version-m.txt', stage / 'go-version-m.txt')
     for target, name in TOOLCHAIN_NOTICES.items():
         (stage / target).parent.mkdir(parents=True, exist_ok=True)
@@ -662,7 +663,8 @@ def smoke(args):
         build_record = json.loads((root / 'BUILD.json').read_text())
         if build_record != published:
             raise ReleaseError('packaged BUILD.json differs from the published build record')
-        required = [*TOP_LEVEL_FILES, *EXAMPLES, 'sbom.cdx.json', 'go-version-m.txt', *build_record['notices'],
+        required = [*TOP_LEVEL_FILES, *README_IMAGES, *EXAMPLES, 'sbom.cdx.json', 'go-version-m.txt',
+                    *build_record['notices'],
                     *(n for m in build_record['modules'] for n in m['notices'])]
         missing = [name for name in required if not (root / name).is_file()]
         if missing:
@@ -684,19 +686,20 @@ def smoke(args):
                   'hot_retention': '240h', 'lateness': '30m', 'safety_margin': '30m', 'window': '1h',
                   'lateness_enforced': True, 'coverage_start_ms': 3600000}
         write_json(tmp / 'config.json', config)
-        run([binary, 'catalog-init', '-backend', 'sqlite', '-config', tmp / 'config.json', '-path', catalog,
-             '-id', 'release-smoke'])
-        status = json.loads(run([binary, 'catalog-inspect', '-path', catalog, '-id', 'release-smoke'], capture=True))
+        run([binary, 'catalog', 'init', '-config', tmp / 'config.json'])
+        status = json.loads(run([binary, 'status', '-config', tmp / 'config.json'], capture=True))
         if status.get('id') != 'release-smoke' or status.get('generation') != 0:
             raise ReleaseError(f'unexpected SQLite catalog status {status}')
         # A current catalog upgrades as a no-op that verifies and prints its state.
-        upgraded = json.loads(run([binary, 'catalog-upgrade', '-path', catalog, '-id', 'release-smoke'], capture=True))
+        upgraded = json.loads(run([binary, 'catalog', 'upgrade', '-config', tmp / 'config.json'], capture=True))
         if upgraded != status:
-            raise ReleaseError(f'catalog-upgrade changed a current SQLite catalog: {upgraded}')
+            raise ReleaseError(f'catalog upgrade changed a current SQLite catalog: {upgraded}')
         write_json(tmp / 'grown.json', {**config, 'tenants': ['1:2', '3:4']})
-        grown = json.loads(run([binary, 'catalog-add-streams', '-config', tmp / 'grown.json'], capture=True))
+        grown = json.loads(run([binary, 'catalog', 'add-streams', '-config', tmp / 'grown.json'], capture=True))
         if [s.get('tenant') for s in grown.get('added', [])] != ['3:4'] or len(grown['status'].get('coverage', [])) != 2:
-            raise ReleaseError(f'unexpected catalog-add-streams result {grown}')
+            raise ReleaseError(f'unexpected catalog add-streams result {grown}')
+        if json.loads(run([binary, 'status', '-config', tmp / 'grown.json'], capture=True)) != grown['status']:
+            raise ReleaseError('status differs from the catalog status that add-streams printed')
         compacted = json.loads(run([binary, 'compact', '-config', tmp / 'grown.json', '-window', '2h', '-min-age', '0s'], capture=True))
         if compacted.get('spans') != 0 or compacted.get('replaced_windows') != 0:
             raise ReleaseError(f'unexpected compact result on empty catalog {compacted}')

@@ -18,8 +18,7 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-// SQLite owns one local catalog for its lifetime. It deliberately does not
-// implement the MVP's whole-manifest Store interface.
+// SQLite owns one local catalog for its lifetime.
 type SQLite struct {
 	db       *sql.DB
 	dir      string
@@ -379,7 +378,7 @@ func readSQLiteStatusVersion(ctx context.Context, q sqliteQueryer, expectedID st
 	if err != nil {
 		return out, fmt.Errorf("read initialized SQLite catalog: %w", err)
 	}
-	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog-upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM coverage ORDER BY tenant,source_id`)
@@ -409,12 +408,6 @@ func (s *SQLite) Status(ctx context.Context) (SQLiteStatus, error) {
 // Every referenced key must have been recorded with RecordPendingObjects and
 // not claimed by garbage collection; publication consumes those records.
 func (s *SQLite) PublishWindow(ctx context.Context, expected uint64, p Publication) (uint64, error) {
-	return s.publish(ctx, expected, p, true)
-}
-
-// publish commits a window. Imports of objects that existing catalogs already
-// reference do not consume pending records.
-func (s *SQLite) publish(ctx context.Context, expected uint64, p Publication, consumePending bool) (uint64, error) {
 	if expected > math.MaxInt64 {
 		return 0, errors.New("expected generation exceeds SQLite integer range")
 	}
@@ -443,7 +436,7 @@ func (s *SQLite) publish(ctx context.Context, expected uint64, p Publication, co
 		return 0, err
 	}
 	next := state.Generation + 1
-	if err = writeSQLitePublication(ctx, tx, p, next, digest, consumePending); err != nil {
+	if err = writeSQLitePublication(ctx, tx, p, next, digest); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -484,10 +477,10 @@ func checkSQLitePublishPreconditions(ctx context.Context, tx *sql.Tx, state Stat
 	return nil
 }
 
-func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next uint64, digest string, consumePending bool) error {
+func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next uint64, digest string) error {
 	for _, ref := range p.Packs {
 		for _, key := range []string{ref.DataKey, ref.IndexKey} {
-			if err := useSQLiteObjectKey(ctx, tx, key, consumePending); err != nil {
+			if err := useSQLiteObjectKey(ctx, tx, key); err != nil {
 				return err
 			}
 		}
@@ -514,18 +507,15 @@ func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next
 	return err
 }
 
-// useSQLiteObjectKey refuses a key that a published pack references and, with
-// consumePending, consumes its pending record, which must exist unclaimed.
-func useSQLiteObjectKey(ctx context.Context, tx *sql.Tx, key string, consumePending bool) error {
+// useSQLiteObjectKey refuses a key that a published pack references and
+// consumes its pending record, which must exist unclaimed.
+func useSQLiteObjectKey(ctx context.Context, tx *sql.Tx, key string) error {
 	var used bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packs WHERE data_key=? OR index_key=?)`, key, key).Scan(&used); err != nil {
 		return err
 	}
 	if used {
 		return fmt.Errorf("%w: published object key cannot be reused", ErrInvalidPublication)
-	}
-	if !consumePending {
-		return nil
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM pending_objects WHERE object_key=? AND state=?`, key, pendingState)
 	if err != nil {

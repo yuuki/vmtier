@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="454" viewBox="0 0 1160 454" role="img" aria-labelledby="title desc">
+  <title id="title">Hot and Cold metrics through one query endpoint</title>
+  <desc id="desc">Stock vmselect queries Hot vmstorage and the Cold gateway. The archiver copies eligible Hot samples to S3-compatible storage.</desc>
+  <defs>
+    <marker id="query-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0l7 3.5L0 7z" fill="#acbed6"/>
+    </marker>
+    <marker id="archive-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0l7 3.5L0 7z" fill="#f2b470"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="454" rx="20" fill="#101a2a"/>
+  <g fill="none" stroke="#acbed6" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#query-arrow)">
+    <path d="M580 137v27H280v50"/>
+    <path d="M580 137v27h300v50"/>
+  </g>
+  <g fill="none" stroke="#f2b470" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#archive-arrow)">
+    <path d="M280 319v72h121"/>
+    <path d="M759 391h121v-66"/>
+  </g>
+
+  <g font-family="DejaVu Sans, Arial, sans-serif">
+    <g text-anchor="middle">
+      <rect x="370" y="35" width="420" height="102" rx="12" fill="#1d2d43" stroke="#5d7695" stroke-width="2"/>
+      <text x="580" y="80" fill="#f5f8fc" font-size="31" font-weight="700">Stock vmselect</text>
+      <text x="580" y="111" fill="#cad7e7" font-size="21">One MetricsQL query endpoint</text>
+      <text x="295" y="198" fill="#cad7e7" font-size="19" text-anchor="start">Hot reads</text>
+      <text x="895" y="198" fill="#cad7e7" font-size="19" text-anchor="start">Cold reads via vmtier</text>
+    </g>
+
+    <rect x="70" y="220" width="420" height="99" rx="12" fill="#322635" stroke="#a77a67" stroke-width="2"/>
+    <text x="94" y="253" fill="#ffc48e" font-size="17" font-weight="700" letter-spacing="2">HOT</text>
+    <text x="94" y="289" fill="#f5f8fc" font-size="25" font-weight="700">Stock vmstorage</text>
+    <text x="466" y="253" fill="#e3cbca" font-size="19" text-anchor="end">Recent samples</text>
+
+    <rect x="670" y="220" width="420" height="99" rx="12" fill="#172e43" stroke="#5f98ba" stroke-width="2"/>
+    <text x="694" y="253" fill="#9edcff" font-size="17" font-weight="700" letter-spacing="2">COLD</text>
+    <text x="694" y="289" fill="#f5f8fc" font-size="25" font-weight="700">S3-compatible storage</text>
+    <text x="1066" y="253" fill="#c4deed" font-size="19" text-anchor="end">Archived samples</text>
+
+    <rect x="407" y="351" width="346" height="80" rx="12" fill="#243246" stroke="#a5866b" stroke-width="2"/>
+    <text x="580" y="385" fill="#f5f8fc" font-size="24" font-weight="700" text-anchor="middle">vmtier archiver</text>
+    <text x="580" y="412" fill="#e8d5c2" font-size="19" text-anchor="middle">Copy and verify older samples</text>
+  </g>
+</svg>

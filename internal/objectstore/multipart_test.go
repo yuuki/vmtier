@@ -715,7 +715,7 @@ func TestS3BudgetCoversMultipartCreatePartsRetriesCompleteAndAbort(t *testing.T)
 }
 
 // TestMultipartMeasurement compares single-PUT and multipart upload under a
-// transient 503 failure at 75% transfer, recording the numbers cited in ADR 0016.
+// transient 503 failure at 75% transfer, recording the numbers cited in ADR 0018.
 // Set VMTIER_MEASURE_MULTIPART=1 to run the full 8..64 MiB matrix.
 func TestMultipartMeasurement(t *testing.T) {
 	sizes := []int{16}

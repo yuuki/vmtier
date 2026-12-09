@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -20,7 +19,6 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
-	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
@@ -48,7 +46,6 @@ type Config struct {
 
 type Result struct {
 	CommittedWindows int    `json:"committed_windows"`
-	SkippedWindows   int    `json:"skipped_windows"`
 	Entries          int    `json:"entries"`
 	Samples          uint64 `json:"samples"`
 	Bytes            int64  `json:"bytes"`
@@ -157,133 +154,6 @@ func (c Config) validateSources() error {
 	return nil
 }
 
-// Run commits each full window atomically across every configured tenant/source.
-// A retry resumes from catalog state; uploaded but unpublished objects are safe
-// orphans. A conflicting writer causes an error, never a blind retry/overwrite.
-func Run(ctx context.Context, blobs objectstore.BlobStore, catalogs catalog.Store, cfg Config, now time.Time) (*Result, error) {
-	// now is the time at entry: loading the catalog counts as elapsed time.
-	runStart := time.Now()
-	if err := cfg.validateConfig(); err != nil {
-		return nil, err
-	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 2 * time.Minute}
-	}
-	if cfg.MaxSamples == 0 {
-		cfg.MaxSamples = 5000000
-	}
-	out := &Result{}
-	m, generation, err := catalog.Load(ctx, catalogs)
-	if err != nil {
-		return nil, err
-	}
-	if err = validateTopology(m, cfg); err != nil {
-		return nil, err
-	}
-	run := archiveRun{blobs: blobs, catalogs: catalogs, cfg: cfg, now: now, runStart: runStart, m: m, generation: generation, out: out}
-	window := cfg.Window.Milliseconds()
-	for start := cfg.StartMS; start < cfg.EndMS; {
-		end := start + window
-		if end < start || end > cfg.EndMS {
-			end = cfg.EndMS
-		}
-		committed, e := existingWindow(m, cfg, start, end)
-		if e != nil {
-			return out, e
-		}
-		if committed {
-			out.SkippedWindows++
-			start = end
-			continue
-		}
-		if err = run.commitWindow(ctx, start, end); err != nil {
-			return out, err
-		}
-		start = end
-	}
-	return out, nil
-}
-
-// archiveRun carries the catalog state and result of one Run across windows.
-type archiveRun struct {
-	blobs      objectstore.BlobStore
-	catalogs   catalog.Store
-	cfg        Config
-	now        time.Time
-	runStart   time.Time
-	m          *catalog.Manifest
-	generation uint64
-	out        *Result
-}
-
-// clock re-evaluates wall time for a long-running archive. Tests use a fixed
-// initial clock plus real elapsed duration, rather than a way to bypass retention.
-func (r *archiveRun) clock() time.Time { return r.now.Add(time.Since(r.runStart)) }
-
-// commitWindow verifies and uploads every tenant/source stream of one window,
-// then publishes them in a single catalog commit.
-func (r *archiveRun) commitWindow(ctx context.Context, start, end int64) error {
-	if err := r.cfg.validateTime(start, end, r.clock()); err != nil {
-		return err
-	}
-	entries, err := r.uploadWindow(ctx, start, end)
-	if err != nil {
-		return err
-	}
-	if start <= r.clock().UnixMilli()-r.cfg.Retention.Milliseconds()+r.cfg.SafetyMargin.Milliseconds() {
-		return errors.New("retention safety margin elapsed before commit")
-	}
-	if err = hook(r.cfg, "verified"); err != nil {
-		return err
-	}
-	r.m.Entries = append(r.m.Entries, entries...)
-	r.generation, err = catalog.Commit(ctx, r.catalogs, r.m, r.generation)
-	if err != nil {
-		return fmt.Errorf("catalog commit: %w", err)
-	}
-	r.out.CommittedWindows++
-	r.out.Entries += len(entries)
-	slog.Info("archive window committed", "start_ms", start, "end_ms", end, "generation", r.m.Generation)
-	return hook(r.cfg, "committed")
-}
-
-// uploadWindow returns the catalog entries of the verified and uploaded packs
-// of every tenant/source stream of one window.
-func (r *archiveRun) uploadWindow(ctx context.Context, start, end int64) ([]catalog.Entry, error) {
-	cfg := r.cfg
-	entries := make([]catalog.Entry, 0, len(cfg.Sources)*len(cfg.Tenants))
-	slog.Info("archive window selected", "start_ms", start, "end_ms", end, "sources", len(cfg.Sources), "tenants", len(cfg.Tenants))
-	for _, tn := range cfg.Tenants {
-		tenant, _ := pack.ParseTenant(tn)
-		for _, source := range cfg.Sources {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			entry, err := r.uploadStream(ctx, source, tenant, start, end)
-			if err != nil {
-				return nil, err
-			}
-			entries = append(entries, entry)
-		}
-	}
-	return entries, nil
-}
-
-func (r *archiveRun) uploadStream(ctx context.Context, source Source, tenant pack.Tenant, start, end int64) (catalog.Entry, error) {
-	idx, data, samples, err := verifiedExport(ctx, r.cfg, source, tenant, start, end)
-	if err != nil {
-		return catalog.Entry{}, err
-	}
-	// The JSON v2 catalog has no object ledger, so its orphans are not recorded.
-	ref, err := uploadPack(ctx, r.blobs, packLedgerHooks{}, r.cfg, idx, data)
-	if err != nil {
-		return catalog.Entry{}, err
-	}
-	r.out.Samples += samples
-	r.out.Bytes += ref.DataBytes + ref.IndexBytes
-	return catalog.Entry{Tenant: tenant.String(), Start: start, End: end, SourceID: source.ID, IndexKey: ref.IndexKey, DataKey: ref.DataKey, IndexSHA256: ref.IndexSHA256, SourceFingerprint: pack.Sum([]byte(strings.TrimRight(source.URL, "/")))}, nil
-}
-
 func hook(c Config, stage string) error {
 	if c.Hook != nil {
 		return c.Hook(stage)
@@ -303,50 +173,6 @@ func archiveContract(c Config) catalog.Contract {
 	sort.Strings(contract.Tenants)
 	sort.Slice(contract.Sources, func(i, j int) bool { return contract.Sources[i].ID < contract.Sources[j].ID })
 	return contract
-}
-
-func validateTopology(m *catalog.Manifest, c Config) error {
-	contract := archiveContract(c)
-	if m.Generation == 0 {
-		if len(m.Entries) != 0 {
-			return errors.New("unpublished catalog contains entries")
-		}
-		m.Contract = contract
-		return nil
-	}
-	if !catalog.EqualContract(m.Contract, contract) {
-		return errors.New("catalog contract differs: coverage origin/window/dedup/age/lateness/tenant/source topology changes require explicit migration")
-	}
-	return nil
-}
-
-func existingWindow(m *catalog.Manifest, c Config, start, end int64) (bool, error) {
-	tenants := map[string]bool{}
-	for _, s := range c.Tenants {
-		t, _ := pack.ParseTenant(s)
-		tenants[t.String()] = true
-	}
-	seen := map[string]bool{}
-	for _, e := range m.Entries {
-		if !tenants[e.Tenant] || e.End <= start || e.Start >= end {
-			continue
-		}
-		if e.Start != start || e.End != end {
-			return false, errors.New("archive window overlaps committed coverage; changing window alignment or backfill is unsupported")
-		}
-		key := e.Tenant + "\x00" + e.SourceID
-		if seen[key] {
-			return false, errors.New("duplicate catalog entry")
-		}
-		seen[key] = true
-	}
-	if len(seen) == 0 {
-		return false, nil
-	}
-	if len(seen) != len(c.Tenants)*len(c.Sources) {
-		return false, errors.New("incomplete committed source/tenant window; refuse coverage advance")
-	}
-	return true, nil
 }
 
 func endpoint(source Source, t pack.Tenant, path string, q url.Values) string {
@@ -382,15 +208,6 @@ func openNativeExport(ctx context.Context, c Config, s Source, t pack.Tenant, st
 		return nil, errors.New("unexpected native export content type")
 	}
 	return resp, nil
-}
-
-func export(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*pack.Index, []byte, error) {
-	resp, err := openNativeExport(ctx, c, s, t, start, end)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	return pack.Build(resp.Body, t, start, end, c.PackLimits)
 }
 
 type count struct{ normal, stale int }
@@ -436,32 +253,6 @@ func deduplicateSeries(rows []sample) []sample {
 	return rows
 }
 
-func extractSamples(idx *pack.Index, data []byte, limit int) (map[string][]sample, error) {
-	out := map[string][]sample{}
-	total := 0
-	for si, s := range idx.Series {
-		var rows []sample
-		for bi, b := range s.Blocks {
-			ts, vs, ok, err := loadBlockRows(idx, si, bi, data[b.Offset:b.Offset+b.Length], idx.Start, idx.End)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
-			total += len(ts)
-			if total > limit {
-				return nil, errors.New("archive sample verification limit exceeded; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
-			}
-			if rows, err = appendSamples(rows, ts, vs); err != nil {
-				return nil, err
-			}
-		}
-		key, _ := json.Marshal(s.Labels)
-		out[string(key)] = deduplicateSeries(rows)
-	}
-	return out, nil
-}
 func countsOf(samples map[string][]sample) map[string]count {
 	out := map[string]count{}
 	for key, rows := range samples {
@@ -476,13 +267,6 @@ func countsOf(samples map[string][]sample) map[string]count {
 		out[key] = n
 	}
 	return out
-}
-func sampleCounts(idx *pack.Index, data []byte, limit int) (map[string]count, error) {
-	rows, e := extractSamples(idx, data, limit)
-	if e != nil {
-		return nil, e
-	}
-	return countsOf(rows), nil
 }
 
 // rawTimestamp parses the fixed decimal seconds emitted by the pinned VM

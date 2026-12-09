@@ -10,11 +10,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/encoding"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
-	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -76,38 +74,12 @@ func adjacentNamedFixture(t *testing.T, count, rows int, extraLabel string) (*Re
 	if err != nil {
 		t.Fatal(err)
 	}
-	index, err := pack.MarshalIndex(idx, pack.Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	blobs, err := objectstore.NewLocal(t.TempDir(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = blobs.Close() })
-	prefix := "tenants/1:2/attempts/0123456789abcdef0123456789abcdef/"
-	entry := catalog.Entry{Tenant: "1:2", Start: 0, End: 100, SourceID: "hot", SourceFingerprint: fp,
-		DataKey: prefix + "data.pack", IndexKey: prefix + "index.json", IndexSHA256: pack.Sum(index)}
-	if err := blobs.Put(ctx, entry.DataKey, data); err != nil {
-		t.Fatal(err)
-	}
-	if err := blobs.Put(ctx, entry.IndexKey, index); err != nil {
-		t.Fatal(err)
-	}
-	authority := newAuthority(t)
-	m, gen, err := catalog.Load(ctx, authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	age := 100 * 365 * 24 * time.Hour
-	m.Contract = catalog.Contract{CoverageStart: 0, WindowMS: 100, DedupMS: 1, AgeMS: age.Milliseconds(), Tenants: []string{"1:2"}, Sources: []catalog.Source{{ID: "hot", Fingerprint: fp}}}
-	m.Entries = []catalog.Entry{entry}
-	if _, err := catalog.Commit(ctx, authority, m, gen); err != nil {
-		t.Fatal(err)
-	}
-	store := &recordingRanges{BlobStore: blobs}
-	reader := &Reader{Store: store, CatalogStore: authority, Tenants: map[string]bool{"1:2": true}, Sources: []string{"hot"}, SourceFingerprints: map[string]string{"hot": fp}, DedupMS: 1, Age: age, Window: 100 * time.Millisecond, MaxQueryBytes: 128 << 20}
-	return reader, store, idx, int64(len(index))
+	f := newFixture(t, longAge, []string{"1:2"}, []string{"hot"})
+	ref := putPack(t, f.blobs, "1:2", idx, data)
+	publish(t, f.db, "1:2", "hot", 0, ref)
+	store := &recordingRanges{BlobStore: f.blobs}
+	f.reader.Store, f.reader.MaxQueryBytes, f.reader.CacheBytes = store, 128<<20, 0
+	return f.reader, store, idx, ref.IndexBytes
 }
 
 func TestAdjacentRangesSamplesAndMetadata(t *testing.T) {

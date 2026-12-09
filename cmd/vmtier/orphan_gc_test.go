@@ -18,6 +18,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 )
 
@@ -103,9 +104,9 @@ func TestSQLiteCLIUpgradeAddsObjectLedger(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
 	root := t.TempDir()
-	_, file := sqliteCLIConfig(t, root, true)
-	dir := filepath.Join(root, "sqlite")
-	if err := run([]string{"catalog-init", "-backend", "sqlite", "-config", file, "-path", dir, "-id", "sqlite-1"}); err != nil {
+	c, _ := sqliteCLIConfig(t, root, true)
+	file, dir := sqliteCatalogConfig(t, root, c, "sqlite", "sqlite-1")
+	if err := run([]string{"catalog", "init", "-config", file}); err != nil {
 		t.Fatal(err)
 	}
 	// Reconstruct the schema 1 shape of an earlier release.
@@ -117,21 +118,25 @@ func TestSQLiteCLIUpgradeAddsObjectLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if err := run([]string{"catalog-inspect", "-path", dir, "-id", "sqlite-1"}); err == nil || !strings.Contains(err.Error(), "catalog-upgrade") {
+	if err := run([]string{"status", "-config", file}); err == nil || !strings.Contains(err.Error(), "catalog upgrade") {
 		t.Fatalf("schema 1 opened without an upgrade: %v", err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := run([]string{"catalog-upgrade", "-path", dir, "-id", "sqlite-1"}); err != nil {
+		if err := run([]string{"catalog", "upgrade", "-config", file}); err != nil {
 			t.Fatalf("upgrade %d: %v", i, err)
 		}
 	}
-	if err := run([]string{"catalog-inspect", "-path", dir, "-id", "sqlite-1"}); err != nil {
+	if err := run([]string{"status", "-config", file}); err != nil {
 		t.Fatal(err)
 	}
+	other := c
+	other.Catalog = config.Catalog{Type: "sqlite", Path: dir, ID: "other"}
+	otherFile := filepath.Join(root, "other.json")
+	writeCLIConfig(t, otherFile, other)
 	for _, args := range [][]string{
-		{"catalog-upgrade", "-path", dir},
-		{"catalog-upgrade", "-path", dir, "-id", "other"},
-		{"catalog-upgrade", "-backend", "mysql", "-path", dir, "-id", "sqlite-1"},
+		{"catalog", "upgrade"},
+		{"catalog", "upgrade", "-config", otherFile},
+		{"catalog", "upgrade", "-config", file, "-id", "sqlite-1"},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("accepted %v", args)

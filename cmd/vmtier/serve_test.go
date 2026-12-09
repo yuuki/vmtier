@@ -23,10 +23,6 @@ func TestServeRequiresInitializedPinnedSQLite(t *testing.T) {
 	root := t.TempDir()
 	c, _ := sqliteCLIConfig(t, root, true)
 	ctx := context.Background()
-	if err := runServe(ctx, &c, "invalid", "invalid"); err == nil || !strings.Contains(err.Error(), "catalog.type=sqlite") {
-		t.Fatalf("legacy catalog accepted: %v", err)
-	}
-	c.Catalog.Type = "sqlite"
 	c.Catalog.Path = filepath.Join(root, "sqlite")
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)

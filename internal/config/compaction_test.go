@@ -118,15 +118,6 @@ func TestValidateCompactionConfig(t *testing.T) {
 			mutate: func(c *Config) { c.Service.OrphanGCMinAge = "5m" },
 			want:   "at least 10m",
 		},
-		{
-			name: "json-catalog-rejected",
-			mutate: func(c *Config) {
-				c.Catalog.Type = "local"
-				c.Service.OrphanGCInterval = ""
-				c.Service.OrphanGCMinAge = ""
-			},
-			want: "requires a SQLite or PostgreSQL catalog",
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

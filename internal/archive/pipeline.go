@@ -200,27 +200,11 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// verifiedExport exports one window as a single pack and verifies it.
-func verifiedExport(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64) (*pack.Index, []byte, uint64, error) {
-	idx, data, err := export(ctx, cfg, source, tenant, start, end)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
-	}
-	samples, err := extractSamples(idx, data, cfg.MaxSamples)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	total, err := verifySamples(ctx, cfg, source, tenant, start, end, samples)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return idx, data, total, nil
-}
-
 // A fresh attempt namespace prevents a retry from modifying published objects.
-// A non-nil recordPending runs before the first PUT, outside any catalog
+// hooks.recordPending runs before the first PUT, outside any catalog
 // transaction, with the exact lengths that the PUTs will store. When multipart
-// upload is used, recordUpload records the S3 upload ID before the first part.
+// upload is used, hooks.recordUpload records the S3 upload ID before the first
+// part.
 func uploadPack(ctx context.Context, blobs objectstore.BlobStore, hooks packLedgerHooks, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, error) {
 	ref, _, _, err := uploadPackReadBack(ctx, blobs, hooks, cfg, idx, data)
 	return ref, err
@@ -258,10 +242,11 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks 
 		DataSHA256: pack.Sum(data), IndexSHA256: pack.Sum(indexData),
 		DataBytes: int64(len(data)), IndexBytes: int64(len(indexData)),
 	}
-	if hooks.recordPending != nil {
-		if err = hooks.recordPending(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {
-			return ref, nil, nil, fmt.Errorf("record pending objects: %w", err)
-		}
+	if hooks.recordPending == nil {
+		return ref, nil, nil, errors.New("record pending objects: missing object ledger")
+	}
+	if err = hooks.recordPending(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {
+		return ref, nil, nil, fmt.Errorf("record pending objects: %w", err)
 	}
 	if err = putObject(ctx, blobs, hooks.recordUpload, ref.DataKey, data); err != nil {
 		return ref, nil, nil, fmt.Errorf("upload payload: %w", err)

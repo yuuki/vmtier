@@ -5,8 +5,6 @@ boundaries. Start with [getting started](getting-started.md), the
 [SQLite service](serve.md), or the [PostgreSQL service](postgres-catalog.md).
 For multiple gateways, database failover, and archiver fencing, follow
 [HA deployment](ha-deployment.md).
-Separate catalog/archiver/gateway commands and manual JSON state recovery belong
-to the [legacy JSON v2 guide](legacy-json-v2.md).
 
 ## Deployment requirements
 
@@ -16,12 +14,12 @@ For PostgreSQL, use a stable writable-primary endpoint, shared S3, and one logic
 redundant Cold RPC endpoint. The database lease fences archiver publication; the
 operator must separately enforce database-primary fencing and the maximum number
 of S3 clients sharing the configured budget. Keep RPC and HTTP listeners on a
-trusted network with access controls and TLS termination as appropriate. Neither
-service backend exposes a catalog HTTP mutation API.
+trusted network with access controls and TLS termination as appropriate. vmtier
+has no catalog HTTP API.
 
 Archive sources must be Hot-only stock vmselect endpoints covering all Hot shards.
 Keep tenant IDs, source IDs/URLs, and shard topology stable; tenants and sources
-can only be added, with [`catalog-add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
+can only be added, with [`catalog add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
 bound on every ingestion path, measured until the sample is searchable in Hot
 ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)),
 before setting `lateness_enforced=true`. Block
@@ -44,7 +42,7 @@ cannot recover missing object bytes or expired source data. Compare Cold-only
 and Hot/Cold boundary queries before cutover; see [recovery evidence](recovery-validation.md)
 for the tested scenarios and their limits.
 
-PostgreSQL `inspect` and `verify` can run online. Reserve an S3 budget share for
+PostgreSQL `status` and `verify` can run online. Reserve an S3 budget share for
 verification; it checks the initially observed coverage while archiving can
 continue. Use PostgreSQL native backups and WAL/PITR, test restoration, and fence
 the old authority before promoting or switching databases. Database replication
@@ -58,7 +56,7 @@ The deployment requirement assumes conditional PUT is unavailable on Sakura Obje
 
 The adapter sends Content-MD5 in line with the checksum scope in the [official API documentation](https://manual.sakura.ad.jp/cloud/objectstorage/api.html). It independently verifies stored content with read-back GET and SHA-256. The [April 9, 2026 announcement](https://cloud.sakura.ad.jp/news/2026/04/09/objectstorage-checksum/) reports removal of earlier SDK checksum compatibility restrictions; an older AWS SDK is not a deployment requirement.
 
-The documented bucket limits are 100 requests/second and 100 concurrent requests for the [standard plan](https://manual.sakura.ad.jp/cloud/objectstorage/about.html), and 10 requests/second with one concurrent request for the [archive plan](https://manual.sakura.ad.jp/cloud/objectstorage/archiveplan.html). The legacy separate-process MVP cannot share a bucket request budget across gateways and archivers. The SQLite `serve` runtime now shares one paced budget across archival, reads, metadata, verification, and every SDK retry attempt, defaulting to 80 requests/second, eight in flight, and 64 queued requests. An archive-plan candidate is eight requests/second, one in flight, and 64 queued; it remains unqualified on the actual provider. All clients using the bucket must fit the aggregate provider limits; a dedicated prefix alone does not isolate them.
+The documented bucket limits are 100 requests/second and 100 concurrent requests for the [standard plan](https://manual.sakura.ad.jp/cloud/objectstorage/about.html), and 10 requests/second with one concurrent request for the [archive plan](https://manual.sakura.ad.jp/cloud/objectstorage/archiveplan.html). The SQLite `serve` runtime shares one paced budget across archival, reads, metadata, verification, and every SDK retry attempt, defaulting to 80 requests/second, eight in flight, and 64 queued requests. An archive-plan candidate is eight requests/second, one in flight, and 64 queued; it remains unqualified on the actual provider. All clients using the bucket must fit the aggregate provider limits; a dedicated prefix alone does not isolate them.
 
 For PostgreSQL, the configured S3 totals are aggregate budgets divided by
 `service.max_replicas`. Include rolling replacements and online verification in
@@ -66,7 +64,7 @@ that maximum; static allocation does not discover or exclude extra clients. See
 [budget allocation](ha-deployment.md#static-s3-budget-allocation) for rounding, pacing,
 and failure behavior.
 
-No actual Sakura bucket or credentials have been used to validate connectivity, SigV4, visibility after PUT, Range GET, multipart upload behavior and quotas (#15), recovery, or performance. The local Moto backend and proxy that rejects conditional requests and removes ETags approximate these API constraints; they are not service certification. See the [SQLite service example](../examples/serve-sakura.json), [service budget metrics](serve.md), [ADR 0016](adr/0016-s3-multipart-upload.md), and [legacy JSON v2 example](../examples/sakura.json).
+No actual Sakura bucket or credentials have been used to validate connectivity, SigV4, visibility after PUT, Range GET, multipart upload behavior and quotas (#15), recovery, or performance. The local Moto backend and proxy that rejects conditional requests and removes ETags approximate these API constraints; they are not service certification. See the [SQLite service example](../examples/serve-sakura.json), [service budget metrics](serve.md), and [ADR 0018](adr/0018-s3-multipart-upload.md).
 
 ## Monitoring
 
@@ -86,8 +84,7 @@ The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` 
 | `vmtier_cache_hits_total`, `vmtier_cache_misses_total` | Immutable index and block cache activity. |
 | `vmtier_build_info{version,commit,go_version,vm_version}` | Constant 1 identifying the running build; compare `commit` with the release's build record during upgrades. |
 
-For the legacy one-shot archiver, an external scheduler collects structured JSON
-logs, exit code, and standard output. Both service backends expose archive metrics
+Both service backends expose archive metrics
 directly; PostgreSQL also exposes `vmtier_archive_leader` for local lease ownership.
 Metrics also consult the catalog. Monitor catalog health, persistent-disk capacity
 and I/O errors, and backup status separately.
@@ -140,7 +137,7 @@ transaction that changes the windows; restore and the PostgreSQL import
 recompute them from the packs. The totals never block publication, retention or
 a restore. A negative total can only come from a drift; it makes the capacity
 gauges unavailable (`vmtier_catalog_capacity_available 0`) until
-`catalog-upgrade`, run on the current catalog, recomputes the totals in place. The shared five-second scrape context bounds the
+`catalog upgrade`, run on the current catalog, recomputes the totals in place. The shared five-second scrape context bounds the
 observation time. With PostgreSQL, every scraped replica reads the shared
 database. The [catalog-capacity report](catalog-capacity-validation.md) records
 scrape latency and selection contention for its 87,600-window fixture.
@@ -148,10 +145,8 @@ Compare rising failed-window/refusal rates with declining retention headroom
 before increasing workloads or resource limits. These signals do not extend the
 time available to recover an unarchived suffix.
 
-Cache and query-admission/refusal metrics are also available in the retained
-JSON v2 gateway. Catalog capacity totals describe both service backends but not
-the JSON v2 gateway; failed-window metrics also describe the active PostgreSQL
-archiver. The capacity totals are stored in the catalog itself; they do not add
+Catalog capacity totals describe both service backends; failed-window metrics
+also describe the active PostgreSQL archiver. The capacity totals are stored in the catalog itself; they do not add
 an in-memory catalog mirror.
 
 ## Failure and restart behavior

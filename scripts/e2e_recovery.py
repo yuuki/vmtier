@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline cutover/recovery and process-crash checks against stock VM.
+"""Offline backup/restore recovery and process-crash checks against stock VM.
 
 Only disposable loopback processes and local objects are used. The expired-source
 case reconstructs an empty Hot fixture; it is not natural VM retention expiry.
@@ -86,8 +86,9 @@ class RecoverySource:
 
 
 def object_manifest(directory):
-    # Record stat identity as well as content: import must not rewrite identical
-    # bytes either. This is local-fixture evidence, not an S3 LIST recovery path.
+    # Record stat identity as well as content: backup and restore must not
+    # rewrite identical bytes either. This is local-fixture evidence, not an S3
+    # LIST recovery path.
     return {str(path.relative_to(directory)): {
         'bytes': path.stat().st_size, 'mtime_ns': path.stat().st_mtime_ns,
         'inode': path.stat().st_ino, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -174,7 +175,7 @@ class _RecoveryE2ERunner:
                     count += 1
         self.report['differential_checks'][label] = count
 
-    def _seed_clusters_and_json_catalog(self):
+    def _seed_clusters_and_original_catalog(self):
         self.report['provenance'] = provenance()
         self.report['provenance']['harness_sha256']['e2e_recovery.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         self.report['environment'] = {
@@ -208,97 +209,69 @@ class _RecoveryE2ERunner:
             'stock_hot_retention': '30d', 'dedup_interval': '1ms', 'result_cache': 'disabled',
         }
         self.objects = self.work / 'objects'
-        self.json_dir, self.json_id = self.work / 'json-catalog', 'recovery-json-v2'
-        catalog_port = free_port()
-        catalog_url = f'http://127.0.0.1:{catalog_port}'
-        self.command('json-init', ['catalog-init', '-path', self.json_dir, '-id', self.json_id])
-        self.catalog_process = self.procs.start(
-            'json-authority',
-            [self.binary, 'catalog', '-path', self.json_dir, '-id', self.json_id, '-http', f'127.0.0.1:{catalog_port}'],
-            catalog_url + '/v1/catalog')
-        self.cfg = {
+        self.original_dir, self.original_id = self.work / 'original', 'recovery-original-sqlite'
+        self.service_cfg = {
             'store': {'type': 'local', 'path': str(self.objects)},
-            'catalog': {'type': 'http', 'url': catalog_url, 'id': self.json_id},
+            'catalog': {'type': 'sqlite', 'path': str(self.original_dir), 'id': self.original_id},
             'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': self.source.url}],
             'archive_age': f'{age}ms', 'hot_retention': '240h', 'lateness': '30m',
             'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True,
             'coverage_start_ms': self.start, 'service': {'archive_interval': '100ms'},
         }
-        self.json_config = write_config(self.work, 'json-config', self.cfg)
-        self.command('json-archive', ['archive', '-config', self.json_config, '-start', str(self.start), '-end', str(self.boundary)])
-        self.manifest = json.loads(request(catalog_url + '/v1/catalog'))
+        self.original_config = write_config(self.work, 'original-config', self.service_cfg)
+        self.command('catalog-init', ['catalog', 'init', '-config', self.original_config])
 
-    def _verify_json_to_sqlite_cutover(self):
-        old_rpc, old_http = free_port(), free_port()
-        gateway = self.procs.start(
-            'json-gateway',
-            [self.binary, 'gateway', '-config', self.json_config, '-listen', f'127.0.0.1:{old_rpc}', '-http', f'127.0.0.1:{old_http}'],
-            f'http://127.0.0.1:{old_http}/ready')
-        old_cold, old_top = free_port(), free_port()
-        start_select(self.procs, 'json-cold-select', old_cold, [old_rpc])
-        start_select(self.procs, 'json-tiered-select', old_top, self.hot.storage_read + [old_rpc])
-        self.compare_stage('json-before-cutover', old_cold, old_top, self.boundary)
-        before_objects = object_manifest(self.objects)
-        stopped_at = time.monotonic()
-        self.stop(gateway)
-        self.stop(self.catalog_process)
-        # The one-shot writer has completed and both old read/authority owners
-        # are stopped before import. No other process ever writes this directory.
-        self.imported_dir, self.imported_id = self.work / 'imported', 'recovery-imported-sqlite'
-        self.command('catalog-import', ['catalog-import', '-config', self.json_config, '-from', self.json_dir,
-                                        '-path', self.imported_dir, '-id', self.imported_id])
-        self.imported = snapshot(self.imported_dir / 'catalog.db')
-        assert len(self.imported['windows']) == len(self.manifest['entries']) == 6
-        assert all(row['end_ms'] == self.boundary for row in self.imported['coverage'])
-        assert {(row['data_key'], row['index_key']) for row in self.imported['packs']} == {
-            (row['data_key'], row['index_key']) for row in self.manifest['entries']}
-        assert object_manifest(self.objects) == before_objects
-        self.service_cfg = dict(self.cfg, catalog={'type': 'sqlite', 'path': str(self.imported_dir), 'id': self.imported_id})
-        self.imported_config = write_config(self.work, 'imported-config', self.service_cfg)
-        process, rpc, _ = self.start_serve('serve-imported', self.imported_config)
-        cutover_downtime = time.monotonic() - stopped_at
-        assert snapshot(self.imported_dir / 'catalog.db') == self.imported
+    def _verify_original_archive_and_backup(self):
+        # The service archives the three windows that are eligible now for
+        # both tenants; the fourth becomes eligible at next_eligible.
+        process, rpc, _ = self.start_serve('serve-original', self.original_config)
+        self.original = snapshot(self.original_dir / 'catalog.db')
+        assert self.original['state']['generation'] == len(self.original['windows']) == 6
+        assert all(row['end_ms'] == self.boundary for row in self.original['coverage'])
+        assert_stream_totals(self.original['coverage'], self.original['windows'], self.original['packs'])
         cold, top = free_port(), free_port()
-        start_select(self.procs, 'imported-cold-select', cold, [rpc])
-        start_select(self.procs, 'imported-tiered-select', top, self.hot.storage_read + [rpc])
-        self.compare_stage('sqlite-after-cutover', cold, top, self.boundary)
-        assert object_manifest(self.objects) == before_objects
+        start_select(self.procs, 'original-cold-select', cold, [rpc])
+        start_select(self.procs, 'original-tiered-select', top, self.hot.storage_read + [rpc])
+        self.compare_stage('original-before-backup', cold, top, self.boundary)
         self.stop(process)
+        assert snapshot(self.original_dir / 'catalog.db') == self.original
+        before_objects = object_manifest(self.objects)
         self.backup_at = time.time()
         self.backup = self.work / 'backup'
-        self.command('catalog-backup', ['catalog-backup', '-path', self.imported_dir, '-id', self.imported_id, '-out', self.backup])
+        self.command('catalog-backup', ['catalog', 'backup', '-config', self.original_config, '-out', self.backup])
         assert int(time.time() * 1000) < self.next_eligible, 'fixture rollover occurred before the initial backup; increase --rollover-delay'
-        self.report['cutover'] = {
-            'source_id': self.json_id, 'destination_id': self.imported_id,
-            'json_generation': self.manifest['generation'], 'sqlite_generation': self.imported['state']['generation'],
-            'coverage': self.imported['coverage'], 'unchanged_objects': before_objects,
-            'downtime_seconds': cutover_downtime,
-            'old_writer_completed_and_authority_stopped': True,
+        assert object_manifest(self.objects) == before_objects
+        assert snapshot(self.original_dir / 'catalog.db') == self.original
+        self.report['original'] = {
+            'id': self.original_id, 'generation': self.original['state']['generation'],
+            'coverage': self.original['coverage'], 'unchanged_objects': before_objects,
+            'owner_stopped_before_backup': True,
         }
-        self.report['checks'].append('JSON v2 writer/authority stopped; import retains coverage and every object byte/stat; Cold and boundary results match stock reference before/after cutover')
+        self.report['checks'].append('serve archives the eligible windows; Cold and boundary results match stock reference; offline backup of the stopped catalog changes no object byte/stat and no catalog row')
 
     def _verify_backup_restore_and_crash_recovery(self):
-        process, _, http = self.start_serve('serve-original-advancing', self.imported_config)
+        process, _, http = self.start_serve('serve-original-advancing', self.original_config)
         # Poll real time in short increments; the first eligible suffix is one
         # extra hour per tenant, while the archived contract remains unchanged.
         while int(time.time() * 1000) <= self.next_eligible:
             assert process.poll() is None
             time.sleep(.1)
         wait_ready(process, http, self.work)
-        advanced = snapshot(self.imported_dir / 'catalog.db')
+        advanced = snapshot(self.original_dir / 'catalog.db')
         assert advanced['state']['generation'] == 8
         assert all(row['end_ms'] == self.boundary + self.hour for row in advanced['coverage'])
         self.stop(process)
         old_owner_stopped = time.monotonic()
         restored_dir, restored_id = self.work / 'restored', 'recovery-restored-sqlite'
-        self.command('catalog-restore', ['catalog-restore', '-backup', self.backup, '-path', restored_dir, '-id', restored_id])
-        restored = snapshot(restored_dir / 'catalog.db')
-        assert restored['state']['catalog_id'] == restored_id != self.imported_id
-        assert restored['coverage'] == self.imported['coverage'] and restored['windows'] == self.imported['windows']
-        assert restored['packs'] == self.imported['packs']
+        # The restore creates the catalog that this configuration names.
         restored_config = write_config(
             self.work, 'restored-config',
             dict(self.service_cfg, catalog={'type': 'sqlite', 'path': str(restored_dir), 'id': restored_id}))
+        self.command('catalog-restore', ['catalog', 'restore', '-config', restored_config, '-backup', self.backup])
+        restored = snapshot(restored_dir / 'catalog.db')
+        assert restored['state']['catalog_id'] == restored_id != self.original_id
+        assert restored['coverage'] == self.original['coverage'] and restored['windows'] == self.original['windows']
+        assert restored['packs'] == self.original['packs']
         recovery_started = time.monotonic()
         self.source.pause_raw = True
         before_crash_objects = object_manifest(self.objects)
@@ -339,10 +312,10 @@ class _RecoveryE2ERunner:
         assert set(object_manifest(self.objects)).issuperset(orphan_keys), 'fixture must preserve ignored orphans'
         self.report['recovery'] = {
             'backup_age_seconds': time.time() - self.backup_at,
-            'backup_generation': self.imported['state']['generation'],
+            'backup_generation': self.original['state']['generation'],
             'original_advanced_generation': advanced['state']['generation'],
             'restored_generation': recovered['state']['generation'],
-            'old_id': self.imported_id, 'new_id': restored_id,
+            'old_id': self.original_id, 'new_id': restored_id,
             'catchup_seconds_including_crash': time.monotonic() - recovery_started,
             'downtime_seconds': time.monotonic() - old_owner_stopped,
             'missing_stream_windows': 2, 'missing_interval_ms_per_tenant': self.hour,
@@ -382,41 +355,39 @@ class _RecoveryE2ERunner:
         expired_tenant = '55:8'
         remote_write(self.hot.insert, expired_tenant, [({'__name__': 'recovery_probe'}, [(expired_start + 100, 7.0)])])
         self.hot.flush()
-        expired_json = self.work / 'expired-json'
-        expired_catalog_port = free_port()
-        expired_url = f'http://127.0.0.1:{expired_catalog_port}'
-        self.command('expired-json-init', ['catalog-init', '-path', expired_json, '-id', 'expired-json'])
-        expired_authority = self.procs.start(
-            'expired-authority',
-            [self.binary, 'catalog', '-path', expired_json, '-id', 'expired-json', '-http', f'127.0.0.1:{expired_catalog_port}'],
-            expired_url + '/v1/catalog')
         expired_cfg = dict(
-            self.cfg, tenants=[expired_tenant], catalog={'type': 'http', 'url': expired_url, 'id': 'expired-json'},
+            self.service_cfg, tenants=[expired_tenant],
             archive_age='2s', hot_retention='20s', lateness='0s', safety_margin='1s', window='1s',
             coverage_start_ms=expired_start)
-        expired_config = write_config(self.work, 'expired-json-config', expired_cfg)
-        self.command('expired-archive', ['archive', '-config', expired_config, '-start', str(expired_start), '-end', str(expired_start + 1000)])
-        self.stop(expired_authority)
         expired_original = self.work / 'expired-original'
-        self.command('expired-import', ['catalog-import', '-config', expired_config, '-from', expired_json,
-                                        '-path', expired_original, '-id', 'expired-original'])
+        expired_original_config = write_config(
+            self.work, 'expired-original-config',
+            dict(expired_cfg, catalog={'type': 'sqlite', 'path': str(expired_original), 'id': 'expired-original'}))
+        self.command('expired-init', ['catalog', 'init', '-config', expired_original_config])
+        # The service archives the probe window and the empty windows after it
+        # while Hot still holds them. The backup records where it stopped.
+        process, _, _ = self.start_serve('serve-expired-original', expired_original_config)
+        self.stop(process)
+        expired_coverage = snapshot(expired_original / 'catalog.db')['coverage']
+        assert len(expired_coverage) == 1 and expired_coverage[0]['end_ms'] >= expired_start + 1000
+        expired_end = expired_coverage[0]['end_ms']
         expired_backup = self.work / 'expired-backup'
         expired_backup_at = time.time()
-        self.command('expired-backup', ['catalog-backup', '-path', expired_original, '-id', 'expired-original', '-out', expired_backup])
+        self.command('expired-backup', ['catalog', 'backup', '-config', expired_original_config, '-out', expired_backup])
         self.hot.stop()
         self.hot.start('empty-expiry-fixture')
         empty = request(
             f'http://127.0.0.1:{self.hot.select}/select/{expired_tenant}/prometheus/api/v1/export?' +
             urllib.parse.urlencode({'match[]': '{__name__!=""}', 'start': expired_start / 1000, 'end': time.time()})).strip()
         assert not empty
-        expiry_deadline = expired_start + 1000 + 20000 - 1000
+        expiry_deadline = expired_end + 20000 - 1000
         while int(time.time() * 1000) <= expiry_deadline:
             time.sleep(.1)
         expired_restored = self.work / 'expired-restored'
-        self.command('expired-restore', ['catalog-restore', '-backup', expired_backup, '-path', expired_restored, '-id', 'expired-restored'])
         expired_service_config = write_config(
             self.work, 'expired-restored-config',
             dict(expired_cfg, catalog={'type': 'sqlite', 'path': str(expired_restored), 'id': 'expired-restored'}))
+        self.command('expired-restore', ['catalog', 'restore', '-config', expired_service_config, '-backup', expired_backup])
         before_expired = snapshot(expired_restored / 'catalog.db')
         source_requests = len(self.source.requests)
         process, rpc, http = self.start_serve('serve-expired-restored', expired_service_config, ready=False)
@@ -432,15 +403,15 @@ class _RecoveryE2ERunner:
         # instant queries can be shifted by stock vmselect's latency offset.
         expired_suffix_error = coverage_failure(lambda: request(
             f'http://127.0.0.1:{expired_select}/select/{expired_tenant}/prometheus/api/v1/export?' +
-            urllib.parse.urlencode({'match[]': 'recovery_probe', 'start': (expired_start + 1000) / 1000,
-                                    'end': (expired_start + 2000) / 1000})), expected_status=400)
+            urllib.parse.urlencode({'match[]': 'recovery_probe', 'start': expired_end / 1000,
+                                    'end': (expired_end + 1000) / 1000})), expected_status=400)
         assert snapshot(expired_restored / 'catalog.db') == before_expired
         assert len(self.source.requests) == source_requests
         self.stop(process)
         self.report['expired_backup'] = {
             'old_id': 'expired-original', 'new_id': 'expired-restored',
             'backup_age_seconds': time.time() - expired_backup_at,
-            'coverage_end_ms': expired_start + 1000, 'retention_ms': 20000, 'safety_ms': 1000,
+            'coverage_end_ms': expired_end, 'retention_ms': 20000, 'safety_ms': 1000,
             'retention_safety_deadline_ms': expiry_deadline, 'observed_at_ms': int(time.time() * 1000),
             'headroom_after_safety_seconds': (expiry_deadline - int(time.time() * 1000)) / 1000,
             'generation_before': before_expired['state']['generation'],
@@ -453,8 +424,8 @@ class _RecoveryE2ERunner:
 
     def run(self):
         try:
-            self._seed_clusters_and_json_catalog()
-            self._verify_json_to_sqlite_cutover()
+            self._seed_clusters_and_original_catalog()
+            self._verify_original_archive_and_backup()
             self._verify_backup_restore_and_crash_recovery()
             self._verify_expired_backup_refusal()
             self.report['status'] = 'passed'

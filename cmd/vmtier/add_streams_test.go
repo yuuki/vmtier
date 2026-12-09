@@ -21,7 +21,7 @@ func TestSQLiteCLIAddStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCLIConfig(t, file, c)
-	if err := run([]string{"catalog-init", "-backend", "sqlite", "-config", file, "-path", c.Catalog.Path, "-id", c.Catalog.ID}); err != nil {
+	if err := run([]string{"catalog", "init", "-config", file}); err != nil {
 		t.Fatal(err)
 	}
 	grown := c
@@ -33,9 +33,9 @@ func TestSQLiteCLIAddStreams(t *testing.T) {
 	grownFile := filepath.Join(root, "grown.json")
 	writeCLIConfig(t, grownFile, grown)
 	for _, args := range [][]string{
-		{"catalog-add-streams"},
-		{"catalog-add-streams", "-config", grownFile, "-start", "3600000"},
-		{"catalog-add-streams", "-config", file},
+		{"catalog", "add-streams"},
+		{"catalog", "add-streams", "-config", grownFile, "-start", "3600000"},
+		{"catalog", "add-streams", "-config", grownFile, "extra"},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("accepted %v", args)
@@ -48,10 +48,10 @@ func TestSQLiteCLIAddStreams(t *testing.T) {
 	}
 	shrunkFile := filepath.Join(root, "shrunk.json")
 	writeCLIConfig(t, shrunkFile, shrunk)
-	if err := run([]string{"catalog-add-streams", "-config", shrunkFile}); err == nil {
+	if err := run([]string{"catalog", "add-streams", "-config", shrunkFile}); err == nil {
 		t.Fatal("configuration without an existing tenant accepted")
 	}
-	if err := run([]string{"catalog-add-streams", "-config", grownFile}); err != nil {
+	if err := run([]string{"catalog", "add-streams", "-config", grownFile}); err != nil {
 		t.Fatal(err)
 	}
 	db, err := catalog.OpenSQLite(ctx, c.Catalog.Path, c.Catalog.ID)
