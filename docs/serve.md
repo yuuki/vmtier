@@ -144,7 +144,8 @@ Configure the [stock vmselect Hot/Cold frontend](getting-started.md#connect-the-
 -search.denyPartialResponse=true -search.disableCache=true -dedup.minScrapeInterval=1ms`.
 To let vmselect cache query results instead, replace `-search.disableCache=true`
 with `-search.cacheTimestampOffset` set to at least `lateness` plus the clock
-difference between the frontend and the archiver host, and read the
+difference between the frontend and the archiver host plus
+`-search.maxQueryDuration`, and read the
 [stock result cache](compatibility.md#stock-result-cache) conditions first: a
 fully cached query is answered without asking Cold, also during a coverage gap
 or an outage, and the cache must be reset after history changes outside the

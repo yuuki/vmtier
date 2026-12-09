@@ -63,6 +63,12 @@ STATS_REFRESH_SECONDS = 3.3
 # reads. The chosen series make that arithmetic exact. avg_over_time is left
 # out: with the cache enabled stock vmselect evaluates it as sum/count, which
 # drops the metric name that the cache-disabled evaluation keeps.
+# Selectors of the shared expression list that match no series. Stock vmselect
+# never stores an empty series list, so the cache cannot answer them.
+EMPTY_SELECTORS = [
+    '{__name__=~"cold_only|temperature",job!~"^.*$"}',
+    '{__name__=~"cold_only|temperature",job!~"demo|"}',
+]
 INSTANT_EXPRESSIONS = [
     'sum_over_time(factor[4h])', 'count_over_time(temperature[4h])',
     'max_over_time(temperature[4h])', 'min_over_time(temperature[4h])',
@@ -178,7 +184,9 @@ class _ResultCacheRunner:
                     empty += not expected['result']
         after = self.counters()
         # Stock vmselect does not cache an empty series list: those repeat as misses.
+        # The two selectors that match no series are evaluated again in every pass.
         stage = {'range_comparisons': count, 'empty_reference_results': empty,
+                 'uncached_empty_queries': len(self.tenants) * len(names) * len(EMPTY_SELECTORS),
                  'intervals': list(names), 'fresh_frontend_compared': fresh,
                  'cache': {name: after[name] - before[name] for name in COUNTERS}}
         self.report['stages'][label] = stage
@@ -200,7 +208,8 @@ class _ResultCacheRunner:
         self.report['stages'][label] = stage
         return stage
 
-    def instants(self, label, minutes):
+    def instants(self, label, minutes, stored=True):
+        """Compare long instant rollups; after the first time they must use the stored value."""
         before, count = self.counters(), 0
         for tenant in self.tenants:
             for expr in INSTANT_EXPRESSIONS:
@@ -212,6 +221,8 @@ class _ResultCacheRunner:
         stage = {'instant_comparisons': count, 'minutes_after_boundary': minutes,
                  'cache': {name: after[name] - before[name] for name in COUNTERS}}
         self.report['stages'][label] = stage
+        expected = {'partial_hits': count, 'misses': 0} if stored else {'partial_hits': 0, 'misses': count}
+        assert {name: stage['cache'][name] for name in expected} == expected, (label, stage)
         return stage
 
     def served_from_cache(self, label, name, marker=None):
@@ -234,7 +245,8 @@ class _ResultCacheRunner:
                 continue
             compare(expected, actual, f'{label} {name} {expr}')
             served += 1
-        assert served >= 20, f'{label}: only {served} cached answers were served; failed: {failed}'
+        uncached = [f'temperature @ {self.boundary / 1000}', *EMPTY_SELECTORS]
+        assert failed == uncached, f'{label}: expected only {uncached} to fail, got {failed}'
         return {'interval': name, 'served_equal_to_reference': served, 'failed_with_error': failed}
 
     def refused(self, label, expr, marker=None):
@@ -331,9 +343,9 @@ class _ResultCacheRunner:
         first = self.sweep('populate', names)
         assert first['cache']['misses'] > 0, first
         repeat = self.sweep('repeat-before-archive', names, fresh=False)
-        assert repeat['cache']['full_hits'] > 0 and repeat['cache']['misses'] <= repeat['empty_reference_results'], repeat
+        assert repeat['cache']['full_hits'] > 0 and repeat['cache']['misses'] == repeat['uncached_empty_queries'], repeat
         self.partial('partial-family-populate', 10)
-        self.instants('instant-populate', 20)
+        self.instants('instant-populate', 20, stored=False)
         assert snapshot(self.original_dir / 'catalog.db') == self.original, \
             'the fourth window was archived before the cache was filled; increase --rollover-delay'
         self.report['checks'].append(
@@ -369,7 +381,7 @@ class _ResultCacheRunner:
         assert all(row['end_ms'] == self.boundary + HOUR for row in self.advanced['coverage'])
         self.reconnect()
         stage = self.sweep('after-archive', list(self.intervals()))
-        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] <= stage['empty_reference_results'], stage
+        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] == stage['uncached_empty_queries'], stage
         longer = self.partial('partial-after-archive', 50)
         assert longer['cache']['partial_hits'] > 0, longer
         self.instants('instant-after-archive', 30)
@@ -421,7 +433,7 @@ class _ResultCacheRunner:
         assert_stream_totals(recovered['coverage'], recovered['windows'], recovered['packs'])
         self.confirm_refused()
         stage = self.sweep('restored-after-catchup', list(self.intervals()))
-        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] <= stage['empty_reference_results'], stage
+        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] == stage['uncached_empty_queries'], stage
         self.partial('partial-restored', 50)
         self.instants('instant-restored', 40)
         self.report['restore'] = {'old_id': 'result-cache-original', 'new_id': 'result-cache-restored',
@@ -457,7 +469,7 @@ class _ResultCacheRunner:
                                                   'end': (split - 1) / 1000})).strip()
             assert not old, f'archived samples remain in the recreated Hot: {old[:500]}'
         stage = self.sweep('after-hot-drop', list(self.intervals()))
-        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] <= stage['empty_reference_results'], stage
+        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] == stage['uncached_empty_queries'], stage
         self.partial('partial-after-hot-drop', 70)
         self.instants('instant-after-hot-drop', 45)
         # A clean stop saves the cache under -cacheDataPath; the same path loads it.
@@ -466,7 +478,7 @@ class _ResultCacheRunner:
         self.cached_process = start_select(self.procs, 'cached-select', self.cached,
                                            self.hot.storage_read + [self.rpc], result_cache_offset=LATENESS)
         stage = self.sweep('after-frontend-restart', list(self.intervals()), fresh=False)
-        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] <= stage['empty_reference_results'], stage
+        assert stage['cache']['full_hits'] > 0 and stage['cache']['misses'] == stage['uncached_empty_queries'], stage
         self.report['checks'].append(
             'after Hot loses every archived sample, answers cached while Hot held them equal the reference '
             'and a fresh evaluation, also from the cache a restarted frontend loads from disk')
@@ -492,7 +504,7 @@ class _ResultCacheRunner:
         assert len(expected['result']) == 1
         for port in (self.cached, self.short):
             compare(expected, api(port, tenant, 'query_range', params), 'before the late sample')
-        # Twelve minutes old: allowed by the 30-minute lateness bound.
+        # Ten to twelve minutes old: allowed by the 30-minute lateness bound.
         write(late)
         expected = api(self.ref.select, tenant, 'query_range', params)
         assert len(expected['result']) == 2
@@ -503,7 +515,7 @@ class _ResultCacheRunner:
             'a 1s offset was expected to keep the answer cached before the late sample'
         compare(expected, api(self.short, tenant, 'query_range', dict(params, nocache='1')), 'nocache=1')
         self.report['late_sample'] = {
-            'lateness': LATENESS, 'sample_age_minutes': 12,
+            'lateness': LATENESS, 'sample_age_minutes': '10 to 12',
             'offset_equal_to_lateness': 'equals the reference',
             'offset_1s': 'stale: the late series is missing from the cached range',
             'offset_1s_series': len(stale['result']), 'reference_series': len(expected['result']),

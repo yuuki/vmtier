@@ -26,21 +26,21 @@
       "cache_entries_after": 684.0,
       "cache_entries_before": 684.0,
       "cached": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
         "http_status": 422
       },
       "cached_repeat": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
         "http_status": 422
       },
       "fresh": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
         "http_status": 422
       },
       "query": "max_over_time(temperature[9m])"
     },
     "partial_hit_needing_gap": {
-      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
       "http_status": 422
     },
     "required_end_ms": 1796778000000
@@ -50,9 +50,9 @@
     "python": "3.13.18",
     "scope": "disposable managed container; stock VM memory.allowedBytes=128MiB per process"
   },
-  "finished_at_utc": "2026-12-09T03:37:07.393090+00:00",
+  "finished_at_utc": "2026-12-09T03:58:44.292573+00:00",
   "fixture": {
-    "archive_age_ms": 9368696,
+    "archive_age_ms": 10666065,
     "cached_frontend": "result cache enabled, -search.cacheTimestampOffset=30m",
     "dedup_interval": "1ms",
     "end_ms": 1796781600000,
@@ -60,7 +60,7 @@
     "initial_boundary_ms": 1796774400000,
     "input_samples": 17654,
     "lateness": "30m",
-    "next_eligible_at_ms": 1796787368696,
+    "next_eligible_at_ms": 1796788666065,
     "series_per_tenant": 16,
     "start_ms": 1796763600000,
     "tenants": [
@@ -81,11 +81,11 @@
       "served_equal_to_reference": 27
     },
     "cached_new_query": {
-      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot obtain connection from a pool: cannot dial 127.0.0.1:55395: dial tcp4 127.0.0.1:55395: connect: connection refused\"}",
+      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot obtain connection from a pool: cannot dial 127.0.0.1:50025: dial tcp4 127.0.0.1:50025: connect: connection refused\"}",
       "http_status": 503
     },
     "fresh": {
-      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot obtain connection from a pool: cannot dial 127.0.0.1:55395: dial tcp4 127.0.0.1:55395: connect: connection refused\"}",
+      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot obtain connection from a pool: cannot dial 127.0.0.1:50025: dial tcp4 127.0.0.1:50025: connect: connection refused\"}",
       "http_status": 503
     }
   },
@@ -96,7 +96,7 @@
     "offset_1s_series": 1,
     "offset_equal_to_lateness": "equals the reference",
     "reference_series": 2,
-    "sample_age_minutes": 12
+    "sample_age_minutes": "10 to 12"
   },
   "limitations": [
     "loopback local filesystem and SQLite; no real provider and no PostgreSQL failover",
@@ -118,15 +118,15 @@
       "cache_entries_after": 687.0,
       "cache_entries_before": 687.0,
       "cached": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: object not found\"}",
         "http_status": 422
       },
       "cached_repeat": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: object not found\"}",
         "http_status": 422
       },
       "fresh": {
-        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:50025: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:50025\\\": Cold search: object not found\"}",
         "http_status": 422
       },
       "query": "min_over_time(temperature[9m])"
@@ -146,7 +146,7 @@
       "blob_outage.py": "ed551216d24489b6454104c8028704914ce0b26a4fa48ce2001ae58b1a8acbe6",
       "e2e_common.py": "0204e0e48f20f21fe67e0854ff2b849a8a425554afdc84afb9b4734cf6875038",
       "e2e_recovery.py": "eca7d3c80beb7e3ad6f20762ccbf4a146671e2988075cd35eb56e82efcef7966",
-      "e2e_result_cache.py": "525f1ca2b0a73b796d9657fbeba9f726613ce900e171c67a2151c8d803f6818a",
+      "e2e_result_cache.py": "89306dac90c49660d7c41fe483954c8fba8cdc964a0d454fbf2d2ba6f67df307",
       "e2e_serve.py": "50f0f78bdec8981034220dbfcc1e242058c621d36e39ad62f07e50a9a1fa26e9"
     }
   },
@@ -183,9 +183,9 @@
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:40939",
-          "-vminsertAddr=127.0.0.1:34477",
-          "-vmselectAddr=127.0.0.1:44589",
+          "-httpListenAddr=127.0.0.1:52153",
+          "-vminsertAddr=127.0.0.1:42687",
+          "-vmselectAddr=127.0.0.1:56511",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/reference-storage-0-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -198,14 +198,14 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "reference-storage-0-full",
-        "pid": 20341
+        "pid": 21489
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:39145",
-          "-vminsertAddr=127.0.0.1:48351",
-          "-vmselectAddr=127.0.0.1:42169",
+          "-httpListenAddr=127.0.0.1:39777",
+          "-vminsertAddr=127.0.0.1:35041",
+          "-vmselectAddr=127.0.0.1:59663",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/reference-storage-1-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -218,13 +218,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "reference-storage-1-full",
-        "pid": 20348
+        "pid": 21496
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:51749",
-          "-storageNode=127.0.0.1:34477,127.0.0.1:48351",
+          "-httpListenAddr=127.0.0.1:58053",
+          "-storageNode=127.0.0.1:42687,127.0.0.1:35041",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -234,13 +234,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "reference-insert-full",
-        "pid": 20355
+        "pid": 21503
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:49591",
-          "-storageNode=127.0.0.1:44589,127.0.0.1:42169",
+          "-httpListenAddr=127.0.0.1:44461",
+          "-storageNode=127.0.0.1:56511,127.0.0.1:59663",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -256,14 +256,14 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "reference-select-full",
-        "pid": 20362
+        "pid": 21510
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:51883",
-          "-vminsertAddr=127.0.0.1:52569",
-          "-vmselectAddr=127.0.0.1:60803",
+          "-httpListenAddr=127.0.0.1:53285",
+          "-vminsertAddr=127.0.0.1:39651",
+          "-vmselectAddr=127.0.0.1:56705",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-0-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -276,14 +276,14 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-0-full",
-        "pid": 20369
+        "pid": 21517
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:56395",
-          "-vminsertAddr=127.0.0.1:50081",
-          "-vmselectAddr=127.0.0.1:44961",
+          "-httpListenAddr=127.0.0.1:40687",
+          "-vminsertAddr=127.0.0.1:53691",
+          "-vmselectAddr=127.0.0.1:42719",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-1-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -296,13 +296,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-1-full",
-        "pid": 20376
+        "pid": 21524
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:48453",
-          "-storageNode=127.0.0.1:52569,127.0.0.1:50081",
+          "-httpListenAddr=127.0.0.1:59219",
+          "-storageNode=127.0.0.1:39651,127.0.0.1:53691",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -312,13 +312,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-insert-full",
-        "pid": 20383
+        "pid": 21532
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:39029",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961",
+          "-httpListenAddr=127.0.0.1:33887",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -334,7 +334,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-select-full",
-        "pid": 20390
+        "pid": 21539
       },
       {
         "command": [
@@ -358,9 +358,9 @@
           "-config",
           "/home/user/vmtier/.cache/result-cache-replicated/original-config.json",
           "-listen",
-          "127.0.0.1:55395",
+          "127.0.0.1:50025",
           "-http",
-          "127.0.0.1:47433"
+          "127.0.0.1:43689"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -368,13 +368,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "serve-original",
-        "pid": 20411
+        "pid": 21555
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:49325",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-httpListenAddr=127.0.0.1:45039",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719,127.0.0.1:50025",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -390,13 +390,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "fresh-select",
-        "pid": 20443
+        "pid": 21587
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:33109",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-httpListenAddr=127.0.0.1:42645",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719,127.0.0.1:50025",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -412,7 +412,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "cached-select",
-        "pid": 20450
+        "pid": 21594
       },
       {
         "command": [
@@ -438,9 +438,9 @@
           "-config",
           "/home/user/vmtier/.cache/result-cache-replicated/original-config.json",
           "-listen",
-          "127.0.0.1:55395",
+          "127.0.0.1:50025",
           "-http",
-          "127.0.0.1:47433"
+          "127.0.0.1:43689"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -448,7 +448,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "serve-original-advancing",
-        "pid": 20475
+        "pid": 21624
       },
       {
         "command": [
@@ -474,9 +474,9 @@
           "-config",
           "/home/user/vmtier/.cache/result-cache-replicated/restored-config.json",
           "-listen",
-          "127.0.0.1:55395",
+          "127.0.0.1:50025",
           "-http",
-          "127.0.0.1:47433"
+          "127.0.0.1:43689"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -484,14 +484,14 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "serve-restored-gap",
-        "pid": 20499
+        "pid": 21696
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:51883",
-          "-vminsertAddr=127.0.0.1:52569",
-          "-vmselectAddr=127.0.0.1:60803",
+          "-httpListenAddr=127.0.0.1:53285",
+          "-vminsertAddr=127.0.0.1:39651",
+          "-vmselectAddr=127.0.0.1:56705",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-0-recent-only",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -504,14 +504,14 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-0-recent-only",
-        "pid": 20515
+        "pid": 21724
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:56395",
-          "-vminsertAddr=127.0.0.1:50081",
-          "-vmselectAddr=127.0.0.1:44961",
+          "-httpListenAddr=127.0.0.1:40687",
+          "-vminsertAddr=127.0.0.1:53691",
+          "-vmselectAddr=127.0.0.1:42719",
           "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-1-recent-only",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
@@ -524,13 +524,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-1-recent-only",
-        "pid": 20522
+        "pid": 21731
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:48453",
-          "-storageNode=127.0.0.1:52569,127.0.0.1:50081",
+          "-httpListenAddr=127.0.0.1:59219",
+          "-storageNode=127.0.0.1:39651,127.0.0.1:53691",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -540,13 +540,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-insert-recent-only",
-        "pid": 20529
+        "pid": 21738
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:39029",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961",
+          "-httpListenAddr=127.0.0.1:33887",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -562,13 +562,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-select-recent-only",
-        "pid": 20536
+        "pid": 21746
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:33109",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-httpListenAddr=127.0.0.1:42645",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719,127.0.0.1:50025",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -584,13 +584,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "cached-select",
-        "pid": 20547
+        "pid": 21761
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:34413",
-          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-httpListenAddr=127.0.0.1:53337",
+          "-storageNode=127.0.0.1:56705,127.0.0.1:42719,127.0.0.1:50025",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -606,7 +606,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "short-offset-select",
-        "pid": 20554
+        "pid": 21770
       }
     ],
     "selected_GOMAXPROCS": "2",
@@ -628,7 +628,8 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     },
     "after-frontend-restart": {
       "cache": {
@@ -645,7 +646,8 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     },
     "after-hot-drop": {
       "cache": {
@@ -662,7 +664,8 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     },
     "gap-cold-interval": {
       "cache": {
@@ -676,7 +679,8 @@
       "intervals": [
         "cold"
       ],
-      "range_comparisons": 60
+      "range_comparisons": 60,
+      "uncached_empty_queries": 4
     },
     "instant-after-archive": {
       "cache": {
@@ -773,7 +777,8 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     },
     "repeat-before-archive": {
       "cache": {
@@ -790,7 +795,8 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     },
     "restored-after-catchup": {
       "cache": {
@@ -807,10 +813,11 @@
         "transition",
         "wide"
       ],
-      "range_comparisons": 240
+      "range_comparisons": 240,
+      "uncached_empty_queries": 16
     }
   },
-  "started_at_utc": "2026-12-09T03:34:05.283207+00:00",
+  "started_at_utc": "2026-12-09T03:55:42.622534+00:00",
   "status": "passed",
   "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7"
 }

@@ -46,15 +46,16 @@ and 32 instant comparisons.
 | Object outage | Every object unavailable | A new query fails twice with `object not found`, cache entries unchanged; 27 of 30 cached answers served and equal; afterwards the failed query is a miss that equals the reference |
 | Hot history drop | Hot recreated without the archived samples | 240 comparisons, 224 full hits; 60 longer-range comparisons, 52 partial hits |
 | Frontend restart | Cache loaded from `-cacheDataPath` | 240 comparisons, 224 full hits |
-| Late sample | A series written 12 minutes late | Offset 30m and the fresh frontend equal the reference (2 series); offset 1s returns 1 series; offset 1s with `nocache=1` equals the reference |
+| Late sample | A series written 10 to 12 minutes late | Offset 30m and the fresh frontend equal the reference (2 series); offset 1s returns 1 series; offset 1s with `nocache=1` equals the reference |
 
-The 16 misses in a repeated pass are queries with an empty result: stock
-vmselect does not cache an empty series list, so it evaluates them again. For
-the same reason three of the 30 expressions fail instead of being served during
-an outage: two selectors that match nothing, and the `@` expression, whose
-instant read is not cached.
-The fresh frontend fails every query that needs Cold during the gateway stop,
-the gap and the object outage.
+The 16 misses in a repeated pass are the two selectors that match no series:
+stock vmselect does not store an empty series list, so it evaluates them again.
+For the same reason exactly three of the 30 expressions fail instead of being
+served during an outage: those two selectors, and the `@` expression, whose
+instant read is not cached. The harness requires these exact counts and this
+exact set. It also requires every instant query after the first stage to use
+the stored value (8 partial hits per stage). In each of the three outages the
+fresh frontend is checked with one query that needs Cold, and it fails.
 
 ## What this establishes
 
@@ -65,8 +66,10 @@ the gap and the object outage.
   in the cache.
 - A fully cached answer is served without asking Cold. This is the changed
   behaviour that ADR 0019 accepts, not a difference in values.
-- `-search.cacheTimestampOffset` below `lateness` produces a stale answer for a
-  sample the lateness contract allows.
+- A `-search.cacheTimestampOffset` far below `lateness` produces a stale answer
+  for a sample the lateness contract allows. The late-sample stage does not
+  show that the documented offset is sufficient: with a 30-minute offset
+  nothing that recent is stored at all.
 
 ## Limits
 
@@ -75,6 +78,10 @@ the gap and the object outage.
   0019 gives the argument for them.
 - The Hot history drop recreates Hot; it is not natural VM retention expiry.
   Cold retention and compaction were not run with the cache enabled.
+- The 30 expressions contain no rollup that uses the sample after a point
+  (`integrate`, for example). For those, stock vmselect alone returns another
+  value from the cache than without it (ADR 0019), so they cannot be compared
+  with a cache-disabled reference.
 - Instant `avg_over_time` with a window of 3 hours or more is left out: with
   the cache enabled stock vmselect returns it without the metric name, with or
   without Cold. `rate` and `increase` instant rollups are left out for the

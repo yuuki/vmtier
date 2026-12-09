@@ -376,7 +376,7 @@ The stages are: fill and repeat; gateway stopped; fourth window published;
 catalog restored from the older backup under a new ID, held one window short of
 its required coverage, then caught up; every object unavailable; Hot recreated
 without the archived samples; frontend restarted on its saved cache; and a
-sample that arrives 12 minutes late, which a third frontend with a 1-second
+sample that arrives 10 to 12 minutes late, which a third frontend with a 1-second
 offset must miss. During the gateway stop, the coverage gap and the object
 outage, a query that the cache does not hold must fail on both frontends, repeat
 as a cache miss and leave the number of cache entries unchanged; answers that
