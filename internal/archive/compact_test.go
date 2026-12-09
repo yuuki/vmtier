@@ -30,6 +30,16 @@ type countingStore struct {
 	readBytes atomic.Int64
 }
 
+// The reader bounds an index read by its catalog size; count it as a GET too.
+func (s *countingStore) GetBounded(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	s.gets.Add(1)
+	b, err := s.Local.GetBounded(ctx, key, maxBytes)
+	if err == nil {
+		s.readBytes.Add(int64(len(b)))
+	}
+	return b, err
+}
+
 func (s *countingStore) Get(ctx context.Context, key string) ([]byte, error) {
 	s.gets.Add(1)
 	b, err := s.Local.Get(ctx, key)

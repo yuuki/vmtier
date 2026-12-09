@@ -509,3 +509,51 @@ func TestS3DeleteIsOrdinaryAndBudgeted(t *testing.T) {
 		t.Fatalf("delete was not budgeted: %+v", budget)
 	}
 }
+
+// A whole-object read with a known size bound refuses a larger object before
+// it reads the body, on both stores, and counts as one ordinary GET.
+func TestGetBoundedRefusesLargerObjects(t *testing.T) {
+	local, err := NewLocal(t.TempDir(), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if err := local.Put(context.Background(), "index", make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := local.GetBounded(context.Background(), "index", 100); err != nil || len(got) != 100 {
+		t.Fatalf("object at its bound: %d bytes, %v", len(got), err)
+	}
+	if _, err := local.GetBounded(context.Background(), "index", 99); err == nil {
+		t.Fatal("local object above its bound accepted")
+	}
+	if _, err := local.GetBounded(context.Background(), "index", -1); err == nil {
+		t.Fatal("negative bound accepted")
+	}
+
+	var bodyReads atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			t.Error("bounded read sent a Range header")
+		}
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		n, _ := w.Write(make([]byte, 100))
+		bodyReads.Add(int64(n))
+	}))
+	defer srv.Close()
+	s := s3ForTest(t, srv.URL, 1024, 1)
+	if got, err := s.GetBounded(context.Background(), "index", 100); err != nil || len(got) != 100 {
+		t.Fatalf("S3 object at its bound: %d bytes, %v", len(got), err)
+	}
+	if _, err := s.GetBounded(context.Background(), "index", 99); err == nil {
+		t.Fatal("S3 object above its bound accepted")
+	}
+	if got := s.Stats().Gets; got != 2 || s.Stats().RangeGets != 0 {
+		t.Fatalf("bounded reads were not ordinary GETs: %+v", s.Stats())
+	}
+	// A bound above the store's object limit does not raise that limit.
+	if _, err := s3ForTest(t, srv.URL, 50, 1).GetBounded(context.Background(), "index", 1<<20); err == nil {
+		t.Fatal("bound raised the store's object limit")
+	}
+}

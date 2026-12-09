@@ -43,6 +43,15 @@ type BlobStore interface {
 	Put(context.Context, string, []byte) error
 }
 
+// BoundedGetter reads a whole object whose size the caller already knows an
+// upper bound of, such as a pack index whose length the catalog records. An
+// object above maxBytes is refused before its body is read, so a store that
+// returns a different object cannot make the caller buffer up to the store's
+// general object limit. maxBytes above that limit is clamped to it.
+type BoundedGetter interface {
+	GetBounded(ctx context.Context, key string, maxBytes int64) ([]byte, error)
+}
+
 // Deleter removes one object with an ordinary, unconditional request. Only
 // garbage collection uses it, for keys that the catalog recorded as uploads of
 // attempts that never published and then claimed. A missing object counts as

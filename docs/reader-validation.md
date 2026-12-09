@@ -30,9 +30,10 @@ Failed responses are not retained. Native payload validation still runs for
 cached data before results are returned.
 
 Shared-read buffers are separate from the cache and the RPC logical work
-reservation. Range responses are bounded as above; index `Get` is bounded by
-the configured blob-store object limit (64 MiB by default) before parsing rejects
-index JSON above its 16 MiB default limit. These independent limits do not
+reservation. Range responses are bounded as above; an index `Get` is bounded by
+the index size that the catalog records (at most 16 MiB), and a larger object
+is refused before its body is read. A store without a size-bounded read falls
+back to the configured blob-store object limit (64 MiB by default). These independent limits do not
 establish a combined process-memory guarantee under archive/query concurrency.
 
 ## Focused measurements

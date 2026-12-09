@@ -31,7 +31,7 @@ func TestLRUPreservesRecentlyUsedEntriesUnderPressure(t *testing.T) {
 	}
 	read := func(key string) {
 		t.Helper()
-		got, err := r.cached(ctx, key, 0, -1, sum)
+		got, err := r.cached(ctx, key, 0, -1, sum, 0)
 		if err != nil || !reflect.DeepEqual(got, payload) {
 			t.Fatalf("read %s: %q %v", key, got, err)
 		}
@@ -177,7 +177,7 @@ func TestSharedReadCancellationAndFailureDoNotPoisonRetry(t *testing.T) {
 			defer cancel2()
 			first, second := make(chan error, 1), make(chan error, 1)
 			read := func(c context.Context, out chan error) {
-				_, err := r.cached(c, e.IndexKey, 0, -1, e.IndexSHA256)
+				_, err := r.cached(c, e.IndexKey, 0, -1, e.IndexSHA256, 0)
 				out <- err
 			}
 			go read(c1, first)
@@ -216,7 +216,7 @@ func TestSharedReadCancellationAndFailureDoNotPoisonRetry(t *testing.T) {
 				blocked.fail.Store(false)
 				close(blocked.release)
 			}
-			if _, err := r.cached(ctx, e.IndexKey, 0, -1, e.IndexSHA256); err != nil {
+			if _, err := r.cached(ctx, e.IndexKey, 0, -1, e.IndexSHA256, 0); err != nil {
 				t.Fatalf("fresh retry poisoned: %v", err)
 			}
 		})
@@ -262,17 +262,17 @@ func TestCacheChecksumIdentityAndCorruption(t *testing.T) {
 	r := f.reader
 	e := f.refs[0]
 	badSum := pack.Sum([]byte("different bytes"))
-	if _, err := r.cached(ctx, e.IndexKey, 0, -1, badSum); err == nil {
+	if _, err := r.cached(ctx, e.IndexKey, 0, -1, badSum, 0); err == nil {
 		t.Fatal("checksum mismatch entered cache")
 	}
 	if r.CacheStats().Entries != 0 {
 		t.Fatal("corrupt response retained")
 	}
-	if _, err := r.cached(ctx, e.IndexKey, 0, -1, e.IndexSHA256); err != nil {
+	if _, err := r.cached(ctx, e.IndexKey, 0, -1, e.IndexSHA256, 0); err != nil {
 		t.Fatalf("correct checksum retry failed: %v", err)
 	}
 	before := f.blobs.Stats().Gets
-	if _, err := r.cached(ctx, e.IndexKey, 0, -1, badSum); err == nil {
+	if _, err := r.cached(ctx, e.IndexKey, 0, -1, badSum, 0); err == nil {
 		t.Fatal("different checksum reused cached successful bytes")
 	}
 	if got := f.blobs.Stats().Gets; got != before+1 {

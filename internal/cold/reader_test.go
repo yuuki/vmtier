@@ -549,3 +549,32 @@ func TestConcurrentSearchCacheIsImmutable(t *testing.T) {
 	}
 	assertValues(t, blocks, 5, 5, 5)
 }
+
+type boundRecordingBlobs struct {
+	*objectstore.Local
+	bounds []int64
+}
+
+func (s *boundRecordingBlobs) GetBounded(c context.Context, k string, max int64) ([]byte, error) {
+	s.bounds = append(s.bounds, max)
+	return s.Local.GetBounded(c, k, max)
+}
+
+// The reader bounds each index read by the size that the catalog records, so
+// an object store cannot make it buffer a larger object before the checksum.
+func TestReaderBoundsIndexReadByCatalogSize(t *testing.T) {
+	f := fixture(t)
+	recording := &boundRecordingBlobs{Local: f.blobs}
+	f.reader.Store = recording
+	if _, err := f.reader.Search(ctx, query()); err != nil {
+		t.Fatal(err)
+	}
+	if len(recording.bounds) != 1 || recording.bounds[0] != f.refs[0].IndexBytes {
+		t.Fatalf("index read bounds %v, want [%d]", recording.bounds, f.refs[0].IndexBytes)
+	}
+	// A catalog entry that records a smaller index than the stored object
+	// fails before the object is buffered.
+	if _, err := f.reader.cached(ctx, f.refs[0].IndexKey, 0, -1, f.refs[0].IndexSHA256+"x", f.refs[0].IndexBytes-1); err == nil {
+		t.Fatal("index above its recorded size accepted")
+	}
+}

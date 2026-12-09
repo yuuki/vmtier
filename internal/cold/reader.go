@@ -153,7 +153,12 @@ func (r *Reader) Ready(ctx context.Context) (map[string]int64, error) {
 	}
 	return out, nil
 }
-func (r *Reader) cached(ctx context.Context, key string, offset, length int64, sum string) ([]byte, error) {
+
+// cached reads the range [offset,offset+length) of an immutable object, or
+// with a negative length the whole object. maxBytes, when positive, is the
+// size that the catalog records for a whole object; a store that can bound a
+// read refuses a larger object before it buffers the body.
+func (r *Reader) cached(ctx context.Context, key string, offset, length int64, sum string, maxBytes int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -171,7 +176,9 @@ func (r *Reader) cached(ctx context.Context, key string, offset, length int64, s
 		}
 		var data []byte
 		var err error
-		if length < 0 {
+		if bounded, ok := r.Store.(objectstore.BoundedGetter); ok && length < 0 && maxBytes > 0 {
+			data, err = bounded.GetBounded(readCtx, key, maxBytes)
+		} else if length < 0 {
 			data, err = r.Store.Get(readCtx, key)
 		} else {
 			data, err = r.Store.GetRange(readCtx, key, offset, length)
@@ -275,7 +282,7 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	if ref.IndexBytes > s.limit-s.work.used() {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
-	data, err := s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256)
+	data, err := s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
 	if err != nil {
 		return nil, err
 	}
