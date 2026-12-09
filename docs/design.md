@@ -275,9 +275,11 @@ For one tenant/source/window:
    ([ADR 0021](adr/0021-lossless-window-normalization.md)): retain the encoded
    blocks that reach into the window until the export ends, then, for each series,
    clip the rows to the window, deduplicate them with the pinned VM function at
-   1 ms, and encode them without loss into new blocks. With
-   `archive_normalization: "off"`, or when the normalized form does not fit the
-   pack bounds, keep the exported blocks unchanged. Build packs incrementally,
+   1 ms, and encode them without loss into new blocks. Emit the first pack only
+   when every block of the window is known to fit. With
+   `archive_normalization: "off"`, or when the normalized form of a series would
+   need more blocks than its exported form, has no lossless encoding or does not
+   fit the pack bounds, keep the exported blocks unchanged. Build packs incrementally,
    rolling at byte, index, series, or block limits before the next complete block.
    A block over its own bound is an error. Every pack index retains the same
    logical window; splitting does not create additional coverage.

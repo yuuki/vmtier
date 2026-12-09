@@ -50,12 +50,16 @@ estimate. No coverage is published in either case.
   `native_records` counts accepted native records.
 - `normalization` is the stored form of the observed packs: `lossless` for the
   [normalized form](archive-packs.md#normalized-windows), `off` for the exported
-  blocks. `normalization_fallback: true` reports a window whose normalized form
-  did not fit the pack bounds; its packs then hold the exported blocks.
+  blocks. `normalization_fallback: true` reports a window that the archiver
+  [did not normalize](archive-packs.md#normalized-windows); its packs then hold
+  the exported blocks.
   `stored_samples` counts the rows in the packs: the samples in the normalized
   form, and the rows of every block that reaches into the interval otherwise.
 - `data_bytes`/`index_bytes`, `blocks`, `unique_series`, and `packs` describe emitted
-  packs. Each pack has its own stored-row/series/block counts. A series repeated
+  packs. Each entry of `packs` has its own counts. Its field `physical_samples`
+  keeps its name but counts the rows stored in that pack, so in the normalized
+  form the entries add up to `stored_samples`, not to the top-level
+  `physical_samples`. A series repeated
   across packs contributes once to `unique_series`; pack series counts overlap.
 - `verified_deduplicated_samples` is populated only after independent verification
   succeeds. Empty verified windows have no packs and zero payload/index bytes.

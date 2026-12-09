@@ -239,6 +239,10 @@ python3 scripts/catalog_capacity.py --output .cache/catalog-results.json \
   --workdir .cache/catalog-qualification
 ```
 
+The first command accepts `--archive-only`: the service then archives without
+concurrent queries and the run stops after the catch-up, which measures the
+archive cost of a stored form alone.
+
 Add `--archive-normalization off` to both commands to measure the exported form
 that this report describes. With it, the first command is expected to preserve a
 failed report for the original target; without it, the windows are normalized and

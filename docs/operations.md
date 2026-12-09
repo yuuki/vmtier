@@ -190,3 +190,5 @@ A query that selected a window before its retirement keeps reading the window's 
 Retirement accounts for readers that may still hold old references through the minimum age; do not approximate it with an arbitrary lifecycle expiration.
 
 Follow the [compatibility upgrade procedure](compatibility.md) for codec, RPC, and reference-version checks. Packs carry revision checks and are not automatically migrated by replacing the binary.
+
+A release with [normalized windows](archive-packs.md#normalized-windows) needs no catalog upgrade and no configuration change: after the restart it stores new windows normalized and does not touch published ones. Watch `vmtier_archive_normalization_fallbacks_total` and `vmtier_archive_normalizer_peak_bytes` during the first passes. To return to the exported form, set `"archive_normalization": "off"` and restart; windows that are already normalized stay readable. Before a downgrade to a release without the setting, remove the key, because that release rejects unknown keys. See [upgrade and rollback](adr/0021-lossless-window-normalization.md#upgrade-and-rollback).

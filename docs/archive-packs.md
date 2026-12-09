@@ -21,13 +21,24 @@ form stores exactly those samples:
 - each series is stored in ascending blocks of at most 8,192 rows that do not
   overlap, with the decimal value and scale of a source row. No value is
   converted through `float64`, and every new block is decoded again and
-  compared with its samples before it enters a pack.
+  compared with its samples before it enters a pack;
+- a series never has more blocks than it has exported blocks with a row inside
+  the window.
 
-Query results do not change. Stock vmselect applies the same deduplication to
-the rows of all storage nodes, and its choice for a timestamp does not depend
-on whether a subset was deduplicated first. The blocks are ordinary blocks of
-pack format v1: windows of both forms can be mixed in one catalog, existing
-windows stay as they are, and an older release can read normalized windows.
+The results of queries, of the default `/api/v1/export` and of the metadata
+APIs do not change. Stock vmselect applies the same deduplication to the rows
+of all storage nodes, and its choice for a timestamp does not depend on
+whether a subset was deduplicated first. Requests that return blocks without
+deduplication (`/api/v1/export/native`, and the exports with
+`reduce_mem_usage=1`) return each sample of a normalized window once, where
+the exported form returns every replica copy. One value depends on the order
+of the rows in stock VictoriaMetrics itself: the sign of a zero when `+0` and
+`-0` conflict at one timestamp; see the ADR.
+
+The blocks are ordinary blocks of pack format v1: windows of both forms can be
+mixed in one catalog, existing windows stay as they are, and a release without
+normalization that has the same VictoriaMetrics pin can read normalized
+windows.
 
 The independent checks do not change. The verifier decodes the packs that are
 about to be uploaded and compares them with the raw JSON matrix and the sample
@@ -36,23 +47,32 @@ the confirmed sample count.
 
 `"archive_normalization": "off"` at the top level of the configuration stores
 the exported blocks unchanged, as releases before this form did. The setting
-can change at any restart and applies to windows archived afterwards. Without
-it, a window whose normalized form does not fit the pack bounds below is
-exported again and archived with its exported blocks unchanged;
-`vmtier_archive_normalization_fallbacks_total` counts such windows and the log
-names them. [Window compaction](serve.md#window-compaction) produces the
-normalized form from windows of either form.
+can change at any restart and applies to windows archived afterwards.
+
+Without it, the archiver still archives some windows with their exported
+blocks unchanged. It decides that after the export has ended and before it
+uploads anything for the window. The cases are: a series would need more
+normalized blocks than it has exported blocks; a value has no lossless
+encoding; or the normalized blocks do not fit the pack bounds below or the
+input limit. The archiver then exports the window again.
+`vmtier_archive_normalization_fallbacks_total` counts each such attempt and
+the log names the window. [Window compaction](serve.md#window-compaction)
+produces the normalized form from windows of either form.
 
 Normalization has these costs:
 
 - The blocks of a series can arrive anywhere in a native export. The archiver
   therefore retains the encoded blocks that have a row inside the window until
-  the export ends (at most the 128 MiB input limit) and then decodes one
-  series at a time. `vmtier_archive_normalizer_peak_bytes` reports the peak.
+  the export ends (at most the 128 MiB input limit). It then replaces the
+  exported blocks of one series at a time by its normalized blocks, and
+  retains those until the whole window is known to fit. While a series is
+  deduplicated, it needs 40 bytes for each of its rows inside the window.
+  `vmtier_archive_normalizer_peak_bytes` reports the peak.
 - A normalized window is uploaded only after its export has ended. The
   exported form can upload a pack while the export still runs.
-- Data bytes do not fall in proportion to rows. The pinned codec stores a
-  timestamp or value column of at most 128 delta-encoded bytes without
+- Building a window costs about twice the CPU time of the exported form.
+- Data bytes do not fall in proportion to rows. The pinned codec stores an
+  encoded timestamp or value column shorter than 128 bytes without
   compression, so many short blocks can need more bytes than few long ones.
   See the [measured results](normalization-validation.md).
 
@@ -100,12 +120,15 @@ the catalog's object ledger before upload, so opt-in
 [garbage collection](serve.md#garbage-collection) can delete the staged objects of a
 failed attempt.
 
-The Go regressions exercise every rotation boundary, complete-record preservation,
+The Go regressions exercise every rotation boundary and complete-record
+preservation for the exported form, and for both stored forms the
 physical/input/pack limits, empty streams, partial framing, cross-pack conflict and
 stale semantics, oracle rejection after staging, and failed upload followed by
-restart, in both stored forms. They also check that both forms return the same
-samples through the Cold reader, that the normalized form is charged less query
-work, and that a window which cannot be normalized is archived unchanged. Run the stock-VM service fixture with forced rotation to check exact query
+restart. They also check that both forms return the same samples through the
+Cold reader, that the normalized form is charged less query work, that a window
+which is not normalized is archived unchanged without an upload for the
+normalized form, and that one catalog serves and compacts windows of both forms.
+Run the stock-VM service fixture with forced rotation to check exact query
 and metadata behavior after reconstructing Hot without the archived samples:
 
 ```sh

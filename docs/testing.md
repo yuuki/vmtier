@@ -409,25 +409,38 @@ duplicate rows, a millisecond boundary), the suite writes different rows to each
 storage node through one stock vminsert for each node: different numbers at the
 same timestamp, a stale marker against a number, rows on one node only, different
 decimal scales, infinities, and rows 1 ms apart. One tenant has no sample in the
-archived range, one series has an empty window, and one counter resets inside a
-window and at a window start. The suite first requires that the reference
-itself returns the greater number and the number before a stale marker.
+archived range, one series has an empty window, one counter resets half an
+hour into a window and at a window start, and one series has 14,400 rows in
+each window, more than the 8,192 rows of one block. The suite first requires
+that the reference itself returns the greater number and the number before a
+stale marker.
 
 The stages are:
 
 1. Archive in both forms. The normalized packs must hold exactly one row for
-   each verified sample, inside their window, in blocks that do not overlap. The
-   exported packs must hold at least two rows for each sample and blocks that
-   leave their window.
+   each verified sample, inside their window. The blocks of a series must not
+   overlap across all packs of its window, and the dense series must have
+   several blocks in each window, so that this check compares real pairs of
+   blocks. No window may fall back to the exported form. The exported packs
+   must hold at least two rows for each sample and blocks that leave their
+   window.
 2. Cold alone: the raw samples and every query of each archive equal the
    reference over the archived range.
 3. Hot and Cold while Hot still holds every archived row on both replicas.
 4. Hot recreated without the archived rows, then given rows at archived
    timestamps that are greater, smaller or stale: the merged answers of each
-   archive equal the reference, which holds all rows.
+   archive equal the reference, which holds all rows. At the end, the recreated
+   Hot must hold no archived row of the series that received no late row.
+
+Each stage compares the raw samples, every expression as a range query and as
+instant queries near the end of the range and inside the archived range, and,
+when Hot is part of the answer, the metadata. A comparison of two empty answers
+proves little, so for each tenant with archived samples most range queries and
+most instant queries inside the archived range must return data.
 
 `results.json` records the rows, blocks and bytes of each form, the comparison
-count and the same provenance as the other suites. The Hot history drop
+count, the number of comparisons whose reference answer holds data, and the
+same provenance as the other suites. The Hot history drop
 reconstructs Hot; it is not natural retention expiry. Hosted CI runs the forced
 multi-pack case as `ci-normalization-local`. See the
 [normalization report](normalization-validation.md) for results and limits.

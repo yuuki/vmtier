@@ -30,9 +30,9 @@ The [workload qualification](../workload-validation.md) recorded 4,805,280
 rows in a dense one-hour pack of a tenant with 1.2 million samples, and the
 first broad query at the target of 10,000 series for each tenant exceeded the
 128 MiB allowance. A new run of the same fixture at the current pin
-(`v1.156.0-cluster`) reproduced both results before this change: 97,365,640
-stored rows for 24,026,400 samples (4.05 rows for each sample), and the same
-refusal. See [the measured results](#measured-results).
+(`v1.156.0-cluster`) reproduces both results in the exported form: about 4.05
+stored rows for each of 24,026,400 samples, and the same refusal. See
+[the measured results](#measured-results).
 
 ## Decision
 
@@ -49,9 +49,13 @@ the exported rows of that series inside the window:
   `storage.DeduplicateSamples` with the 1 ms interval of the catalog contract;
   the archiver calls that function and does not reimplement it.
 - The rows of a series are stored in ascending order in blocks of at most
-  8,192 rows that do not overlap. Series are stored in the order of their
-  canonical labels. Each series keeps the native metric name bytes that the
-  source exported, because their tag order is the wire identity of the series.
+  8,192 rows that do not overlap. A series never has more blocks than it has
+  exported blocks with a row inside the window. Series are stored in the order
+  of their canonical labels. Each series keeps the native metric name bytes
+  that the source exported, because their tag order is the wire identity of
+  the series.
+- A record that has no row inside the window contributes nothing, as in the
+  exported form.
 
 The blocks are ordinary portable blocks of format v1. The index records the
 same fields as before; `rows`, `min_timestamp` and `max_timestamp` of a block
@@ -65,9 +69,8 @@ timestamp:
 1. the greatest value that is not a stale marker, or
 2. a stale marker, when every row of that timestamp is a stale marker.
 
-Negative zero does not exist in the native decimal codec, and both infinities
-take part in the comparison as numbers. Rows that are 1 ms apart are different
-samples and all remain.
+Both infinities take part in the comparison as numbers. Rows that are 1 ms
+apart are different samples and all remain.
 
 This choice is the maximum under a total preorder in which a stale marker is
 below every number. A maximum does not depend on the order or on the grouping
@@ -77,6 +80,15 @@ of its operands. Therefore, for any other set of rows `B`:
 dedup(dedup(A) ∪ B) = dedup(A ∪ B)
 ```
 
+The one exception is the sign of a zero. A negative value below the `float64`
+range, such as `-1e-310`, decodes to `-0`, which compares equal to `+0`. When
+the greatest values of one timestamp are zeros of both signs, the function
+keeps the last of them in the order of its input. Stock VictoriaMetrics
+therefore returns either sign for such a timestamp, depending on the order in
+which vmselect receives the blocks, with or without a Cold tier. The
+normalized form stores the zero that the function returns for the order of the
+export; value matching is bit-exact, so no other sample changes its bits.
+
 Stock vmselect merges the blocks of all storage nodes for a series, sorts the
 rows by timestamp, and applies the same function with
 `-dedup.minScrapeInterval=1ms`, which the catalog contract requires. With `A`
@@ -84,6 +96,14 @@ the exported rows of a window and `B` every other row that the query receives
 (Hot rows, rows of another Cold source, rows of another pack), the query
 result is the same whether Cold serves `A` or `dedup(A)`. This includes Hot
 rows that overlap archived rows, with equal, greater, smaller or stale values.
+
+This holds for every request that vmselect answers from merged and
+deduplicated rows: `query`, `query_range`, `/api/v1/export` in its default
+mode, and the metadata APIs. Requests that return blocks as the storage nodes
+hold them (`/api/v1/export/native`, and `/api/v1/export` and
+`/api/v1/export/csv` with `reduce_mem_usage=1`) return the stored rows. For a
+normalized window they return each sample once; for the exported form, as for
+Hot, they return every replica copy.
 
 The argument holds only for the 1 ms interval. A larger interval selects one
 row for a whole time bucket and is not independent of grouping; the catalog
@@ -99,23 +119,41 @@ decoded again with the pinned portable decoder and compared bit for bit with
 its samples before it enters a pack.
 
 A decimal pair that decodes to a NaN other than the stale marker has no exact
-representation. Such a window fails, as it did before this decision, and is
-not archived in either form.
+representation, and the exported form rejects it as before. The normalizer
+does not judge such a pair itself, because the batch decoder of the pinned VM
+serves one case that the single-value decoder does not: a block of zeros with
+a scale above the `float64` range. It leaves the window to the exported form.
 
-### Where exact equivalence is not established
+### Windows that are not normalized
 
-If the normalized blocks of a completely read window cannot be built within
-the pack bounds (for example, a window whose values need one block for each
-sample and more than 1,024 packs), the build returns
-`pack.ErrNotNormalizable`. The archiver then exports the window again and
-archives its exported blocks unchanged, with fresh object keys. The window is
-counted in `vmtier_archive_normalization_fallbacks_total` and logged as a
-warning. Both exports run inside the same attempt deadline
-(`service.archive_timeout`). Coverage of the stream is not blocked by a window
-that only the normalized form cannot hold.
+After a window is read completely, the builder normalizes every series and
+places every block in a dry run before it emits the first pack. It returns
+`pack.ErrNotNormalizable`, and has emitted nothing, when:
+
+- a series would need more normalized blocks than it has exported blocks with
+  a row inside the window. Two exported blocks whose scales have no common
+  exact scale, with timestamps that alternate, would otherwise become one
+  block for each sample: more index bytes and more query work than the
+  exported form;
+- a sample has no lossless encoding within the block limit, or decodes to an
+  ordinary NaN;
+- the normalized blocks need more than the native input limit, or do not fit
+  the pack bounds (a clipped block can need more bytes than the exported block
+  that it comes from);
+- any other step of the normalization fails after the complete read.
+
+The archiver then exports the window again and archives its exported blocks
+unchanged. Nothing was uploaded for the normalized form, so the window leaves
+no unreferenced object. Each such attempt is counted in
+`vmtier_archive_normalization_fallbacks_total` and logged as a warning. Both
+exports run inside the same attempt deadline (`service.archive_timeout`).
+Coverage of the stream is not blocked by a window that only the normalized
+form cannot hold, and a published normalized series never has more rows or
+more blocks than its exported form.
 
 Every other failure fails the attempt as before: a truncated export, an input
-or sample limit, an upload error, or a difference from the oracle.
+or sample limit, an invalid series name, an upload error, or a difference
+from the oracle.
 
 ### Verification and publication are unchanged
 
@@ -130,16 +168,17 @@ or sample limit, an upload error, or a difference from the oracle.
 - Each object key is recorded in the ledger before its PUT, each object is
   read back and compared, and one catalog transaction publishes the window. No
   object I/O runs inside a transaction.
-- A normalized window is staged only after the native export has ended,
-  because a native export does not group the blocks of a series. The exported
-  form can stage a pack before the export ends. In both forms nothing is
-  visible before the catalog transaction.
-- The objects of an abandoned normalized attempt are unreferenced objects of a
-  failed attempt: recorded in the ledger, never published, and deleted only by
-  garbage collection. In the publication model `spec/VmtierPublication.tla`
-  this is the existing `Abandon` step followed by `StartAttempt` with a fresh
-  key, so the model does not change. The timing contract and the read path do not change
-  either.
+- A normalized window is staged only after the native export has ended and
+  the whole window is known to fit, because a native export does not group the
+  blocks of a series. The exported form can stage a pack before the export
+  ends. In both forms nothing is visible before the catalog transaction.
+- A window that falls back has staged nothing for the normalized form. If a
+  failure nevertheless occurs after a normalized pack was staged, its objects
+  are unreferenced objects of a failed attempt: recorded in the ledger, never
+  published, and deleted only by garbage collection. In the publication model
+  `spec/VmtierPublication.tla` this is the existing `Abandon` step followed by
+  `StartAttempt` with a fresh key, so the model does not change. The timing
+  contract and the read path do not change either.
 
 ### Resource accounting
 
@@ -148,10 +187,16 @@ or sample limit, an upload error, or a difference from the oracle.
   counted before clipping and deduplication, in both forms. Normalization does
   not raise the size of a window that can be archived.
 - The normalizer retains the encoded blocks that have a row inside the window
-  until the export ends, at most the native input limit. It then decodes one
-  series at a time, at 24 bytes for each row of that series inside the window.
+  until the export ends, at most the native input limit. It then replaces the
+  exported blocks of one series at a time by its normalized blocks, which it
+  retains until they are placed, at most the native input limit as well. While
+  a series is deduplicated it needs 40 bytes for each of its rows inside the
+  window. One series that holds every row of a window at the default limit of
+  five million physical samples therefore needs about 190 MiB for a short
+  time; the exported form does not have this cost.
   `vmtier_archive_normalizer_bytes` and `vmtier_archive_normalizer_peak_bytes`
-  report the sum.
+  report the estimate. It does not include the scratch memory of one block
+  that is encoded and verified.
 - The verifier holds the samples of the packs that it checked: the
   deduplicated samples in the normalized form, and every physical row inside
   the window in the exported form.
@@ -170,15 +215,20 @@ or sample limit, an upload error, or a difference from the oracle.
   not record the form of a window: a reader does not need it.
 - A catalog can hold windows of both forms. Old windows stay in the exported
   form and stay readable.
-- A release without this change reads normalized windows, because they are
-  ordinary v1 packs. Downgrading needs no migration.
+- A release without this change that has the same VictoriaMetrics pin reads
+  normalized windows, because they are ordinary v1 packs. Such a downgrade
+  needs no migration. A release with another pin rejects every pack of this
+  pin, in either form; that is the existing pin rule, not a property of
+  normalization.
 - `archive_normalization` is not part of the immutable catalog contract. It
   can change at any restart and applies to windows archived afterwards.
 - [Window compaction](0015-window-compaction.md) already clips, deduplicates
   and re-encodes its source windows with the same functions, which now live in
   one place (`pack.DeduplicateDecimalSamples`). Compacting windows of the
   exported form produces the normalized form. Compaction is the migration path
-  for old windows; there is no in-place rewrite.
+  for old windows; there is no in-place rewrite. Compaction now also splits a
+  series at the longest run that one scale can hold, where it halved a chunk
+  repeatedly before; its output has the same samples in fewer blocks.
 
 ## Measured results
 
@@ -209,10 +259,10 @@ full-history stock cluster.
 - A window is stored with one row for each sample. Query work, index size and
   decode work fall in proportion to the removed rows.
 - The archiver does more work for each window: it decodes each exported block
-  twice, deduplicates, encodes, and verifies each new block. A window is
-  uploaded only after its export has ended.
-- Data bytes do not fall in proportion to rows. The pinned codec leaves a
-  block uncompressed when its delta-encoded column is at most 128 bytes, so
+  twice, deduplicates, encodes, verifies each new block, and places the blocks
+  twice. A window is uploaded only after its export has ended.
+- Data bytes do not fall in proportion to rows. The pinned codec stores an
+  encoded column without compression when it is shorter than 128 bytes, so
   many small blocks can need more bytes than few large ones.
 - A normalized window keeps the row that the pinned deduplication chose when
   the window was archived. If a later VictoriaMetrics release changes the
@@ -232,8 +282,9 @@ full-history stock cluster.
 - **Return to the exported form.** Set `"archive_normalization": "off"` and
   restart. Windows that were already normalized stay normalized and readable.
 - **Downgrade.** A release without this change rejects the unknown key
-  `archive_normalization`, so remove the key first. It reads normalized
-  windows without a migration and archives new windows in the exported form.
+  `archive_normalization`, so remove the key first. With the same
+  VictoriaMetrics pin it reads normalized windows without a migration and
+  archives new windows in the exported form.
 - **Existing windows.** They keep the exported form. Opt-in
   [window compaction](0015-window-compaction.md) rewrites the spans that it
   compacts into the normalized form; nothing else rewrites a published window.
