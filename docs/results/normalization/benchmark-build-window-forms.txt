@@ -1,0 +1,16 @@
+goos: linux
+goarch: amd64
+pkg: github.com/yuuki/vmtier/internal/pack
+cpu: Intel(R) Xeon(R) Processor @ 2.10GHz
+BenchmarkBuildWindowForms/exported-4         	      20	  66233936 ns/op	   4.59 MB/s	    960000 exported_rows	    960000 stored_rows	53074688 B/op	  220520 allocs/op
+BenchmarkBuildWindowForms/exported-4         	      20	  67747630 ns/op	   4.49 MB/s	    960000 exported_rows	    960000 stored_rows	53076661 B/op	  220527 allocs/op
+BenchmarkBuildWindowForms/exported-4         	      20	  67418480 ns/op	   4.51 MB/s	    960000 exported_rows	    960000 stored_rows	53074545 B/op	  220524 allocs/op
+BenchmarkBuildWindowForms/exported-4         	      20	  64312639 ns/op	   4.72 MB/s	    960000 exported_rows	    960000 stored_rows	53070779 B/op	  220512 allocs/op
+BenchmarkBuildWindowForms/exported-4         	      20	  66878259 ns/op	   4.54 MB/s	    960000 exported_rows	    960000 stored_rows	53073948 B/op	  220523 allocs/op
+BenchmarkBuildWindowForms/normalized-4       	      20	 131827034 ns/op	   2.30 MB/s	    960000 exported_rows	    240000 stored_rows	126969311 B/op	  334843 allocs/op
+BenchmarkBuildWindowForms/normalized-4       	      20	 130324214 ns/op	   2.33 MB/s	    960000 exported_rows	    240000 stored_rows	126974667 B/op	  334861 allocs/op
+BenchmarkBuildWindowForms/normalized-4       	      20	 137816060 ns/op	   2.20 MB/s	    960000 exported_rows	    240000 stored_rows	126971377 B/op	  334856 allocs/op
+BenchmarkBuildWindowForms/normalized-4       	      20	 139607397 ns/op	   2.18 MB/s	    960000 exported_rows	    240000 stored_rows	126968304 B/op	  334842 allocs/op
+BenchmarkBuildWindowForms/normalized-4       	      20	 139094046 ns/op	   2.18 MB/s	    960000 exported_rows	    240000 stored_rows	126969895 B/op	  334848 allocs/op
+PASS
+ok  	github.com/yuuki/vmtier/internal/pack	21.270s

@@ -10,19 +10,28 @@ This report compares the two stored forms of an archived window
 
 The main results on this machine, at the `v1.156.0-cluster` pin:
 
-- Query results are identical. A stock-VM differential suite passed 1,746
-  exact comparisons against a full-history stock cluster, including replicas
-  with conflicting rows and Hot rows that overlap archived rows.
+- Both forms returned the results of a full-history stock cluster. A stock-VM
+  differential suite passed 2,406 exact comparisons, of which 1,576 compared
+  an answer that holds data. The fixture includes replicas with conflicting
+  rows and Hot rows that overlap archived rows. The comparison covers queries
+  that vmselect answers from merged and deduplicated rows; the
+  [ADR](adr/0021-lossless-window-normalization.md#duplicate-and-conflicting-rows)
+  names the requests that return stored rows instead, and the one case (zeros
+  of both signs at one timestamp) in which stock VictoriaMetrics itself does
+  not return one fixed result.
 - The exported form reproduced the earlier baseline: about 4.05 stored rows
   for each sample, and the 10,000-series target still failed with
   `query decoded/read budget exceeded`.
 - The normalized form stored 1.00 row for each sample. The 10,000-series
-  target passed with the unchanged 128 MiB allowance, with 382 exact
+  target passed with the unchanged 128 MiB allowance, with 394 exact
   comparisons. A broad one-hour query was charged a quarter of the decoded
   work.
 - Not everything improved. Data object bytes grew by 38% in this fixture
-  (total object bytes fell by 21%), and the archiver does more work for each
-  window. The [remaining limits](#remaining-limits) apply.
+  (total object bytes fell by 21%), and the pack build of a window needs
+  about twice the time. In runs without concurrent queries the whole archive
+  catch-up needed about the same time at 5,000 series and about 5% more time
+  and 8% more CPU at 10,000 series. The [remaining limits](#remaining-limits)
+  apply.
 
 These are local measurements of one synthetic fixture. They are not a
 production capacity statement.
@@ -45,10 +54,17 @@ byte-identical to a build of that script; hosted CI runs the same suites with
 the script's build.
 
 [`binaries.sha256`](results/normalization/binaries.sha256) lists the four
-binaries. Every report records the same `vmtier` binary
-(`1d62db106872…8473`); a build of this change in the same environment
-reproduces it. Each report also records harness hashes, the fixture, the
-effective limits and all process logs' locations.
+binaries, and [`binaries.buildinfo`](results/normalization/binaries.buildinfo)
+the build information that Go recorded in them. Every report records the same
+`vmtier` binary (`64483f89054c…b057`). It was built with Go 1.27.4 from commit
+`789f22f7806cd7fefde7be8ead03c7f7cb8f2a61` of this change with no local
+modification (`vcs.modified=false`); the stock binaries were built with
+Go 1.27.3. Go writes the commit into the binary, so only a build of that
+commit with the same toolchain can reproduce the hash. The later commits of
+this change touch documents and result files only: each report also records
+the hash of the Go source tree (`cmd`, `internal`, `go.mod`, `go.sum`), which
+is the same for them. Each report also records harness hashes, the fixture,
+the effective limits and all process logs' locations.
 
 ## Stock-VM differential
 
@@ -64,7 +80,8 @@ stages.
 | --- | --- |
 | Replica overlap | Every shared series is on both storage nodes; the export returns both copies |
 | Conflicting replicas | One vminsert for each storage node writes different rows: different numbers, a stale marker against a number, stale markers on both, rows on one node only, different decimal scales, infinities, rows 1 ms apart |
-| Boundary-crossing blocks | Each series has one block for all three archived hours; every exported block leaves its window (300 of 300 blocks) |
+| Boundary-crossing blocks | The blocks of a series span the archived hours; 316 of the 332 exported blocks reach outside their window |
+| Several blocks for one series | One series has 14,400 rows in each window, more than the 8,192 rows of one block; its six series-windows have several normalized blocks, which the overlap check compares |
 | Staleness | Stale markers in the shared fixture and in the conflicting rows |
 | Empty windows | One tenant has no archived sample (three windows without a pack); one series has no sample in the middle window |
 | Counters | A counter with a reset inside a window and a reset at the first sample of a window; `increase`, `rate`, `resets` |
@@ -72,22 +89,25 @@ stages.
 
 The suite first requires that the reference itself returns the greater number
 and the number before a stale marker, so the conflicting rows are known to
-exist on the nodes.
+exist on the nodes. A comparison of two empty answers proves little, so the
+suite also requires that most range queries, and most instant queries inside
+the archived range, return data for each tenant with archived samples.
 
-| Run | Result | Exact comparisons | Samples | Stored rows, normalized | Stored rows, exported |
-| --- | --- | ---: | ---: | ---: | ---: |
-| [default packing](results/normalization/differential-local.json) | passed | 1,746 | 18,158 | 18,158 | 132,888 |
-| [`--pack-max-blocks 4`](results/normalization/differential-multipack.json) | passed | 1,746 | 18,158 | 18,158 | 132,888 |
+| Run | Result | Exact comparisons | With data | Samples | Stored rows, normalized | Stored rows, exported |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [default packing](results/normalization/differential-local.json) | passed | 2,406 | 1,576 | 104,558 | 104,558 | 371,224 |
+| [`--pack-max-blocks 4`](results/normalization/differential-multipack.json) | passed | 2,406 | 1,576 | 104,558 | 104,558 | 371,224 |
 
 In both runs the normalized packs held exactly one row for each verified
-sample, no block reached outside its window, and no two blocks of a series
-overlapped. The normalized form used 15,493 data bytes against 98,428 for the
-exported form. The forced multi-pack run published 40 normalized packs and 76
-exported packs for the same nine windows.
+sample, no block reached outside its window, no two blocks of a series
+overlapped, and no window fell back to the exported form. The normalized form
+used 162 blocks and 16,417 data bytes against 332 blocks and 100,192 data
+bytes for the exported form. The forced multi-pack run published 42 normalized
+packs and 86 exported packs for the same nine windows.
 
-The existing suites also passed with the default normalized form:
-`e2e_serve.py` with local objects, `e2e_serve.py` with the S3 test double, two
-replicas and `--pack-max-blocks 4`, and `e2e_recovery.py`.
+`e2e_serve.py` with local objects also passed with the default normalized form
+and the same binary. [Other checks](#other-checks-of-this-change) lists the
+state of the remaining suites.
 
 ## Workload fixtures in both forms
 
@@ -102,31 +122,32 @@ ran one after another on an otherwise idle machine.
 | Measurement | 5,000 exported | 5,000 normalized | 10,000 exported | 10,000 normalized |
 | --- | ---: | ---: | ---: | ---: |
 | Result | passed | passed | **failed** | passed |
-| Exact comparisons | 242 | 352 | – | 382 |
+| Exact comparisons | 172 | 358 | – | 394 |
 | Logical samples | 12,026,400 | 12,026,400 | 24,026,400 | 24,026,400 |
-| Exported rows | 49,362,540 | 49,370,376 | 97,360,264 | 97,356,516 |
-| Stored rows | 49,362,540 | 12,026,400 | 97,360,264 | 24,026,400 |
+| Exported rows | 49,362,636 | 49,359,296 | 97,351,176 | 97,361,852 |
+| Stored rows | 49,362,636 | 12,026,400 | 97,351,176 | 24,026,400 |
 | Stored rows for each sample | 4.10 | 1.00 | 4.05 | 1.00 |
-| Stored blocks | 200,571 | 100,220 | 400,603 | 200,220 |
+| Stored blocks | 200,570 | 100,220 | 400,710 | 200,220 |
 | Data bytes (MiB) | 10.1 | 13.9 | 20.2 | 27.9 |
 | Index bytes (MiB) | 51.4 | 34.6 | 102.6 | 69.0 |
-| Object bytes (MiB) | 61.5 | 48.5 | 122.8 | 96.9 |
+| Object bytes (MiB) | 61.5 | 48.5 | 122.9 | 96.9 |
 | Decoded work of a broad 1 h query (MiB) | 73.6 | 18.3 | refused | 36.6 |
 | Decoded work of a 24 h query of one series (MiB) | 4.2 | 0.1 | not reached | 0.1 |
 | Largest work of one query (MiB) | 88.0 | 28.2 | 128.0 (limit) | 56.5 |
-| Broad 1 h query, median / max (ms) | 239 / 300 | 106 / 144 | refused | 234 / 288 |
-| Complete-hour sample count, median / max (ms) | 215 / 267 | 97 / 126 | not reached | 219 / 273 |
-| One series, 1 h, cold cache, median / max (ms) | 61 / 74 | 43 / 55 | not reached | 86 / 105 |
-| One series, 24 h, median / max (ms) | 112 / 142 | 80 / 103 | not reached | 177 / 232 |
-| Series metadata, median / max (ms) | 213 / 252 | 104 / 114 | not reached | 208 / 243 |
-| Archive catch-up (s) | 39.7 | 37.1 | 54.2 | 73.0 |
-| vmtier CPU during catch-up (s) | 64.5 | 57.9 | 50.9 | 120.5 |
-| Exact broad queries answered during catch-up | 158 | 268 | 0 | 298 |
-| Normalizer peak (MiB) | 0 | 2.9 | 0 | 5.7 |
+| Broad 1 h query, median / max (ms) | 233 / 260 | 120 / 157 | refused | 248 / 295 |
+| Complete-hour sample count, median / max (ms) | 226 / 274 | 113 / 131 | not reached | 234 / 263 |
+| One series, 1 h, cold cache, median / max (ms) | 66 / 102 | 47 / 67 | not reached | 84 / 142 |
+| One series, 24 h, median / max (ms) | 115 / 165 | 91 / 120 | not reached | 182 / 237 |
+| Series metadata, median / max (ms) | 215 / 252 | 93 / 141 | not reached | 216 / 258 |
+| Archive catch-up with concurrent queries (s) | 38.1 | 38.3 | 59.7 | 81.9 |
+| vmtier CPU during that catch-up (s) | 53.4 | 59.9 | 55.8 | 135.7 |
+| Exact broad queries answered during catch-up | 88 | 274 | 0 | 310 |
+| Fallbacks to the exported form | – | 0 | – | 0 |
+| Normalizer peak (MiB) | 0 | 3.7 | 0 | 7.5 |
 | Verifier peak (MiB) | 21.7 | 11.9 | 43.4 | 23.9 |
 | Pack buffer peak (MiB) | 11.1 | 8.8 | 22.3 | 17.7 |
-| vmtier peak RSS (VmHWM) during catch-up (MiB) | 255.7 | 167.0 | 188.6 | 271.2 |
-| vmtier peak RSS (VmHWM) of the query phase (MiB) | 156.8 | 88.9 | not reached | 138.6 |
+| vmtier peak RSS (VmHWM) during catch-up (MiB) | 263.1 | 168.5 | 188.2 | 267.6 |
+| vmtier peak RSS (VmHWM) of the query phase (MiB) | 152.4 | 102.2 | not reached | 147.5 |
 | Burst of six broad queries | 2 exact, 4 refused | 2 exact, 4 refused | not reached | 2 exact, 4 refused |
 
 Reports:
@@ -136,6 +157,27 @@ Reports:
 [10,000 normalized](results/normalization/target-10000-lossless/results.json).
 Raw memory samples are stored beside each report as `memory-samples.json.gz`;
 decompression reproduces the bytes whose SHA-256 the report records.
+
+### Archive cost without concurrent queries
+
+In the four runs above the archiver competes with the queries of the harness,
+and the exported 10,000-series run answered none of them. The archive time and
+CPU of those runs are therefore not comparable between the forms. With
+`--archive-only` the harness archives the same fixtures without queries and
+stops after catch-up. Each case ran three times, in turn; the table gives the
+median and the range.
+
+| Fixture | Form | Catch-up (s) | vmtier CPU (s) | vmtier peak RSS (MiB) | Normalizer peak (MiB) | Verifier peak (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 5,000 series | exported | 30.3 (28.9–30.4) | 29.1 (27.5–29.2) | 91.9 (91.6–96.2) | 0 | 21.7 |
+| 5,000 series | normalized | 29.9 (29.1–30.8) | 29.5 (28.3–30.2) | 69.7 (67.5–72.4) | 3.7 | 11.9 |
+| 10,000 series | exported | 54.0 (51.3–56.1) | 52.6 (49.5–54.1) | 161.0 (160.1–162.9) | 0 | 43.4 |
+| 10,000 series | normalized | 56.8 (52.1–56.8) | 56.7 (51.8–57.0) | 111.3 (110.0–115.3) | 7.5 | 23.9 |
+
+The twelve reports are in
+[`results/normalization/archive-only`](results/normalization/archive-only);
+their raw memory samples are not stored. No window fell back to the exported
+form.
 
 ### Reading the numbers
 
@@ -154,21 +196,28 @@ decompression reproduces the bytes whose SHA-256 the report records.
 - **Latency.** At 5,000 series the broad queries took about half the time.
   The comparison at 10,000 series has no exported counterpart, because those
   queries were refused.
-- **Archive time and CPU.** At 5,000 series the two forms are comparable, and
-  the normalized run was slightly faster while it also answered more queries.
-  At 10,000 series the numbers are **not comparable**: in the exported run
-  every concurrent query was refused at once, so the archiver had the machine
-  to itself, while the normalized run answered 298 broad queries during
-  catch-up. A separate benchmark of the pack build alone
-  (`BenchmarkBuildWindowForms`, 2,000 series, two replicas) measured about
-  144 ms for the normalized form against about 78 ms for the exported form
-  for one window: the normalizer decodes each exported block twice,
-  deduplicates, encodes and verifies each new block.
-- **Memory.** The normalizer retained at most 5.7 MiB, because it keeps the
-  encoded blocks and decodes one series at a time. The verifier held about
-  half as much, because it holds samples instead of physical rows. Peak RSS at
-  5,000 series fell in both phases. Peak RSS during catch-up at 10,000 series
-  is again not comparable, because only the normalized run executed queries.
+- **Archive time and CPU.** Use the runs without concurrent queries. At
+  5,000 series the two forms need the same time and CPU within the spread of
+  three runs. At 10,000 series the medians of the normalized form are about
+  5% higher for the time and 8% higher for the CPU, and the ranges overlap.
+  The pack build alone costs more: `BenchmarkBuildWindowForms` (2,000 series,
+  two replicas, one window, five runs,
+  [output](results/normalization/benchmark-build-window-forms.txt)) measured
+  130 to 140 ms and 127 MB of allocations for the normalized form against 64
+  to 68 ms and 53 MB for the exported form. The normalizer decodes each
+  exported block twice, deduplicates, encodes and verifies each new block, and
+  places the blocks twice. In a whole archive pass the export, the
+  verification against the source and the upload take most of the time.
+  In the runs with concurrent queries, the normalized 10,000-series run
+  needed 81.9 s and 135.7 s of CPU while it answered 310 broad queries; the
+  exported run refused every query and is not a baseline for these numbers.
+- **Memory.** The normalizer estimate stayed below 8 MiB, because the
+  normalizer keeps the encoded blocks and decodes one series at a time. The
+  verifier held about half as much, because it holds samples instead of
+  physical rows. Without concurrent queries the peak RSS of vmtier fell by
+  24% at 5,000 series and by 31% at 10,000 series. With concurrent queries
+  the peak RSS at 5,000 series fell in both phases; at 10,000 series it is
+  not comparable, because only the normalized run executed queries.
 - **Admission.** The burst of six broad queries still admits two and refuses
   four in every run. Admission reserves the whole per-query allowance, so
   normalization does not change how many queries are admitted together.
@@ -190,8 +239,14 @@ decompression reproduces the bytes whose SHA-256 the report records.
   normalization. A window that was too large to archive is still too large.
 - **The archiver does more work for each window**, and it uploads a
   normalized window only after its export has ended. The 10,000-series
-  fixture needed 73 s for 240 windows while it answered queries; whether a
-  deployment keeps its retention headroom must be measured there.
+  fixture needed 81.9 s for 240 windows while it answered queries, and 56.8 s
+  without queries; whether a deployment keeps its retention headroom must be
+  measured there.
+- **One very large series needs memory.** While a series is deduplicated the
+  normalizer needs 40 bytes for each of its rows inside the window: about
+  190 MiB for one series that holds all five million rows of a window. These
+  fixtures have 120 rows for each series and window and do not show this
+  case.
 - **Index bytes still dominate.** 69 MiB of the 97 MiB at 10,000 series are
   JSON indexes. Normalization halves the number of block entries; it does not
   change the index format.
@@ -203,28 +258,43 @@ decompression reproduces the bytes whose SHA-256 the report records.
 - **Existing windows are not rewritten.** They keep the exported form unless
   [window compaction](serve.md#window-compaction) compacts them.
 - **The fallback was not reached in these runs**
-  (`vmtier_archive_normalization_fallbacks_total` stayed zero). It is covered
-  by a Go test with a window that needs more than 1,024 packs in the
-  normalized form.
+  (`vmtier_archive_normalization_fallbacks_total` stayed zero). Go tests
+  cover it: a series that would need more normalized blocks than exported
+  blocks, normalized blocks that do not fit the pack bounds, and an archive
+  pass that then publishes the exported blocks unchanged and leaves no
+  unreferenced object.
 - The fixture is synthetic, local and short: no real object store, no natural
   retention expiry, no PostgreSQL, and two dense hours only.
 
 ## Other checks of this change
 
-- `make check` targets: `golangci-lint` (0 issues), `go mod tidy -diff`,
-  `actionlint`, race tests of every package, and the 88 Python harness tests.
-  `zizmor` ran offline (no findings); its online audits could not reach
-  GitHub from this environment.
-- `make test-fuzz` with 20 seconds for each of the 17 targets, including the
-  two new ones: `FuzzBuildNormalizedPacks` (the normalized packs return the
-  samples of the exported packs for arbitrary exports) and
-  `FuzzDeduplicationIgnoresOrderAndGrouping` (deduplicating a part first does
-  not change the deduplication of the whole).
+Checked on the code of commit `789f22f`, after the review fixes:
+
+- `golangci-lint` (0 issues), `go mod tidy -diff` and `actionlint`.
+- The Go tests of every package and the 91 Python harness tests.
+- `FuzzBuildNormalizedPacks` for 90 seconds. It requires that the normalized
+  packs return the samples of the exported packs for arbitrary exports, that
+  nothing is emitted when the builder returns `ErrNotNormalizable`, and that
+  no series has more normalized blocks than exported blocks.
 - Go tests run the existing upload-fault, crash, garbage-collection, oracle
   and restart checks in both stored forms.
+
+Checked on the first version of this change only; the repetition after the
+review fixes is not recorded here yet:
+
+- Race tests of every package, and `make test-fuzz` with 20 seconds for each
+  target.
+- `e2e_serve.py` with the S3 test double, two replicas and
+  `--pack-max-blocks 4`, and `e2e_recovery.py`.
 - `make test-tla`: every configuration of the unchanged publication model
-  ended as expected. The fallback is its existing `Abandon` step followed by
-  `StartAttempt` with a fresh key.
+  ended as expected. A window that falls back has staged nothing. A failure
+  after a normalized pack was staged is the existing `Abandon` step followed
+  by `StartAttempt` with a fresh key.
+
+Not run in this environment: the PostgreSQL integration and end-to-end
+suites, `make test-lean` and `make test-quint` (the change does not touch the
+timing contract or the read path), and the online audits of `zizmor`, which
+could not reach GitHub.
 
 ## Reproduction
 
@@ -243,7 +313,18 @@ for form in off lossless; do
   python3 scripts/qualify_workload.py --archive-normalization "$form" \
     --require-cache-pressure --workdir ".cache/normalization-10000-$form"
 done
-go test -mod=vendor ./internal/pack -run '^$' -bench BuildWindowForms -benchmem
+for i in 1 2 3; do
+  for form in off lossless; do
+    python3 scripts/qualify_workload.py --series 5000 --archive-only \
+      --archive-normalization "$form" \
+      --workdir ".cache/normalization-archive-5000-$form-$i"
+    python3 scripts/qualify_workload.py --archive-only \
+      --archive-normalization "$form" \
+      --workdir ".cache/normalization-archive-10000-$form-$i"
+  done
+done
+go test -mod=vendor ./internal/pack -run '^$' -bench BuildWindowForms \
+  -benchtime 20x -count 5 -benchmem
 ```
 
 The 10,000-series run with `off` is expected to end with a failed report.

@@ -1,0 +1,16 @@
+.bin/vmtier: go1.27.4
+	path	github.com/yuuki/vmtier/cmd/vmtier
+	mod	github.com/yuuki/vmtier	v0.0.0-20261209141610-789f22f7806c	
+	build	vcs=git
+	build	vcs.revision=789f22f7806cd7fefde7be8ead03c7f7cb8f2a61
+	build	vcs.time=2026-12-09T14:16:10Z
+	build	vcs.modified=false
+.bin/vmstorage: go1.27.3
+	path	github.com/VictoriaMetrics/VictoriaMetrics/app/vmstorage
+	mod	github.com/VictoriaMetrics/VictoriaMetrics	(devel)	
+.bin/vminsert: go1.27.3
+	path	github.com/VictoriaMetrics/VictoriaMetrics/app/vminsert
+	mod	github.com/VictoriaMetrics/VictoriaMetrics	(devel)	
+.bin/vmselect: go1.27.3
+	path	github.com/VictoriaMetrics/VictoriaMetrics/app/vmselect
+	mod	github.com/VictoriaMetrics/VictoriaMetrics	(devel)	

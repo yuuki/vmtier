@@ -6,26 +6,27 @@
     "the normalized packs hold one row for each verified sample, inside their window and in blocks that do not overlap; the exported packs hold the replica copies and the rows of neighbouring windows",
     "stock vmselect over each archive alone returns the raw samples and the query results of the reference",
     "with every archived row also in Hot, stock vmselect over Hot and Cold returns the raw samples, the query results and the metadata of the reference",
-    "Hot rows that are greater, smaller or stale at archived timestamps merge with each archive as they merge in the reference"
+    "Hot rows that are greater, smaller or stale at archived timestamps merge with each archive as they merge in the reference; the recreated Hot holds no archived row of the other series"
   ],
   "comparison": "exact labels, timestamps and numeric strings; no tolerance",
-  "exact_comparisons": 1746,
-  "finished_at_utc": "2026-12-09T13:20:15.637401+00:00",
+  "comparisons_with_data": 1576,
+  "exact_comparisons": 2406,
+  "finished_at_utc": "2026-12-09T14:17:07.934177+00:00",
   "fixture": {
-    "archive_age_ms": 10199697,
-    "boundary_ms": 1796810400000,
-    "created_at_ms": 1796822399697,
+    "archive_age_ms": 10006658,
+    "boundary_ms": 1796814000000,
+    "created_at_ms": 1796825806658,
     "empty_tenant": "3:3",
-    "end_ms": 1796817600000,
-    "next_eligible_at_ms": 1796824199697,
-    "start_ms": 1796799600000,
+    "end_ms": 1796821200000,
+    "next_eligible_at_ms": 1796827606658,
+    "start_ms": 1796803200000,
     "tenants": [
       "1:2",
       "7:9",
       "3:3"
     ],
     "window_ms": 3600000,
-    "written_rows_per_cluster": 29894
+    "written_rows_per_cluster": 116294
   },
   "forms": {
     "lossless": {
@@ -33,19 +34,20 @@
         "vmtier_archive_committed_windows_total": 9,
         "vmtier_archive_normalization_fallbacks_total": 0,
         "vmtier_archive_normalized_windows_total": 9,
-        "vmtier_archive_samples_total": 18158,
-        "vmtier_archive_source_samples_total": 133848,
-        "vmtier_archive_stored_samples_total": 18158
+        "vmtier_archive_samples_total": 104558,
+        "vmtier_archive_source_samples_total": 372184,
+        "vmtier_archive_stored_samples_total": 104558
       },
-      "packs": 40,
+      "packs": 42,
       "stored": {
-        "blocks": 150,
+        "blocks": 162,
         "blocks_outside_window": 0,
-        "data_bytes": 15493,
-        "index_bytes": 57897,
+        "data_bytes": 16417,
+        "index_bytes": 60979,
         "overlapping_blocks": 0,
-        "rows": 18158,
-        "series": 150
+        "rows": 104558,
+        "series": 156,
+        "series_with_several_blocks": 6
       },
       "windows": 9
     },
@@ -54,19 +56,20 @@
         "vmtier_archive_committed_windows_total": 9,
         "vmtier_archive_normalization_fallbacks_total": 0,
         "vmtier_archive_normalized_windows_total": 0,
-        "vmtier_archive_samples_total": 18158,
-        "vmtier_archive_source_samples_total": 133848,
-        "vmtier_archive_stored_samples_total": 132888
+        "vmtier_archive_samples_total": 104558,
+        "vmtier_archive_source_samples_total": 372184,
+        "vmtier_archive_stored_samples_total": 371224
       },
-      "packs": 76,
+      "packs": 86,
       "stored": {
-        "blocks": 300,
-        "blocks_outside_window": 300,
-        "data_bytes": 98428,
-        "index_bytes": 114790,
-        "overlapping_blocks": 0,
-        "rows": 132888,
-        "series": 300
+        "blocks": 332,
+        "blocks_outside_window": 316,
+        "data_bytes": 100192,
+        "index_bytes": 124461,
+        "overlapping_blocks": 166,
+        "rows": 371224,
+        "series": 318,
+        "series_with_several_blocks": 156
       },
       "windows": 9
     }
@@ -76,21 +79,21 @@
     "the Hot history drop is reconstructed, not natural VM retention expiry",
     "the fixture is small; this is not a performance measurement"
   ],
-  "logical_samples": 18158,
+  "logical_samples": 104558,
   "platform": "Linux-6.18.44-fc-v1422-x86_64-with-glibc2.39",
   "provenance": {
     "binary_sha256": {
       "vminsert": "89b3402c0b3c2e5d87c9c035487f73783c27863afe4d223a6f7dc43ff45f2120",
       "vmselect": "86906e78a65162005ef1e5883e66fc1db648b6993160bd255dd02d397d2b3aff",
       "vmstorage": "4d436f949033e41e9e88da0d1d71e6dbc979df23364b62d216a40eb810afa78d",
-      "vmtier": "1d62db106872a066f3ffa7f256c7fbb6d61999146b10d1de0ecb820f98be8473"
+      "vmtier": "64483f89054c54cb58acaa805dce3ab530bd7a13ad42f9faf9417e4acfaab057"
     },
     "executor_hostname": "vm",
     "go_source_tree_hash_scope": "sorted cmd/**/*.go, internal/**/*.go, go.mod and go.sum; path NUL bytes NUL",
-    "go_source_tree_sha256": "f9e8a8f272fec3d166cc101223f51f2d4b1d11f6a83b0025a442271b98104a9c",
+    "go_source_tree_sha256": "9cf1a62df22774afb1165fceb8a4db88009a3ff12d0f4a61c91f55dfc1d73326",
     "harness_sha256": {
       "e2e_common.py": "0204e0e48f20f21fe67e0854ff2b849a8a425554afdc84afb9b4734cf6875038",
-      "e2e_normalization.py": "c896172c199e8776c58fb6b48fd44dd9434ea5c1726cb904004ffb0f9e78c452",
+      "e2e_normalization.py": "8f86538da44ddda1ad0d09c201ae7bc2add6dc13709980a29ec6b800efd16795",
       "e2e_serve.py": "50f0f78bdec8981034220dbfcc1e242058c621d36e39ad62f07e50a9a1fa26e9"
     }
   },
@@ -98,7 +101,7 @@
   "replicas": 2,
   "rows_per_logical_sample": {
     "lossless": 1.0,
-    "off": 7.318427139552814
+    "off": 3.5504122114041965
   },
   "runtime": {
     "outer_GOMAXPROCS": null,
@@ -107,10 +110,10 @@
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:55813",
-          "-vminsertAddr=127.0.0.1:46091",
-          "-vmselectAddr=127.0.0.1:56511",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-storage-0-full",
+          "-httpListenAddr=127.0.0.1:48297",
+          "-vminsertAddr=127.0.0.1:47319",
+          "-vmselectAddr=127.0.0.1:40319",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/ref-storage-0-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -122,15 +125,15 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-storage-0-full",
-        "pid": 16593
+        "pid": 10557
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:53435",
-          "-vminsertAddr=127.0.0.1:51751",
-          "-vmselectAddr=127.0.0.1:59685",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-storage-1-full",
+          "-httpListenAddr=127.0.0.1:34505",
+          "-vminsertAddr=127.0.0.1:50105",
+          "-vmselectAddr=127.0.0.1:53645",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/ref-storage-1-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -142,13 +145,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-storage-1-full",
-        "pid": 16600
+        "pid": 10565
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:57867",
-          "-storageNode=127.0.0.1:46091,127.0.0.1:51751",
+          "-httpListenAddr=127.0.0.1:33377",
+          "-storageNode=127.0.0.1:47319,127.0.0.1:50105",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -158,13 +161,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-insert-full",
-        "pid": 16607
+        "pid": 10572
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:43283",
-          "-storageNode=127.0.0.1:56511,127.0.0.1:59685",
+          "-httpListenAddr=127.0.0.1:44417",
+          "-storageNode=127.0.0.1:40319,127.0.0.1:53645",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -172,7 +175,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-select-full"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/ref-select-full"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -180,13 +183,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-select-full",
-        "pid": 16614
+        "pid": 10579
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:35275",
-          "-storageNode=127.0.0.1:46091",
+          "-httpListenAddr=127.0.0.1:38261",
+          "-storageNode=127.0.0.1:47319",
           "-replicationFactor=1",
           "-memory.allowedBytes=128MiB"
         ],
@@ -196,13 +199,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-node-insert-0",
-        "pid": 16621
+        "pid": 10586
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:51597",
-          "-storageNode=127.0.0.1:51751",
+          "-httpListenAddr=127.0.0.1:51035",
+          "-storageNode=127.0.0.1:50105",
           "-replicationFactor=1",
           "-memory.allowedBytes=128MiB"
         ],
@@ -212,15 +215,15 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "ref-node-insert-1",
-        "pid": 16628
+        "pid": 10593
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:46967",
-          "-vminsertAddr=127.0.0.1:33813",
-          "-vmselectAddr=127.0.0.1:59421",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-0-full",
+          "-httpListenAddr=127.0.0.1:49507",
+          "-vminsertAddr=127.0.0.1:54759",
+          "-vmselectAddr=127.0.0.1:53729",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-storage-0-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -232,15 +235,15 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-0-full",
-        "pid": 16638
+        "pid": 10601
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:40797",
-          "-vminsertAddr=127.0.0.1:40715",
-          "-vmselectAddr=127.0.0.1:46553",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-1-full",
+          "-httpListenAddr=127.0.0.1:51365",
+          "-vminsertAddr=127.0.0.1:51261",
+          "-vmselectAddr=127.0.0.1:43265",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-storage-1-full",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -252,13 +255,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-1-full",
-        "pid": 16645
+        "pid": 10608
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:56881",
-          "-storageNode=127.0.0.1:33813,127.0.0.1:40715",
+          "-httpListenAddr=127.0.0.1:37341",
+          "-storageNode=127.0.0.1:54759,127.0.0.1:51261",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -268,13 +271,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-insert-full",
-        "pid": 16652
+        "pid": 10616
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:46767",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553",
+          "-httpListenAddr=127.0.0.1:40223",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -282,7 +285,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-select-full"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-select-full"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -290,13 +293,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-select-full",
-        "pid": 16659
+        "pid": 10623
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:53481",
-          "-storageNode=127.0.0.1:33813",
+          "-httpListenAddr=127.0.0.1:52447",
+          "-storageNode=127.0.0.1:54759",
           "-replicationFactor=1",
           "-memory.allowedBytes=128MiB"
         ],
@@ -306,13 +309,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-node-insert-0",
-        "pid": 16666
+        "pid": 10630
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:37347",
-          "-storageNode=127.0.0.1:40715",
+          "-httpListenAddr=127.0.0.1:57611",
+          "-storageNode=127.0.0.1:51261",
           "-replicationFactor=1",
           "-memory.allowedBytes=128MiB"
         ],
@@ -322,7 +325,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-node-insert-1",
-        "pid": 16673
+        "pid": 10637
       },
       {
         "command": [
@@ -330,7 +333,7 @@
           "catalog",
           "init",
           "-config",
-          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/lossless/config.json"
+          "/home/user/vmtier/.cache/issue84/review/differential-multipack/lossless/config.json"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -344,11 +347,11 @@
           "/home/user/vmtier/.bin/vmtier",
           "serve",
           "-config",
-          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/lossless/config.json",
+          "/home/user/vmtier/.cache/issue84/review/differential-multipack/lossless/config.json",
           "-listen",
-          "127.0.0.1:34047",
+          "127.0.0.1:55641",
           "-http",
-          "127.0.0.1:46849"
+          "127.0.0.1:49259"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -356,7 +359,7 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "serve-lossless",
-        "pid": 16688
+        "pid": 10653
       },
       {
         "command": [
@@ -364,7 +367,7 @@
           "catalog",
           "init",
           "-config",
-          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/off/config.json"
+          "/home/user/vmtier/.cache/issue84/review/differential-multipack/off/config.json"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -378,11 +381,11 @@
           "/home/user/vmtier/.bin/vmtier",
           "serve",
           "-config",
-          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/off/config.json",
+          "/home/user/vmtier/.cache/issue84/review/differential-multipack/off/config.json",
           "-listen",
-          "127.0.0.1:41125",
+          "127.0.0.1:36401",
           "-http",
-          "127.0.0.1:57655"
+          "127.0.0.1:53715"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -390,13 +393,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "serve-off",
-        "pid": 16705
+        "pid": 10668
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:47737",
-          "-storageNode=127.0.0.1:34047",
+          "-httpListenAddr=127.0.0.1:33535",
+          "-storageNode=127.0.0.1:55641",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -404,7 +407,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/cold-select-lossless"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/cold-select-lossless"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -412,13 +415,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "cold-select-lossless",
-        "pid": 16715
+        "pid": 10678
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:36589",
-          "-storageNode=127.0.0.1:41125",
+          "-httpListenAddr=127.0.0.1:41479",
+          "-storageNode=127.0.0.1:36401",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -426,7 +429,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/cold-select-off"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/cold-select-off"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -434,13 +437,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "cold-select-off",
-        "pid": 16724
+        "pid": 10691
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:36069",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:34047",
+          "-httpListenAddr=127.0.0.1:52691",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265,127.0.0.1:55641",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -448,7 +451,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/overlap-select-lossless"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/overlap-select-lossless"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -456,13 +459,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "overlap-select-lossless",
-        "pid": 16735
+        "pid": 10701
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:44447",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:41125",
+          "-httpListenAddr=127.0.0.1:59531",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265,127.0.0.1:36401",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -470,7 +473,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/overlap-select-off"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/overlap-select-off"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -478,15 +481,15 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "overlap-select-off",
-        "pid": 16742
+        "pid": 10709
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:46967",
-          "-vminsertAddr=127.0.0.1:33813",
-          "-vmselectAddr=127.0.0.1:59421",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-0-recent-only",
+          "-httpListenAddr=127.0.0.1:49507",
+          "-vminsertAddr=127.0.0.1:54759",
+          "-vmselectAddr=127.0.0.1:53729",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-storage-0-recent-only",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -498,15 +501,15 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-0-recent-only",
-        "pid": 16750
+        "pid": 10718
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmstorage",
-          "-httpListenAddr=127.0.0.1:40797",
-          "-vminsertAddr=127.0.0.1:40715",
-          "-vmselectAddr=127.0.0.1:46553",
-          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-1-recent-only",
+          "-httpListenAddr=127.0.0.1:51365",
+          "-vminsertAddr=127.0.0.1:51261",
+          "-vmselectAddr=127.0.0.1:43265",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-storage-1-recent-only",
           "-retentionPeriod=30d",
           "-dedup.minScrapeInterval=1ms",
           "-inmemoryDataFlushInterval=1s",
@@ -518,13 +521,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-storage-1-recent-only",
-        "pid": 16757
+        "pid": 10725
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vminsert",
-          "-httpListenAddr=127.0.0.1:56881",
-          "-storageNode=127.0.0.1:33813,127.0.0.1:40715",
+          "-httpListenAddr=127.0.0.1:37341",
+          "-storageNode=127.0.0.1:54759,127.0.0.1:51261",
           "-replicationFactor=2",
           "-memory.allowedBytes=128MiB"
         ],
@@ -534,13 +537,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-insert-recent-only",
-        "pid": 16764
+        "pid": 10732
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:46767",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553",
+          "-httpListenAddr=127.0.0.1:40223",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -548,7 +551,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-select-recent-only"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/hot-select-recent-only"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -556,13 +559,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "hot-select-recent-only",
-        "pid": 16771
+        "pid": 10739
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:36751",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:34047",
+          "-httpListenAddr=127.0.0.1:59439",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265,127.0.0.1:55641",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -570,7 +573,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/late-select-lossless"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/late-select-lossless"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -578,13 +581,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "late-select-lossless",
-        "pid": 16779
+        "pid": 10748
       },
       {
         "command": [
           "/home/user/vmtier/.bin/vmselect",
-          "-httpListenAddr=127.0.0.1:51581",
-          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:41125",
+          "-httpListenAddr=127.0.0.1:55813",
+          "-storageNode=127.0.0.1:53729,127.0.0.1:43265,127.0.0.1:36401",
           "-replicationFactor=1",
           "-globalReplicationFactor=1",
           "-search.skipSlowReplicas=false",
@@ -592,7 +595,7 @@
           "-search.disableCache",
           "-dedup.minScrapeInterval=1ms",
           "-memory.allowedBytes=128MiB",
-          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/late-select-off"
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/review/differential-multipack/late-select-off"
         ],
         "environment": {
           "GOMAXPROCS": "2"
@@ -600,13 +603,13 @@
         "exit_code": 0,
         "kind": "managed",
         "name": "late-select-off",
-        "pid": 16789
+        "pid": 10760
       }
     ],
     "selected_GOMAXPROCS": "2",
     "selection": "default"
   },
-  "started_at_utc": "2026-12-09T13:19:59.590164+00:00",
+  "started_at_utc": "2026-12-09T14:16:46.543683+00:00",
   "status": "passed",
   "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7"
 }
