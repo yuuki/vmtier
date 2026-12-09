@@ -270,22 +270,20 @@ form.
 
 Checked on the code of commit `789f22f`, after the review fixes:
 
-- `golangci-lint` (0 issues), `go mod tidy -diff` and `actionlint`.
-- The Go tests of every package and the 91 Python harness tests.
-- `FuzzBuildNormalizedPacks` for 90 seconds. It requires that the normalized
-  packs return the samples of the exported packs for arbitrary exports, that
-  nothing is emitted when the builder returns `ErrNotNormalizable`, and that
-  no series has more normalized blocks than exported blocks.
+- `golangci-lint` (0 issues), `go mod tidy -diff`, `actionlint`, and the
+  offline audits of `zizmor` (no findings).
+- The Go tests of every package, also with the race detector, and the 91
+  Python harness tests.
+- `make test-fuzz` with 20 seconds for each of the 17 targets, and
+  `FuzzBuildNormalizedPacks` for 90 seconds. That target requires that the
+  normalized packs return the samples of the exported packs for arbitrary
+  exports, that nothing is emitted when the builder returns
+  `ErrNotNormalizable`, and that no series has more normalized blocks than
+  exported blocks.
 - Go tests run the existing upload-fault, crash, garbage-collection, oracle
   and restart checks in both stored forms.
-
-Checked on the first version of this change only; the repetition after the
-review fixes is not recorded here yet:
-
-- Race tests of every package, and `make test-fuzz` with 20 seconds for each
-  target.
-- `e2e_serve.py` with the S3 test double, two replicas and
-  `--pack-max-blocks 4`, and `e2e_recovery.py`.
+- `e2e_serve.py` with local objects, `e2e_serve.py` with the S3 test double,
+  two replicas and `--pack-max-blocks 4`, and `e2e_recovery.py`.
 - `make test-tla`: every configuration of the unchanged publication model
   ended as expected. A window that falls back has staged nothing. A failure
   after a normalized pack was staged is the existing `Abandon` step followed
@@ -294,7 +292,9 @@ review fixes is not recorded here yet:
 Not run in this environment: the PostgreSQL integration and end-to-end
 suites, `make test-lean` and `make test-quint` (the change does not touch the
 timing contract or the read path), and the online audits of `zizmor`, which
-could not reach GitHub.
+GitHub refused with HTTP 401. `make check` stops at that audit here, so its
+remaining steps (the race tests and the Python harness tests) were run
+separately.
 
 ## Reproduction
 
