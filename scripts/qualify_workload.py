@@ -30,6 +30,10 @@ HOUR = 3600000
 INTERVAL = 30000
 IO_KEYS = ('vmtier_object_get_requests_total', 'vmtier_object_range_requests_total',
            'vmtier_object_download_bytes_total')
+# Query work that the Cold reader charged: bytes read, decoded rows at 32
+# bytes each with their block bytes, and estimated result bytes.
+WORK_KEYS = ('vmtier_query_read_bytes_total', 'vmtier_query_decoded_bytes_total',
+             'vmtier_query_result_estimate_bytes_total')
 ADMISSION_KEY = 'vmtier_query_limit_refusals_total{reason="memory_admission"}'
 
 
@@ -84,6 +88,21 @@ def process_memory(pid):
     except (FileNotFoundError, ProcessLookupError):
         pass
     return result
+
+
+def process_cpu_seconds(pid):
+    """User plus system CPU time that the process has used, or None."""
+    try:
+        # The command name, the second field, may hold spaces and parentheses.
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError, IndexError):
+        return None
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def amplification(physical_rows, logical_samples):
+    """Rows that the committed packs hold for each logical sample."""
+    return physical_rows / logical_samples if logical_samples else None
 
 
 def hardware():
@@ -230,8 +249,8 @@ class StreamingSource:
         self.thread.join()
 
 
-def delta(before, after):
-    return {key: after.get(key, 0) - before.get(key, 0) for key in IO_KEYS}
+def delta(before, after, keys=IO_KEYS):
+    return {key: after.get(key, 0) - before.get(key, 0) for key in keys}
 
 
 def distributions(records):
@@ -300,6 +319,9 @@ def run(work, args):
                'service': {'archive_interval': '100ms', 'archive_timeout': '2m'},
                'cache_bytes': args.cache_mib << 20, 'max_query_bytes': args.query_mib << 20,
                'query_memory_bytes': args.shared_query_mib << 20}
+        if args.archive_normalization:
+            cfg['archive_normalization'] = args.archive_normalization
+        report['fixture']['archive_normalization'] = args.archive_normalization or 'lossless'
         config_path.write_text(json.dumps(cfg, indent=2) + '\n')
         report['config'] = cfg
         report['effective_limits'] = {'rpc_concurrency': 8, 'rpc_duration_seconds': 30,
@@ -412,11 +434,13 @@ def run(work, args):
         background_thread = threading.Thread(target=background_queries, daemon=True)
         background_thread.start()
         began = time.monotonic()
+        cpu_before = process_cpu_seconds(process.pid)
         report['source_outage']['seconds'] = began - outage_started
         report['source_outage']['failed_http_requests'] = source.failures
         source.unavailable = False
         wait_ready(process, http_port, work, timeout=args.archive_timeout_seconds)
         catchup_seconds = time.monotonic() - began
+        cpu_after = process_cpu_seconds(process.pid)
         background_stop.set()
         background_thread.join(timeout=35)
         assert not background_thread.is_alive(), 'background query did not drain'
@@ -428,10 +452,13 @@ def run(work, args):
                              'windows': len(stable['windows']), 'packs': len(stable['packs']),
                              'generation': stable['state']['generation'], 'coverage': stable['coverage'],
                              'metrics': metrics(http_port)}
+        if cpu_before is not None and cpu_after is not None:
+            # The service also answers the concurrent queries of this phase.
+            report['archive']['vmtier_cpu_seconds'] = cpu_after - cpu_before
         # Preserve completed publication evidence before failing a concurrent
         # query qualification. An oversized query does not imply archive failure.
         report['concurrent_archive_queries']['failures'] = background_errors
-        physical_rows = 0
+        physical_rows = stored_blocks = 0
         object_sizes = {'data_bytes': 0, 'index_bytes': 0}
         try:
             for pack in stable['packs']:
@@ -439,9 +466,12 @@ def run(work, args):
                 index_bytes = path.read_bytes()
                 index = json.loads(index_bytes)
                 physical_rows += sum(block['rows'] for series in index['series'] for block in series['blocks'])
+                stored_blocks += sum(len(series['blocks']) for series in index['series'])
                 object_sizes['index_bytes'] += len(index_bytes)
                 object_sizes['data_bytes'] += (Path(cfg['store']['path']) / pack['data_key']).stat().st_size
             report['archive']['physical_rows_in_committed_indexes'] = physical_rows
+            report['archive']['blocks_in_committed_indexes'] = stored_blocks
+            report['archive']['physical_rows_per_logical_sample'] = amplification(physical_rows, samples)
             report['archive']['object_sizes'] = object_sizes
         except Exception as error:
             report['archive']['object_observation_error'] = str(error)
@@ -496,7 +526,8 @@ def run(work, args):
             if path == 'series':
                 assert len(actual) == args.series, f'{tenant}: expected {args.series} active series, got {len(actual)}'
             record = {'kind': kind, 'tenant': tenant, 'path': path, 'params': params,
-                      'latency_ms': elapsed, 'io_delta': delta(before, after), 'exact': True}
+                      'latency_ms': elapsed, 'io_delta': delta(before, after),
+                      'work_delta': delta(before, after, WORK_KEYS), 'exact': True}
             if isinstance(actual, list):
                 record['result_items'] = len(actual)
             if expected_count is not None:
@@ -640,6 +671,8 @@ def main():
     parser.add_argument('--outage-seconds', type=positive_int, default=2)
     parser.add_argument('--archive-timeout-seconds', type=positive_int, default=1200)
     parser.add_argument('--gomaxprocs', type=positive_int)
+    parser.add_argument('--archive-normalization', choices=['lossless', 'off'],
+                        help='stored form of new windows; omitted uses the default of the binary (lossless)')
     args = parser.parse_args()
     if not 2 <= args.dense_hours <= args.history_hours <= 168:
         parser.error('require 2 <= dense-hours <= history-hours <= 168')

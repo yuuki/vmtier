@@ -91,45 +91,52 @@ func collectAll(t *testing.T, store objectstore.BlobStore, repo catalog.Reposito
 // the objects of the failed attempt: the bucket then holds the published
 // objects only, and every published window stays readable.
 func TestCollectorDeletesOnlyFailedAttemptObjects(t *testing.T) {
-	for _, mode := range []string{"error", "torn", "stall", "lost-ack"} {
-		for _, failAt := range []int{1, 4, 6} {
-			t.Run(fmt.Sprintf("%s/put%d", mode, failAt), func(t *testing.T) {
-				server, _ := newSQLiteSource(t, "multipack")
-				cfg := baseConfig(server.URL)
-				cfg.PackLimits.MaxBlocks = 1
-				a, catalogPath := newSQLiteArchiver(t, cfg)
-				blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
-				clean := a.Store
-				a.Store = &faultyBlobs{BlobStore: clean, mode: mode, failAt: failAt}
-				a.WindowTimeout = 2 * time.Second
-				ctx := context.Background()
-				if result, err := a.RunPass(ctx, testNow); err == nil || result.CommittedWindows != 0 {
-					t.Fatalf("faulted attempt committed: %+v %v", result, err)
-				}
-				a.Store = clean
-				for i := 0; i < 5; i++ {
-					if _, err := (&Archiver{Store: clean, Catalog: a.Catalog, Config: cfg}).RunPass(ctx, testNow); err != nil {
-						t.Fatal(err)
-					}
-				}
-				published := publishedObjects(t, a.Catalog, cfg, "7:3")
-				if len(published) == 0 {
-					t.Fatal("nothing was published")
-				}
-				before := storedObjects(t, blobDir)
-				result := collectAll(t, clean, a.Catalog)
-				after := storedObjects(t, blobDir)
-				if strings.Join(after, "\n") != strings.Join(published, "\n") {
-					t.Fatalf("collection left %v, published %v", after, published)
-				}
-				if result.Deleted < len(before)-len(after) {
-					t.Fatalf("result %+v does not account for %d deleted objects", result, len(before)-len(after))
-				}
-				if rows := requireReadablePublication(t, a, cfg, "7:3"); rows == 0 {
-					t.Fatal("published window unreadable after collection")
-				}
-			})
+	for _, form := range packForms {
+		for _, mode := range []string{"error", "torn", "stall", "lost-ack"} {
+			for _, failAt := range []int{1, 4, 6} {
+				t.Run(fmt.Sprintf("%s/%s/put%d", form.name, mode, failAt), func(t *testing.T) {
+					testCollectionAfterUploadFault(t, form, mode, failAt)
+				})
+			}
 		}
+	}
+}
+
+// testCollectionAfterUploadFault collects the objects of an attempt whose PUT
+// with the given number failed.
+func testCollectionAfterUploadFault(t *testing.T, form packForm, mode string, failAt int) {
+	server, _ := newSQLiteSource(t, form.sourceMode)
+	cfg := form.threePackConfig(server.URL)
+	a, catalogPath := newSQLiteArchiver(t, cfg)
+	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
+	clean := a.Store
+	a.Store = &faultyBlobs{BlobStore: clean, mode: mode, failAt: failAt}
+	a.WindowTimeout = 2 * time.Second
+	ctx := context.Background()
+	if result, err := a.RunPass(ctx, testNow); err == nil || result.CommittedWindows != 0 {
+		t.Fatalf("faulted attempt committed: %+v %v", result, err)
+	}
+	a.Store = clean
+	for i := 0; i < 5; i++ {
+		if _, err := (&Archiver{Store: clean, Catalog: a.Catalog, Config: cfg}).RunPass(ctx, testNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	published := publishedObjects(t, a.Catalog, cfg, "7:3")
+	if len(published) == 0 {
+		t.Fatal("nothing was published")
+	}
+	before := storedObjects(t, blobDir)
+	result := collectAll(t, clean, a.Catalog)
+	after := storedObjects(t, blobDir)
+	if strings.Join(after, "\n") != strings.Join(published, "\n") {
+		t.Fatalf("collection left %v, published %v", after, published)
+	}
+	if result.Deleted < len(before)-len(after) {
+		t.Fatalf("result %+v does not account for %d deleted objects", result, len(before)-len(after))
+	}
+	if rows := requireReadablePublication(t, a, cfg, "7:3"); rows == 0 {
+		t.Fatal("published window unreadable after collection")
 	}
 }
 
@@ -137,9 +144,8 @@ func TestCollectorDeletesOnlyFailedAttemptObjects(t *testing.T) {
 // publication, makes that publication fail: the catalog never references a
 // claimed object. The next attempt publishes with fresh keys.
 func TestCollectorClaimBeforePublicationFailsTheAttempt(t *testing.T) {
-	server, _ := newSQLiteSource(t, "multipack")
-	cfg := baseConfig(server.URL)
-	cfg.PackLimits.MaxBlocks = 1
+	server, _ := newSQLiteSource(t, packForms[0].sourceMode)
+	cfg := packForms[0].threePackConfig(server.URL)
 	a, catalogPath := newSQLiteArchiver(t, cfg)
 	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
 	ctx := context.Background()
@@ -182,9 +188,9 @@ func TestCollectorClaimBeforePublicationFailsTheAttempt(t *testing.T) {
 // failedAttempt leaves the six objects of one three-pack attempt as orphans.
 func failedAttempt(t *testing.T) (*Archiver, string) {
 	t.Helper()
-	server, _ := newSQLiteSource(t, "multipack")
-	cfg := baseConfig(server.URL)
-	cfg.PackLimits.MaxBlocks = 1
+	// Three packs of the default, normalized form.
+	server, _ := newSQLiteSource(t, packForms[0].sourceMode)
+	cfg := packForms[0].threePackConfig(server.URL)
 	a, catalogPath := newSQLiteArchiver(t, cfg)
 	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
 	cfg.Hook = func(stage string) error {
@@ -315,9 +321,8 @@ func retentionEnding(end int64, window time.Duration) time.Duration {
 // Cold retention retires the windows below the boundary from the catalog and
 // garbage collection then deletes their objects; later windows stay readable.
 func TestCollectorRetiresWindowsBelowColdRetention(t *testing.T) {
-	server, _ := newSQLiteSource(t, "multipack")
-	cfg := baseConfig(server.URL)
-	cfg.PackLimits.MaxBlocks = 1
+	server, _ := newSQLiteSource(t, packForms[0].sourceMode)
+	cfg := packForms[0].threePackConfig(server.URL)
 	a, catalogPath := newSQLiteArchiver(t, cfg)
 	blobDir := filepath.Join(filepath.Dir(catalogPath), "blobs")
 	ctx := context.Background()

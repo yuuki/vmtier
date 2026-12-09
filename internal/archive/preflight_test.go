@@ -26,6 +26,16 @@ func TestPreflightMeasuresVerifiedWindowAndEmptyWindow(t *testing.T) {
 			} else if len(got.Packs) != 1 || got.UniqueSeries != 1 || got.DataBytes <= 0 || got.IndexBytes <= 0 || got.PhysicalSamples <= int(got.VerifiedSamples) || got.VerifiedSamples != 3 {
 				t.Fatalf("lost physical duplicates or invalid accounting: %+v", got)
 			}
+			// The default form stores the samples; the exported form keeps
+			// the five physical rows of the fixture block.
+			if got.Normalization != "lossless" || got.NormalizationFallback || got.StoredSamples != int(got.VerifiedSamples) {
+				t.Fatalf("normalized observation: %+v", got)
+			}
+			cfg.Normalization = NormalizeOff
+			exported, err := Preflight(ctx, cfg, testNow)
+			if err != nil || !exported.Verified || exported.Normalization != "off" || exported.StoredSamples != exported.PhysicalSamples || exported.VerifiedSamples != got.VerifiedSamples {
+				t.Fatalf("exported observation: %+v %v", exported, err)
+			}
 			example, _ := json.Marshal(got)
 			t.Logf("successful preflight: %s", example)
 			if got.MaxPhysicalSamples != 5000000 || got.MaxPacks < 1 || got.PackLimits.MaxPackBytes != 64<<20 {

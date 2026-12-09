@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
-	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -577,7 +576,7 @@ func (c *Compactor) loadSourceWindow(ctx context.Context, tenant pack.Tenant, w 
 		if len(acc.samples) == 0 {
 			continue
 		}
-		deduped, err := deduplicateDecimalSamples(acc.samples)
+		deduped, err := pack.DeduplicateDecimalSamples(acc.samples)
 		if err != nil {
 			return err
 		}
@@ -665,7 +664,7 @@ func finalizeCompactedSpan(byKey map[string]*compactSeriesAcc) ([]pack.Compacted
 	expected := make(map[string][]sample, len(keys))
 	for _, k := range keys {
 		acc := byKey[k]
-		deduped, err := deduplicateDecimalSamples(acc.samples)
+		deduped, err := pack.DeduplicateDecimalSamples(acc.samples)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -684,43 +683,6 @@ func finalizeCompactedSpan(byKey map[string]*compactSeriesAcc) ([]pack.Compacted
 		expected[k] = exp
 	}
 	return outSeries, expected, nil
-}
-
-// deduplicateDecimalSamples applies the pinned VictoriaMetrics 1 ms
-// deduplicator while preserving each surviving sample's exact native
-// (Value, Scale) decimal pair.
-func deduplicateDecimalSamples(rows []pack.DecimalSample) ([]pack.DecimalSample, error) {
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp < rows[j].Timestamp })
-	ts := make([]int64, len(rows))
-	vs := make([]float64, len(rows))
-	for i, r := range rows {
-		ts[i] = r.Timestamp
-		vs[i] = r.Float64()
-	}
-	dts, dvs := storage.DeduplicateSamples(ts, vs, 1)
-	out := make([]pack.DecimalSample, 0, len(dts))
-	srcIdx := 0
-	for i := range dts {
-		wantTS, wantV := dts[i], dvs[i]
-		for srcIdx < len(rows) && rows[srcIdx].Timestamp < wantTS {
-			srcIdx++
-		}
-		matched := false
-		for j := srcIdx; j < len(rows) && rows[j].Timestamp == wantTS; j++ {
-			if sameSampleFloat(rows[j].Float64(), wantV) {
-				out = append(out, rows[j])
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return nil, errors.New("deduplicated sample did not match any source decimal sample")
-		}
-	}
-	return out, nil
 }
 
 func sameSampleFloat(a, b float64) bool {

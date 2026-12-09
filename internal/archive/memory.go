@@ -7,17 +7,21 @@ import "sync/atomic"
 // A service owns one instance and archives one stream window at a time.
 type MemoryStats struct {
 	verifier, verifierPeak, pack, packPeak atomic.Int64
+	normalizer, normalizerPeak             atomic.Int64
 }
 
 type MemorySnapshot struct {
 	VerifierBytes, VerifierPeakBytes, PackBytes, PackPeakBytes int64
+	// NormalizerBytes counts the encoded blocks and names that normalization
+	// retains until a native export ends, and the rows that it has decoded.
+	NormalizerBytes, NormalizerPeakBytes int64
 }
 
 func (m *MemoryStats) Snapshot() MemorySnapshot {
 	if m == nil {
 		return MemorySnapshot{}
 	}
-	return MemorySnapshot{m.verifier.Load(), m.verifierPeak.Load(), m.pack.Load(), m.packPeak.Load()}
+	return MemorySnapshot{m.verifier.Load(), m.verifierPeak.Load(), m.pack.Load(), m.packPeak.Load(), m.normalizer.Load(), m.normalizerPeak.Load()}
 }
 
 func memoryPeak(dst *atomic.Int64, n int64) {
@@ -39,5 +43,12 @@ func (m *MemoryStats) setPack(n int64) {
 	if m != nil {
 		m.pack.Store(n)
 		memoryPeak(&m.packPeak, n)
+	}
+}
+
+func (m *MemoryStats) setNormalizer(n int64) {
+	if m != nil {
+		m.normalizer.Store(n)
+		memoryPeak(&m.normalizerPeak, n)
 	}
 }

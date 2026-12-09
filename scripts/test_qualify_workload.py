@@ -1,6 +1,9 @@
 import unittest
 
-from qualify_workload import ADMISSION_KEY, HOUR, INTERVAL, batches, pending_pressure, workload_horizon
+import os
+
+from qualify_workload import (ADMISSION_KEY, HOUR, INTERVAL, amplification, batches, pending_pressure,
+                              process_cpu_seconds, workload_horizon)
 
 
 class WorkloadFixtureTests(unittest.TestCase):
@@ -47,6 +50,15 @@ class WorkloadFixtureTests(unittest.TestCase):
             self.assertEqual(effective, horizon['boundary_ms'])
         self.assertEqual((horizon['next_eligible_at_ms'] - horizon['archive_age_ms']) // HOUR * HOUR,
                          horizon['boundary_ms'] + HOUR)
+
+    def test_amplification_is_rows_per_logical_sample(self):
+        self.assertEqual(amplification(4805280, 1201320), 4.0)
+        self.assertEqual(amplification(1200000, 1200000), 1.0)
+        self.assertIsNone(amplification(10, 0))
+
+    def test_cpu_time_of_a_running_and_a_missing_process(self):
+        self.assertGreaterEqual(process_cpu_seconds(os.getpid()), 0)
+        self.assertIsNone(process_cpu_seconds(2 ** 22 + 1))
 
 
 if __name__ == '__main__':

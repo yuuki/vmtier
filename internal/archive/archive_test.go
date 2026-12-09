@@ -32,7 +32,14 @@ func nativeFixture(start, end int64, samples bool) []byte {
 	if !samples {
 		return b
 	}
-	mn := pack.MetricName(pack.Tenant{}, map[string]string{"__name__": "x", "job": "test"})
+	return appendFixtureRecord(b, start, end, "test")
+}
+
+// appendFixtureRecord appends the fixture block of series x{job=job}: five
+// physical rows, of which one repeats a timestamp and one lies at the
+// exclusive window end, so that three samples remain.
+func appendFixtureRecord(b []byte, start, end int64, job string) []byte {
+	mn := pack.MetricName(pack.Tenant{}, map[string]string{"__name__": "x", "job": job})
 	name := mn.MarshalNoAccountIDProjectID(nil)
 	var block storage.Block
 	block.Init(&storage.TSID{}, []int64{start, start + 10, start + 10, end - 1, end}, []int64{1, 2, 3, 4, 5}, 0, 64)
@@ -41,6 +48,32 @@ func nativeFixture(start, end int64, samples bool) []byte {
 	b = append(b, name...)
 	b = encoding.MarshalUint32(b, uint32(len(p)))
 	return append(b, p...)
+}
+
+// packForm is a stored form of a window together with a source mode whose
+// fixture window fills three packs in that form when a pack holds one block.
+type packForm struct {
+	name          string
+	normalization Normalization
+	// sourceMode is "multiseries", three series of one block each, for the
+	// normalized form, which merges the blocks of one series; and
+	// "multipack", one series exported three times, for the physical form.
+	sourceMode string
+	samples    uint64
+}
+
+var packForms = []packForm{
+	{"normalized", NormalizeLossless, "multiseries", 9},
+	{"physical", NormalizeOff, "multipack", 3},
+}
+
+// threePackConfig returns the configuration of a fixture window that fills
+// three packs in the given form.
+func (f packForm) threePackConfig(endpoint string) Config {
+	cfg := baseConfig(endpoint)
+	cfg.PackLimits.MaxBlocks = 1
+	cfg.Normalization = f.normalization
+	return cfg
 }
 func sourceServer(t *testing.T, cfg Config, mode string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()

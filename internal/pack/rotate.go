@@ -9,6 +9,20 @@ import (
 	"sort"
 )
 
+// BuildStats describes the input that a builder consumed and the blocks that
+// it placed into packs. PhysicalSamples counts exported rows before clipping
+// or deduplication. StoredSamples counts the rows of the placed blocks: for
+// BuildPacks these are complete exported blocks, including rows outside the
+// logical interval, and for BuildNormalizedPacks only clipped, deduplicated
+// rows.
+type BuildStats struct {
+	NativeInputBytes int64 `json:"native_input_bytes"`
+	PhysicalSamples  int   `json:"physical_samples"`
+	Records          int   `json:"records"`
+	StoredSamples    int   `json:"stored_samples"`
+	StoredBlocks     int   `json:"stored_blocks"`
+}
+
 // BuildPacks consumes one native export and emits bounded packs synchronously.
 // The callback must not retain payloads: the caller can stage each pack before
 // reading the next one. Emitted packs are not proof of successful completion;
@@ -17,12 +31,6 @@ import (
 //
 // maxSamples counts physical rows, including replicas and rows outside the
 // logical interval. MaxInputBytes applies to the entire stream, not each pack.
-type BuildStats struct {
-	NativeInputBytes int64 `json:"native_input_bytes"`
-	PhysicalSamples  int   `json:"physical_samples"`
-	Records          int   `json:"records"`
-}
-
 func BuildPacks(r io.Reader, tenant Tenant, start, end int64, limits Limits, maxPacks, maxSamples int, emit func(*Index, []byte) error) error {
 	_, err := BuildPacksMeasured(r, tenant, start, end, limits, maxPacks, maxSamples, emit)
 	return err
@@ -132,7 +140,12 @@ func (p *packRotation) add(name, payload []byte) error {
 	}
 	canonical, _ := json.Marshal(labels)
 	ref := BlockRef{Length: int64(len(payload)), MinTimestamp: pb.ts[0], MaxTimestamp: pb.ts[len(pb.ts)-1], Rows: len(pb.ts), SHA256: Sum(payload)}
-	return p.place(string(canonical), labels, name, payload, ref)
+	if err := p.place(string(canonical), labels, name, payload, ref); err != nil {
+		return err
+	}
+	p.stats.StoredSamples += ref.Rows
+	p.stats.StoredBlocks++
+	return nil
 }
 
 // place adds a record to the current pack. A record that does not fit is

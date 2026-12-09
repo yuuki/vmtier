@@ -57,7 +57,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [removal of the JSON v2 runtime](adr/0017-remove-json-v2.md),
   [S3 multipart upload](adr/0018-s3-multipart-upload.md),
   [stock result cache](adr/0019-stock-result-cache.md),
-  [shared HTTP checks and direct source requests](adr/0020-http-checks-and-source-requests.md).
+  [shared HTTP checks and direct source requests](adr/0020-http-checks-and-source-requests.md),
+  [lossless normalization of archived windows](adr/0021-lossless-window-normalization.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 

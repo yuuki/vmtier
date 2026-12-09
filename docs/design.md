@@ -271,10 +271,16 @@ revision separately from focused unit and allocation checks.
 For one tenant/source/window:
 
 1. Check contract, coverage, eligibility, retention, and work budgets.
-2. Read Hot-only native export. Build packs incrementally, rolling at byte, index,
-   series, or block limits before the next complete native record. A record over
-   its own bound is an error. Every pack index retains the same logical window;
-   splitting does not create additional coverage.
+2. Read Hot-only native export. By default, normalize the window
+   ([ADR 0021](adr/0021-lossless-window-normalization.md)): retain the encoded
+   blocks that reach into the window until the export ends, then, for each series,
+   clip the rows to the window, deduplicate them with the pinned VM function at
+   1 ms, and encode them without loss into new blocks. With
+   `archive_normalization: "off"`, or when the normalized form does not fit the
+   pack bounds, keep the exported blocks unchanged. Build packs incrementally,
+   rolling at byte, index, series, or block limits before the next complete block.
+   A block over its own bound is an error. Every pack index retains the same
+   logical window; splitting does not create additional coverage.
 3. Collect the bounded expected sample map across all packs. Deduplicate across
    pack boundaries with the pinned VM semantics and the same conflict/stale handling
    as the MVP. Count physical samples before dedup so replicas and repeated blocks
@@ -287,6 +293,7 @@ For one tenant/source/window:
 5. Upload pack/index objects to a fresh attempt namespace with ordinary PUT and
    Content-MD5. Verify lengths and SHA-256 through GET. Packs may be staged before
    the whole window is verified to bound memory, but remain invisible until commit.
+   A normalized window is staged after its export has ended.
    Retain one pack at a time; read-back temporarily holds the returned object
    alongside that pack. Index, decoded-block, deduplication, and HTTP scratch also
    consume memory beyond the bounded expected map.
@@ -297,7 +304,7 @@ the independent oracle as an optimization. Source topology and immutable windows
 remain prerequisites; the two export paths are not a signed source snapshot.
 
 The five-million physical-sample verifier cap includes replicated and out-of-window
-native rows before clipping or deduplication. Whole-window native input and the raw
+native rows before clipping or deduplication, in both stored forms. Whole-window native input and the raw
 oracle response remain independently capped at 128 MiB, separate from the 64 MiB
 per-pack and 16 MiB per-index caps. SQLite attempts allow at most 1,024 packs and
 are bounded by `service.archive_timeout`. Raise limits only with measured memory

@@ -138,12 +138,16 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	windowCtx, cancel := context.WithTimeout(ctx, p.windowTimeout)
 	next, result, err := p.archiver.publishStream(windowCtx, p.cfg, source, stream, p.generation, p.clock)
 	cancel()
+	p.out.NormalizationFallbacks += result.NormalizationFallbacks
 	if result.CommittedWindows > 0 {
 		p.generation = next
 		delete(p.archiver.retryAfter, key)
 		p.out.CommittedWindows += result.CommittedWindows
 		p.out.Entries += result.Entries
 		p.out.Samples += result.Samples
+		p.out.SourceSamples += result.SourceSamples
+		p.out.StoredSamples += result.StoredSamples
+		p.out.NormalizedWindows += result.NormalizedWindows
 		p.out.Bytes += result.Bytes
 		slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", p.generation)
 	}
@@ -217,7 +221,10 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 	if err != nil {
 		return generation, out, err
 	}
-	refs, samples, err := stageVerifiedPacks(ctx, a.Store, a.Catalog, cfg, source, tenant, start, end)
+	refs, build, err := stageVerifiedPacks(ctx, a.Store, a.Catalog, cfg, source, tenant, start, end)
+	if build.fallback {
+		out.NormalizationFallbacks = 1
+	}
 	if err != nil {
 		return generation, out, err
 	}
@@ -236,6 +243,10 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 	if err != nil {
 		return generation, out, err
 	}
-	out.CommittedWindows, out.Entries, out.Samples, out.Bytes = 1, 1, samples, uploaded
+	out.CommittedWindows, out.Entries, out.Samples, out.Bytes = 1, 1, build.samples, uploaded
+	out.SourceSamples, out.StoredSamples = uint64(build.stats.PhysicalSamples), uint64(build.stats.StoredSamples)
+	if build.normalized {
+		out.NormalizedWindows = 1
+	}
 	return next, out, hook(cfg, "committed")
 }

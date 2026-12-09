@@ -121,6 +121,8 @@ func BuildCompactedPacks(tenant Tenant, start, end int64, series []CompactedSeri
 			if err := rot.place(item.key, item.series.Labels, item.series.NativeName, blk.payload, blk.ref); err != nil {
 				return stats, err
 			}
+			stats.StoredSamples += blk.ref.Rows
+			stats.StoredBlocks++
 		}
 	}
 	if err := rot.flush(); err != nil {
@@ -172,7 +174,7 @@ func validateCompactedSamples(start, end int64, samples []DecimalSample) error {
 		}
 		f := s.Float64()
 		if math.IsNaN(f) && !decimal.IsStaleNaN(f) {
-			return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
+			return errOrdinaryNaN
 		}
 	}
 	return nil

@@ -132,13 +132,16 @@ Pack v1 indexes record the VM release and revision; the reader rejects mismatche
 
 Preserving opaque payloads at rest does not imply decode-free RPC forwarding. The decoder checks frame, row, byte, and expansion limits before calling VM's public integer codec, clips to logical coverage, and reconstructs wire blocks. Infinities and stale markers use VM's scale/integer sentinel representations without additional floating-point precision reduction. [`decimal.FromFloat` and `AppendDecimalToFloat`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/decimal/decimal.go) do not guarantee ordinary NaN payload preservation. Arbitrary NaN payload round trips are unsupported, and the archive verifier rejects non-stale NaNs. Label names and values must be valid UTF-8: pack indexes store labels as JSON, so the archiver refuses a window containing other bytes instead of publishing an index that cannot be read back.
 
+By default the archiver stores a window [normalized](archive-packs.md#normalized-windows): it calls the pinned [`storage.DeduplicateSamples`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/storage/dedup.go) with the 1 ms interval on the exported rows of each series and stores its result with the decimal pairs of the source rows ([ADR 0021](adr/0021-lossless-window-normalization.md)). The stored blocks remain portable blocks of pack format v1. Among rows with one timestamp, a normalized window keeps the row that the pinned function chose when the window was archived. An upstream change of that choice therefore applies to exported-form windows at query time, but not to windows that were normalized earlier.
+
 For an upgrade:
 
 1. Review upstream LICENSE, NOTICE, and module dependencies.
 2. Compare export, header, and RPC symbols.
-3. Run old and new portable fixtures and malformed-input tests.
-4. Run Cold-only, Hot-only, boundary, metadata, tenant, and failure E2E tests with aligned frontend, Hot, and oracle versions.
-5. Version codec changes explicitly and provide an existing-pack migration procedure.
+3. Compare `storage.DeduplicateSamples` and the vmselect block merge with the pinned revision. Normalization needs a choice among rows of one timestamp that does not depend on their order or grouping; if the choice changed, decide in an ADR how windows normalized earlier are treated before moving the pin.
+4. Run old and new portable fixtures and malformed-input tests, and the normalization unit and fuzz tests.
+5. Run Cold-only, Hot-only, boundary, metadata, tenant, failure, and normalization E2E tests with aligned frontend, Hot, and oracle versions.
+6. Version codec changes explicitly and provide an existing-pack migration procedure.
 
 Do not relabel old packs as a new codec. Single-node VM lacks the same `storageNode` interface and is outside this integration's scope.
 

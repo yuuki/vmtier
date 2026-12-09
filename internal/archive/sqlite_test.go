@@ -70,6 +70,12 @@ func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource
 			}
 			end++
 			body := nativeFixture(start, end, f.mode != "empty")
+			for _, job := range f.jobs()[1:] {
+				body = appendFixtureRecord(body, start, end, job)
+			}
+			if strings.HasPrefix(f.mode, "multiseries-truncated") {
+				body = body[:len(body)-1]
+			}
 			if strings.HasPrefix(f.mode, "multipack") {
 				record := append([]byte(nil), body[16:]...)
 				body = append(body, record...)
@@ -95,11 +101,13 @@ func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource
 		if q.Get("nocache") != "1" {
 			t.Error("oracle cache guard missing")
 		}
-		metric := map[string]string{"__name__": "x", "job": "test"}
 		if strings.HasPrefix(q.Get("query"), "{") {
-			result := []any{map[string]any{"metric": metric, "values": []any{
-				[]any{float64(start) / 1000, "1"}, []any{float64(start+10) / 1000, "3"}, []any{float64(end-1) / 1000, "4"},
-			}}}
+			var result []any
+			for _, job := range f.jobs() {
+				result = append(result, map[string]any{"metric": map[string]string{"__name__": "x", "job": job}, "values": []any{
+					[]any{float64(start) / 1000, "1"}, []any{float64(start+10) / 1000, "3"}, []any{float64(end-1) / 1000, "4"},
+				}})
+			}
 			if f.mode == "empty" {
 				result = nil
 			}
@@ -114,7 +122,10 @@ func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource
 		if strings.HasPrefix(q.Get("query"), "stale_") {
 			value = "0"
 		}
-		result := []any{map[string]any{"metric": metric, "value": []any{float64(end-1) / 1000, value}}}
+		var result []any
+		for _, job := range f.jobs() {
+			result = append(result, map[string]any{"metric": map[string]string{"__name__": "x", "job": job}, "value": []any{float64(end-1) / 1000, value}})
+		}
 		if f.mode == "empty" {
 			result = nil
 		}
@@ -122,6 +133,15 @@ func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource
 	}))
 	t.Cleanup(s.Close)
 	return s, f
+}
+
+// jobs returns the job label of each series that the source exports: three
+// series in the "multiseries" modes, and one otherwise.
+func (f *sqliteSource) jobs() []string {
+	if strings.HasPrefix(f.mode, "multiseries") {
+		return []string{"test", "test-b", "test-c"}
+	}
+	return []string{"test"}
 }
 
 func (f *sqliteSource) exportCount(tenant string) int {

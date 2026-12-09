@@ -1,0 +1,612 @@
+{
+  "backend": "local",
+  "checks": [
+    "the reference and Hot return the same raw samples before archiving",
+    "the storage nodes hold conflicting rows: the reference returns the greater number, and a number before a stale marker",
+    "the normalized packs hold one row for each verified sample, inside their window and in blocks that do not overlap; the exported packs hold the replica copies and the rows of neighbouring windows",
+    "stock vmselect over each archive alone returns the raw samples and the query results of the reference",
+    "with every archived row also in Hot, stock vmselect over Hot and Cold returns the raw samples, the query results and the metadata of the reference",
+    "Hot rows that are greater, smaller or stale at archived timestamps merge with each archive as they merge in the reference"
+  ],
+  "comparison": "exact labels, timestamps and numeric strings; no tolerance",
+  "exact_comparisons": 1746,
+  "finished_at_utc": "2026-12-09T13:20:15.637401+00:00",
+  "fixture": {
+    "archive_age_ms": 10199697,
+    "boundary_ms": 1796810400000,
+    "created_at_ms": 1796822399697,
+    "empty_tenant": "3:3",
+    "end_ms": 1796817600000,
+    "next_eligible_at_ms": 1796824199697,
+    "start_ms": 1796799600000,
+    "tenants": [
+      "1:2",
+      "7:9",
+      "3:3"
+    ],
+    "window_ms": 3600000,
+    "written_rows_per_cluster": 29894
+  },
+  "forms": {
+    "lossless": {
+      "counters": {
+        "vmtier_archive_committed_windows_total": 9,
+        "vmtier_archive_normalization_fallbacks_total": 0,
+        "vmtier_archive_normalized_windows_total": 9,
+        "vmtier_archive_samples_total": 18158,
+        "vmtier_archive_source_samples_total": 133848,
+        "vmtier_archive_stored_samples_total": 18158
+      },
+      "packs": 40,
+      "stored": {
+        "blocks": 150,
+        "blocks_outside_window": 0,
+        "data_bytes": 15493,
+        "index_bytes": 57897,
+        "overlapping_blocks": 0,
+        "rows": 18158,
+        "series": 150
+      },
+      "windows": 9
+    },
+    "off": {
+      "counters": {
+        "vmtier_archive_committed_windows_total": 9,
+        "vmtier_archive_normalization_fallbacks_total": 0,
+        "vmtier_archive_normalized_windows_total": 0,
+        "vmtier_archive_samples_total": 18158,
+        "vmtier_archive_source_samples_total": 133848,
+        "vmtier_archive_stored_samples_total": 132888
+      },
+      "packs": 76,
+      "stored": {
+        "blocks": 300,
+        "blocks_outside_window": 300,
+        "data_bytes": 98428,
+        "index_bytes": 114790,
+        "overlapping_blocks": 0,
+        "rows": 132888,
+        "series": 300
+      },
+      "windows": 9
+    }
+  },
+  "limitations": [
+    "loopback local filesystem and SQLite; no real provider",
+    "the Hot history drop is reconstructed, not natural VM retention expiry",
+    "the fixture is small; this is not a performance measurement"
+  ],
+  "logical_samples": 18158,
+  "platform": "Linux-6.18.44-fc-v1422-x86_64-with-glibc2.39",
+  "provenance": {
+    "binary_sha256": {
+      "vminsert": "89b3402c0b3c2e5d87c9c035487f73783c27863afe4d223a6f7dc43ff45f2120",
+      "vmselect": "86906e78a65162005ef1e5883e66fc1db648b6993160bd255dd02d397d2b3aff",
+      "vmstorage": "4d436f949033e41e9e88da0d1d71e6dbc979df23364b62d216a40eb810afa78d",
+      "vmtier": "1d62db106872a066f3ffa7f256c7fbb6d61999146b10d1de0ecb820f98be8473"
+    },
+    "executor_hostname": "vm",
+    "go_source_tree_hash_scope": "sorted cmd/**/*.go, internal/**/*.go, go.mod and go.sum; path NUL bytes NUL",
+    "go_source_tree_sha256": "f9e8a8f272fec3d166cc101223f51f2d4b1d11f6a83b0025a442271b98104a9c",
+    "harness_sha256": {
+      "e2e_common.py": "0204e0e48f20f21fe67e0854ff2b849a8a425554afdc84afb9b4734cf6875038",
+      "e2e_normalization.py": "c896172c199e8776c58fb6b48fd44dd9434ea5c1726cb904004ffb0f9e78c452",
+      "e2e_serve.py": "50f0f78bdec8981034220dbfcc1e242058c621d36e39ad62f07e50a9a1fa26e9"
+    }
+  },
+  "reference": "stock cluster with all samples and no Cold tier",
+  "replicas": 2,
+  "rows_per_logical_sample": {
+    "lossless": 1.0,
+    "off": 7.318427139552814
+  },
+  "runtime": {
+    "outer_GOMAXPROCS": null,
+    "policy": "CLI --gomaxprocs > outer GOMAXPROCS > 2; applied to all workload children",
+    "processes": [
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:55813",
+          "-vminsertAddr=127.0.0.1:46091",
+          "-vmselectAddr=127.0.0.1:56511",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-storage-0-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-storage-0-full",
+        "pid": 16593
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:53435",
+          "-vminsertAddr=127.0.0.1:51751",
+          "-vmselectAddr=127.0.0.1:59685",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-storage-1-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-storage-1-full",
+        "pid": 16600
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:57867",
+          "-storageNode=127.0.0.1:46091,127.0.0.1:51751",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-insert-full",
+        "pid": 16607
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:43283",
+          "-storageNode=127.0.0.1:56511,127.0.0.1:59685",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/ref-select-full"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-select-full",
+        "pid": 16614
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:35275",
+          "-storageNode=127.0.0.1:46091",
+          "-replicationFactor=1",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-node-insert-0",
+        "pid": 16621
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:51597",
+          "-storageNode=127.0.0.1:51751",
+          "-replicationFactor=1",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "ref-node-insert-1",
+        "pid": 16628
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:46967",
+          "-vminsertAddr=127.0.0.1:33813",
+          "-vmselectAddr=127.0.0.1:59421",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-0-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-0-full",
+        "pid": 16638
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:40797",
+          "-vminsertAddr=127.0.0.1:40715",
+          "-vmselectAddr=127.0.0.1:46553",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-1-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-1-full",
+        "pid": 16645
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:56881",
+          "-storageNode=127.0.0.1:33813,127.0.0.1:40715",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-insert-full",
+        "pid": 16652
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:46767",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-select-full"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-select-full",
+        "pid": 16659
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:53481",
+          "-storageNode=127.0.0.1:33813",
+          "-replicationFactor=1",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-node-insert-0",
+        "pid": 16666
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:37347",
+          "-storageNode=127.0.0.1:40715",
+          "-replicationFactor=1",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-node-insert-1",
+        "pid": 16673
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "catalog",
+          "init",
+          "-config",
+          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/lossless/config.json"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "init"
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/lossless/config.json",
+          "-listen",
+          "127.0.0.1:34047",
+          "-http",
+          "127.0.0.1:46849"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-lossless",
+        "pid": 16688
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "catalog",
+          "init",
+          "-config",
+          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/off/config.json"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "init"
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/user/vmtier/.cache/issue84/e2e-normalization-4/off/config.json",
+          "-listen",
+          "127.0.0.1:41125",
+          "-http",
+          "127.0.0.1:57655"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-off",
+        "pid": 16705
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:47737",
+          "-storageNode=127.0.0.1:34047",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/cold-select-lossless"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "cold-select-lossless",
+        "pid": 16715
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:36589",
+          "-storageNode=127.0.0.1:41125",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/cold-select-off"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "cold-select-off",
+        "pid": 16724
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:36069",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:34047",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/overlap-select-lossless"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "overlap-select-lossless",
+        "pid": 16735
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:44447",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:41125",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/overlap-select-off"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "overlap-select-off",
+        "pid": 16742
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:46967",
+          "-vminsertAddr=127.0.0.1:33813",
+          "-vmselectAddr=127.0.0.1:59421",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-0-recent-only",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-0-recent-only",
+        "pid": 16750
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:40797",
+          "-vminsertAddr=127.0.0.1:40715",
+          "-vmselectAddr=127.0.0.1:46553",
+          "-storageDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-storage-1-recent-only",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-1-recent-only",
+        "pid": 16757
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:56881",
+          "-storageNode=127.0.0.1:33813,127.0.0.1:40715",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-insert-recent-only",
+        "pid": 16764
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:46767",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/hot-select-recent-only"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-select-recent-only",
+        "pid": 16771
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:36751",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:34047",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/late-select-lossless"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "late-select-lossless",
+        "pid": 16779
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:51581",
+          "-storageNode=127.0.0.1:59421,127.0.0.1:46553,127.0.0.1:41125",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/issue84/e2e-normalization-4/late-select-off"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "late-select-off",
+        "pid": 16789
+      }
+    ],
+    "selected_GOMAXPROCS": "2",
+    "selection": "default"
+  },
+  "started_at_utc": "2026-12-09T13:19:59.590164+00:00",
+  "status": "passed",
+  "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7"
+}

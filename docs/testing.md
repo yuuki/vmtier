@@ -389,6 +389,49 @@ before it reads a counter. See the
 [result cache report](result-cache-validation.md) for results and limits. Hosted
 CI runs the local case as `ci-result-cache-local`.
 
+## Normalized and exported archive forms
+
+The normalization suite archives the windows of one Hot cluster twice, in the
+normalized form and with the exported blocks unchanged
+([ADR 0021](adr/0021-lossless-window-normalization.md)), and compares stock
+vmselect over each archive with a reference cluster that keeps all samples and
+has no Cold tier. The comparison has no tolerance:
+
+```sh
+python3 scripts/e2e_normalization.py --workdir .cache/normalization-local
+python3 scripts/e2e_normalization.py --pack-max-blocks 4 \
+  --workdir .cache/normalization-multipack
+```
+
+Both clusters have two storage nodes with a replication factor of two. In
+addition to the shared fixture (counters, stale markers, special values,
+duplicate rows, a millisecond boundary), the suite writes different rows to each
+storage node through one stock vminsert for each node: different numbers at the
+same timestamp, a stale marker against a number, rows on one node only, different
+decimal scales, infinities, and rows 1 ms apart. One tenant has no sample in the
+archived range, one series has an empty window, and one counter resets inside a
+window and at a window start. The suite first requires that the reference
+itself returns the greater number and the number before a stale marker.
+
+The stages are:
+
+1. Archive in both forms. The normalized packs must hold exactly one row for
+   each verified sample, inside their window, in blocks that do not overlap. The
+   exported packs must hold at least two rows for each sample and blocks that
+   leave their window.
+2. Cold alone: the raw samples and every query of each archive equal the
+   reference over the archived range.
+3. Hot and Cold while Hot still holds every archived row on both replicas.
+4. Hot recreated without the archived rows, then given rows at archived
+   timestamps that are greater, smaller or stale: the merged answers of each
+   archive equal the reference, which holds all rows.
+
+`results.json` records the rows, blocks and bytes of each form, the comparison
+count and the same provenance as the other suites. The Hot history drop
+reconstructs Hot; it is not natural retention expiry. Hosted CI runs the forced
+multi-pack case as `ci-normalization-local`. See the
+[normalization report](normalization-validation.md) for results and limits.
+
 ## Natural Hot retention transition
 
 The fast CI suites (`e2e_serve.py`, `e2e_recovery.py`, and
