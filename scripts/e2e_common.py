@@ -457,13 +457,20 @@ class Cluster:
         self.storage_procs.clear()
 
 
-def start_select(processes, name, port, nodes, labels_api_duration=None):
+def start_select(processes, name, port, nodes, labels_api_duration=None, result_cache_offset=None):
+    """Start a stock vmselect; its result cache is disabled unless an offset is given.
+
+    result_cache_offset enables the stock rollup result cache with that
+    -search.cacheTimestampOffset (ADR 0019); every other flag stays the same.
+    """
     extra = [] if labels_api_duration is None else [f'-search.maxLabelsAPIDuration={labels_api_duration}']
+    cache = (['-search.disableCache'] if result_cache_offset is None
+             else [f'-search.cacheTimestampOffset={result_cache_offset}'])
     return processes.start(name, [ROOT / '.bin/vmselect',
         f'-httpListenAddr=127.0.0.1:{port}',
         '-storageNode=' + ','.join(f'127.0.0.1:{p}' for p in nodes),
         '-replicationFactor=1', '-globalReplicationFactor=1', '-search.skipSlowReplicas=false', '-search.denyPartialResponse=true',
-        '-search.disableCache', '-dedup.minScrapeInterval=1ms', '-memory.allowedBytes=128MiB',
+        *cache, '-dedup.minScrapeInterval=1ms', '-memory.allowedBytes=128MiB',
         f'-cacheDataPath={processes.work / name}', *extra], f'http://127.0.0.1:{port}/health')
 
 

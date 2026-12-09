@@ -171,6 +171,9 @@ deduplication consistently on storage and vmselect. Hot and Cold are complementa
 so replica skipping or partial responses can hide missing data. Keep listeners on
 a trusted network and block mutation APIs at the HTTP access-control layer.
 Compare Cold-only and boundary queries before changing any retention settings.
+`-search.disableCache` makes every query read Hot and Cold; the conditions for
+enabling vmselect's result cache are in
+[compatibility](compatibility.md#stock-result-cache).
 
 Continue with [service scheduling and resource limits](serve.md),
 [operations and recovery](operations.md), and [offline catalog maintenance](sqlite-catalog.md).

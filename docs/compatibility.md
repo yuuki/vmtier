@@ -17,7 +17,7 @@ supported-version contract.
 | Framing, errors, deadlines, and queuing | [`vmselectapi.NewServer`, `processRPC`, `processSearch`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/vmselectapi/server.go): sends the search error string first; on success, sends MetricBlocks and an end marker. A `handshake.CancelRequestMarker` from vmselect cancels the search context; the server then sends the end marker and keeps the connection. |
 | Handshake and compression | [`handshake.VMSelectServer`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/handshake/handshake.go): `vmselect.01`, `ok`, and compression negotiation. vmtier reuses this implementation. |
 | Replicas and partial responses | [`netstorage.startStorageNodesRequest`, `storageNodesRequest`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/app/vmselect/netstorage/netstorage.go) and [`httputil.GetDenyPartialResponse`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/httputil/bool.go). |
-| Query cache | [`promql` and `search.disableCache`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/app/vmselect/promql/eval.go). |
+| Query cache | [`promql`, `search.disableCache` and `search.cacheTimestampOffset`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/app/vmselect/promql/eval.go). |
 | Retention filtering | [`storage.Search.Init`, `NextMetricBlock`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/lib/storage/search.go): excludes blocks older than `retentionDeadline`. |
 | No arbitrary time-range deletion | [`prometheus.DeleteHandler`](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/app/vmselect/prometheus/prometheus.go): rejects non-default start/end parameters. |
 
@@ -47,7 +47,7 @@ A tenant is an accountID/projectID pair. Native exported metric names omit it, s
 
 The gateway uses the storage query's actual time range. VM evaluates `rate`, `increase`, rollups, offsets, subqueries, and `@`. Before sending results, vmtier validates query limits, tenant, codec, and checksums of all selected blocks. Missing, corrupt, or timed-out Cold data is an error rather than an empty result.
 
-The top-level vmselect requires `-replicationFactor=1 -globalReplicationFactor=1 -search.skipSlowReplicas=false -search.denyPartialResponse=true -search.disableCache=true -dedup.minScrapeInterval=1ms`. Cold is not a replica of Hot. Consistency with the frontend result cache enabled is outside the current contract; immutable S3 block caching is independent and remains available.
+The top-level vmselect requires `-replicationFactor=1 -globalReplicationFactor=1 -search.skipSlowReplicas=false -search.denyPartialResponse=true -dedup.minScrapeInterval=1ms`, and either `-search.disableCache=true` or the conditions of the [stock result cache](#stock-result-cache). Cold is not a replica of Hot. Immutable S3 block caching in the gateway is independent of the frontend's result cache and remains available.
 
 Cold metadata is calculated from actual Cold data ranges. Upstream Hot metadata can return broader ranges because its index uses daily granularity; parity is evaluated per API in E2E tests. Support does not extend to Graphite, cross-tenant discovery, or administrative statistics.
 
@@ -65,6 +65,54 @@ Both service backends reserve logical query work
 before backend search, without a deliberate admission queue. Configured S3 request
 budgets use a separate bounded queue. [Memory accounting](query-memory.md) explains the allowances and
 why they are not a process RSS limit.
+
+## Stock result cache
+
+The top-level vmselect may run with its rollup result cache enabled
+([ADR 0019](adr/0019-stock-result-cache.md)). The examples keep
+`-search.disableCache`, which needs none of the following.
+
+Conditions when the cache is enabled:
+
+- Set `-search.cacheTimestampOffset` to at least `lateness` plus the largest
+  amount by which the frontend's clock can run ahead of the archiver host's
+  clock. The stock default is `5m`. With a smaller offset the frontend can store
+  an answer before a sample that the lateness contract still allows has reached
+  Hot, and it then keeps serving the answer without that sample.
+- Keep `-search.denyPartialResponse=true` and the other required flags.
+- Reset the cache after history changes outside the contract: a late write
+  beyond `lateness`, a backfill, a deletion, a Hot restored from an older state,
+  a recovery that could not catch up every window, or a switch of the frontend
+  to another catalog, object prefix or Hot cluster. Call
+  `/internal/resetRollupResultCache` on every frontend (protect it with
+  `-search.resetCacheAuthKey`), or restart them with
+  `-search.resetRollupResultCacheOnStartup`. A clean restart alone keeps the
+  cache: it is saved under `-cacheDataPath`.
+
+What stays the same: a cached answer has the same labels, timestamps and values
+as a new evaluation while samples move from Hot to Cold, after Hot retention
+removes them, after compaction, and after a catalog restore has caught up. A
+failed query stores nothing, so a coverage gap, an object error, a timeout or an
+admission refusal cannot leave a wrong or empty answer in the cache.
+
+What changes: a query that the cache answers completely does not reach Hot or
+Cold. It succeeds during a coverage gap, a gateway or catalog outage or an
+object error, with the values computed when the data was complete. Queries and
+parts of queries that the cache does not hold fail as before. Use `/ready` and
+the `vmtier_*` metrics to detect a gap, not the success of dashboard queries. A
+client can add `nocache=1` to one request to make it read Hot and Cold. A cached
+answer can also outlive its data, until eviction or reset, after
+[Cold retention](serve.md#cold-retention) retires a window.
+
+Stock behaviour that comes with the cache and does not depend on Cold: vmselect
+aligns `start` and `end` to `step` for range queries with 50 or more points;
+it never caches an empty result; and it answers instant rollups with a window of
+3 hours or more from a stored value, which drops the metric name for
+`avg_over_time` and can differ from a direct evaluation for `rate` and
+`increase` at counter resets.
+
+The [result cache validation](result-cache-validation.md) records the executed
+cases and their limits.
 
 ## Codec and upgrades
 
@@ -192,7 +240,7 @@ a new catalog ID.
 
 The native pack-to-gateway-to-stock-vmselect spike and exact comparisons after rebuilding Hot with recent-only data succeeded in the original architecture. Historical all-S3 catalog results remain separate. The [MVP validation report](validation.md) records the results of the removed JSON v2 catalog and the restricted S3 proxy. The [SQLite foundation report](sqlite-catalog-validation.md) covers the original repository and offline tools; [service validation](serve-validation.md) records runtime checks separately. Earlier results do not establish that later implementations passed the same scenarios.
 
-Differential tests normalize label/series ordering, compare timestamps and values without tolerance, disable result caches, and use 1ms deduplication on both sides. They provide evidence for the fixture, not every MetricsQL function, cardinality, or VM release. Local S3 test doubles and the restriction proxy do not establish real Sakura/AWS IAM, SigV4 authentication, consistency SLAs, durability, or performance.
+Differential tests normalize label/series ordering, compare timestamps and values without tolerance, disable result caches (except the dedicated [result cache suite](result-cache-validation.md), whose reference still disables it), and use 1ms deduplication on both sides. They provide evidence for the fixture, not every MetricsQL function, cardinality, or VM release. Local S3 test doubles and the restriction proxy do not establish real Sakura/AWS IAM, SigV4 authentication, consistency SLAs, durability, or performance.
 
 GitHub Actions workflows exercise build, repository, and differential checks; see
 [testing](testing.md) for commands and evidence locations.

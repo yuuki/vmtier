@@ -1,0 +1,816 @@
+{
+  "backend": "local",
+  "checks": [
+    "cache filled while the fourth window is Hot-only; first pass misses, repeat is all full hits; both equal the cache-disabled reference",
+    "with the gateway stopped the cache-disabled frontend and a new query fail; answers the cache holds are served and equal the reference",
+    "after the fourth window is published, answers cached while it was Hot-only equal the reference and a fresh evaluation; longer ranges merge cached prefixes with new reads",
+    "restored catalog one window short: new queries and uncached tails fail with the coverage error on both frontends and add no cache entry; answers the cache holds are served and equal the reference",
+    "after catch-up under the new catalog ID, cached answers equal the reference and a fresh evaluation, and the queries that failed in the gap are cache misses that now equal the reference",
+    "with every object unavailable a new query fails with the object error on both frontends and adds no cache entry; it is a miss that equals the reference once the objects return",
+    "after Hot loses every archived sample, answers cached while Hot held them equal the reference and a fresh evaluation, also from the cache a restarted frontend loads from disk",
+    "a sample that arrives inside the lateness bound is in the answer with -search.cacheTimestampOffset equal to the bound and missing with a 1s offset"
+  ],
+  "comparison": "exact labels, timestamps and numeric strings; no tolerance",
+  "coverage_gap": {
+    "cached": {
+      "failed_with_error": [
+        "temperature @ 1796774400.0",
+        "{__name__=~\"cold_only|temperature\",job!~\"^.*$\"}",
+        "{__name__=~\"cold_only|temperature\",job!~\"demo|\"}"
+      ],
+      "interval": "transition",
+      "served_equal_to_reference": 27
+    },
+    "coverage_end_ms": 1796774400000,
+    "new_query": {
+      "cache_entries_after": 684.0,
+      "cache_entries_before": 684.0,
+      "cached": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "http_status": 422
+      },
+      "cached_repeat": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "http_status": 422
+      },
+      "fresh": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+        "http_status": 422
+      },
+      "query": "max_over_time(temperature[9m])"
+    },
+    "partial_hit_needing_gap": {
+      "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: unarchived required interval [1796774400000,1796778000000)\"}",
+      "http_status": 422
+    },
+    "required_end_ms": 1796778000000
+  },
+  "environment": {
+    "os": "Linux-6.18.44-fc-v1401-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "scope": "disposable managed container; stock VM memory.allowedBytes=128MiB per process"
+  },
+  "finished_at_utc": "2026-12-09T03:37:07.393090+00:00",
+  "fixture": {
+    "archive_age_ms": 9368696,
+    "cached_frontend": "result cache enabled, -search.cacheTimestampOffset=30m",
+    "dedup_interval": "1ms",
+    "end_ms": 1796781600000,
+    "fresh_frontend": "-search.disableCache over the same Hot and Cold nodes",
+    "initial_boundary_ms": 1796774400000,
+    "input_samples": 17654,
+    "lateness": "30m",
+    "next_eligible_at_ms": 1796787368696,
+    "series_per_tenant": 16,
+    "start_ms": 1796763600000,
+    "tenants": [
+      "1:2",
+      "7:9"
+    ],
+    "vmtier_cache_bytes": 0,
+    "window_ms": 3600000
+  },
+  "gateway_stopped": {
+    "cached": {
+      "failed_with_error": [
+        "temperature @ 1796774400.0",
+        "{__name__=~\"cold_only|temperature\",job!~\"^.*$\"}",
+        "{__name__=~\"cold_only|temperature\",job!~\"demo|\"}"
+      ],
+      "interval": "boundary",
+      "served_equal_to_reference": 27
+    },
+    "cached_new_query": {
+      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot obtain connection from a pool: cannot dial 127.0.0.1:55395: dial tcp4 127.0.0.1:55395: connect: connection refused\"}",
+      "http_status": 503
+    },
+    "fresh": {
+      "body": "{\"status\":\"error\",\"errorType\":\"503\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot obtain connection from a pool: cannot dial 127.0.0.1:55395: dial tcp4 127.0.0.1:55395: connect: connection refused\"}",
+      "http_status": 503
+    }
+  },
+  "late_sample": {
+    "lateness": "30m",
+    "offset_1s": "stale: the late series is missing from the cached range",
+    "offset_1s_nocache": "equals the reference",
+    "offset_1s_series": 1,
+    "offset_equal_to_lateness": "equals the reference",
+    "reference_series": 2,
+    "sample_age_minutes": 12
+  },
+  "limitations": [
+    "loopback local filesystem and SQLite; no real provider and no PostgreSQL failover",
+    "the Hot history drop is reconstructed, not natural VM retention expiry",
+    "admission refusals are not injected; they use the same RPC error path",
+    "the fixture is small; this is not a performance measurement"
+  ],
+  "object_outage": {
+    "cached": {
+      "failed_with_error": [
+        "temperature @ 1796774400.0",
+        "{__name__=~\"cold_only|temperature\",job!~\"^.*$\"}",
+        "{__name__=~\"cold_only|temperature\",job!~\"demo|\"}"
+      ],
+      "interval": "boundary",
+      "served_equal_to_reference": 27
+    },
+    "new_query": {
+      "cache_entries_after": 687.0,
+      "cache_entries_before": 687.0,
+      "cached": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "http_status": 422
+      },
+      "cached_repeat": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "http_status": 422
+      },
+      "fresh": {
+        "body": "{\"status\":\"error\",\"errorType\":\"422\",\"error\":\"error occured during search: cannot fetch query results from vmstorage nodes: cannot perform search on vmstorage 127.0.0.1:55395: cannot execute funcName=\\\"search_v7\\\" on vmstorage \\\"127.0.0.1:55395\\\": Cold search: object not found\"}",
+        "http_status": 422
+      },
+      "query": "min_over_time(temperature[9m])"
+    }
+  },
+  "provenance": {
+    "binary_sha256": {
+      "vminsert": "1cc71a77c3b369742bbc15018424365218e72ebf9b8c715835d5c8ae52d48222",
+      "vmselect": "be9653482c2741fd3e9be8a0ba13be7b828cc83fa2d0233e76bb5b2d1e948f96",
+      "vmstorage": "c94a2b002ea2426fe21d6be1c4185be8bb8300289651feae9e1c43bcc0e6e8ab",
+      "vmtier": "02ecaea70491855105478d8a6c6012ced49f7d9f0cbfbcf8fa3ae785519a17ef"
+    },
+    "executor_hostname": "vm",
+    "go_source_tree_hash_scope": "sorted cmd/**/*.go, internal/**/*.go, go.mod and go.sum; path NUL bytes NUL",
+    "go_source_tree_sha256": "0b699a2f9618222fbb198e7604dc08f82033b6b4bb05ca949a936d049c07ca0b",
+    "harness_sha256": {
+      "blob_outage.py": "ed551216d24489b6454104c8028704914ce0b26a4fa48ce2001ae58b1a8acbe6",
+      "e2e_common.py": "0204e0e48f20f21fe67e0854ff2b849a8a425554afdc84afb9b4734cf6875038",
+      "e2e_recovery.py": "eca7d3c80beb7e3ad6f20762ccbf4a146671e2988075cd35eb56e82efcef7966",
+      "e2e_result_cache.py": "525f1ca2b0a73b796d9657fbeba9f726613ce900e171c67a2151c8d803f6818a",
+      "e2e_serve.py": "50f0f78bdec8981034220dbfcc1e242058c621d36e39ad62f07e50a9a1fa26e9"
+    }
+  },
+  "reference": "stock cluster with all samples; its vmselect has -search.disableCache",
+  "replicas": 2,
+  "restore": {
+    "coverage": [
+      {
+        "committed_data_bytes": 52448,
+        "committed_index_bytes": 28599,
+        "committed_packs": 4,
+        "end_ms": 1796778000000,
+        "source_id": "hot",
+        "start_ms": 1796763600000,
+        "tenant": "1:2"
+      },
+      {
+        "committed_data_bytes": 52456,
+        "committed_index_bytes": 28599,
+        "committed_packs": 4,
+        "end_ms": 1796778000000,
+        "source_id": "hot",
+        "start_ms": 1796763600000,
+        "tenant": "7:9"
+      }
+    ],
+    "new_id": "result-cache-restored",
+    "old_id": "result-cache-original"
+  },
+  "runtime": {
+    "outer_GOMAXPROCS": null,
+    "policy": "CLI --gomaxprocs > outer GOMAXPROCS > 2; applied to all workload children",
+    "processes": [
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:40939",
+          "-vminsertAddr=127.0.0.1:34477",
+          "-vmselectAddr=127.0.0.1:44589",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/reference-storage-0-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-storage-0-full",
+        "pid": 20341
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:39145",
+          "-vminsertAddr=127.0.0.1:48351",
+          "-vmselectAddr=127.0.0.1:42169",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/reference-storage-1-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-storage-1-full",
+        "pid": 20348
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:51749",
+          "-storageNode=127.0.0.1:34477,127.0.0.1:48351",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-insert-full",
+        "pid": 20355
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:49591",
+          "-storageNode=127.0.0.1:44589,127.0.0.1:42169",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/reference-select-full"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "reference-select-full",
+        "pid": 20362
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:51883",
+          "-vminsertAddr=127.0.0.1:52569",
+          "-vmselectAddr=127.0.0.1:60803",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-0-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-0-full",
+        "pid": 20369
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:56395",
+          "-vminsertAddr=127.0.0.1:50081",
+          "-vmselectAddr=127.0.0.1:44961",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-1-full",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-1-full",
+        "pid": 20376
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:48453",
+          "-storageNode=127.0.0.1:52569,127.0.0.1:50081",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-insert-full",
+        "pid": 20383
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:39029",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-select-full"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-select-full",
+        "pid": 20390
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "catalog",
+          "init",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/original-config.json"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "catalog-init"
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/original-config.json",
+          "-listen",
+          "127.0.0.1:55395",
+          "-http",
+          "127.0.0.1:47433"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-original",
+        "pid": 20411
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:49325",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/fresh-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "fresh-select",
+        "pid": 20443
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:33109",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.cacheTimestampOffset=30m",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/cached-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "cached-select",
+        "pid": 20450
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "catalog",
+          "backup",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/original-config.json",
+          "-out",
+          "/home/user/vmtier/.cache/result-cache-replicated/backup"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "catalog-backup"
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/original-config.json",
+          "-listen",
+          "127.0.0.1:55395",
+          "-http",
+          "127.0.0.1:47433"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-original-advancing",
+        "pid": 20475
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "catalog",
+          "restore",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/restored-config.json",
+          "-backup",
+          "/home/user/vmtier/.cache/result-cache-replicated/backup"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "one-shot",
+        "name": "catalog-restore"
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmtier",
+          "serve",
+          "-config",
+          "/home/user/vmtier/.cache/result-cache-replicated/restored-config.json",
+          "-listen",
+          "127.0.0.1:55395",
+          "-http",
+          "127.0.0.1:47433"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "serve-restored-gap",
+        "pid": 20499
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:51883",
+          "-vminsertAddr=127.0.0.1:52569",
+          "-vmselectAddr=127.0.0.1:60803",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-0-recent-only",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-0-recent-only",
+        "pid": 20515
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmstorage",
+          "-httpListenAddr=127.0.0.1:56395",
+          "-vminsertAddr=127.0.0.1:50081",
+          "-vmselectAddr=127.0.0.1:44961",
+          "-storageDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-storage-1-recent-only",
+          "-retentionPeriod=30d",
+          "-dedup.minScrapeInterval=1ms",
+          "-inmemoryDataFlushInterval=1s",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-storage-1-recent-only",
+        "pid": 20522
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vminsert",
+          "-httpListenAddr=127.0.0.1:48453",
+          "-storageNode=127.0.0.1:52569,127.0.0.1:50081",
+          "-replicationFactor=2",
+          "-memory.allowedBytes=128MiB"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-insert-recent-only",
+        "pid": 20529
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:39029",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.disableCache",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/hot-select-recent-only"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "hot-select-recent-only",
+        "pid": 20536
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:33109",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.cacheTimestampOffset=30m",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/cached-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "cached-select",
+        "pid": 20547
+      },
+      {
+        "command": [
+          "/home/user/vmtier/.bin/vmselect",
+          "-httpListenAddr=127.0.0.1:34413",
+          "-storageNode=127.0.0.1:60803,127.0.0.1:44961,127.0.0.1:55395",
+          "-replicationFactor=1",
+          "-globalReplicationFactor=1",
+          "-search.skipSlowReplicas=false",
+          "-search.denyPartialResponse=true",
+          "-search.cacheTimestampOffset=1s",
+          "-dedup.minScrapeInterval=1ms",
+          "-memory.allowedBytes=128MiB",
+          "-cacheDataPath=/home/user/vmtier/.cache/result-cache-replicated/short-offset-select"
+        ],
+        "environment": {
+          "GOMAXPROCS": "2"
+        },
+        "exit_code": 0,
+        "kind": "managed",
+        "name": "short-offset-select",
+        "pid": 20554
+      }
+    ],
+    "selected_GOMAXPROCS": "2",
+    "selection": "default"
+  },
+  "stages": {
+    "after-archive": {
+      "cache": {
+        "full_hits": 224.0,
+        "misses": 16.0,
+        "partial_hits": 0.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": true,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    },
+    "after-frontend-restart": {
+      "cache": {
+        "full_hits": 224.0,
+        "misses": 16.0,
+        "partial_hits": 0.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": false,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    },
+    "after-hot-drop": {
+      "cache": {
+        "full_hits": 224.0,
+        "misses": 16.0,
+        "partial_hits": 0.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": true,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    },
+    "gap-cold-interval": {
+      "cache": {
+        "full_hits": 56.0,
+        "misses": 4.0,
+        "partial_hits": 0.0,
+        "requests": 60.0
+      },
+      "empty_reference_results": 8,
+      "fresh_frontend_compared": true,
+      "intervals": [
+        "cold"
+      ],
+      "range_comparisons": 60
+    },
+    "instant-after-archive": {
+      "cache": {
+        "full_hits": 0.0,
+        "misses": 0.0,
+        "partial_hits": 8.0,
+        "requests": 8.0
+      },
+      "instant_comparisons": 8,
+      "minutes_after_boundary": 30
+    },
+    "instant-after-hot-drop": {
+      "cache": {
+        "full_hits": 0.0,
+        "misses": 0.0,
+        "partial_hits": 8.0,
+        "requests": 8.0
+      },
+      "instant_comparisons": 8,
+      "minutes_after_boundary": 45
+    },
+    "instant-populate": {
+      "cache": {
+        "full_hits": 0.0,
+        "misses": 8.0,
+        "partial_hits": 0.0,
+        "requests": 8.0
+      },
+      "instant_comparisons": 8,
+      "minutes_after_boundary": 20
+    },
+    "instant-restored": {
+      "cache": {
+        "full_hits": 0.0,
+        "misses": 0.0,
+        "partial_hits": 8.0,
+        "requests": 8.0
+      },
+      "instant_comparisons": 8,
+      "minutes_after_boundary": 40
+    },
+    "partial-after-archive": {
+      "cache": {
+        "full_hits": 4.0,
+        "misses": 4.0,
+        "partial_hits": 52.0,
+        "requests": 60.0
+      },
+      "end_minutes_after_boundary": 50,
+      "range_comparisons": 60
+    },
+    "partial-after-hot-drop": {
+      "cache": {
+        "full_hits": 4.0,
+        "misses": 4.0,
+        "partial_hits": 52.0,
+        "requests": 60.0
+      },
+      "end_minutes_after_boundary": 70,
+      "range_comparisons": 60
+    },
+    "partial-family-populate": {
+      "cache": {
+        "full_hits": 4.0,
+        "misses": 56.0,
+        "partial_hits": 0.0,
+        "requests": 60.0
+      },
+      "end_minutes_after_boundary": 10,
+      "range_comparisons": 60
+    },
+    "partial-restored": {
+      "cache": {
+        "full_hits": 56.0,
+        "misses": 4.0,
+        "partial_hits": 0.0,
+        "requests": 60.0
+      },
+      "end_minutes_after_boundary": 50,
+      "range_comparisons": 60
+    },
+    "populate": {
+      "cache": {
+        "full_hits": 8.0,
+        "misses": 82.0,
+        "partial_hits": 150.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": true,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    },
+    "repeat-before-archive": {
+      "cache": {
+        "full_hits": 224.0,
+        "misses": 16.0,
+        "partial_hits": 0.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": false,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    },
+    "restored-after-catchup": {
+      "cache": {
+        "full_hits": 224.0,
+        "misses": 16.0,
+        "partial_hits": 0.0,
+        "requests": 240.0
+      },
+      "empty_reference_results": 20,
+      "fresh_frontend_compared": true,
+      "intervals": [
+        "cold",
+        "boundary",
+        "transition",
+        "wide"
+      ],
+      "range_comparisons": 240
+    }
+  },
+  "started_at_utc": "2026-12-09T03:34:05.283207+00:00",
+  "status": "passed",
+  "vm_revision": "02bcbd7e56a1d341b31dfb74d96d631e8df323f7"
+}

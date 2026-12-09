@@ -119,7 +119,8 @@ prevent starting another instance with a different state directory for that buck
 The stock query frontend continues to fan out directly to Hot and Cold. Required
 flags remain `-replicationFactor=1 -globalReplicationFactor=1`,
 `-search.skipSlowReplicas=false`, `-search.denyPartialResponse=true`,
-`-search.disableCache=true`, and `-dedup.minScrapeInterval=1ms`. Hot replication is
+`-search.disableCache=true` (or the [stock result cache](compatibility.md#stock-result-cache)
+conditions, [ADR 0019](adr/0019-stock-result-cache.md)), and `-dedup.minScrapeInterval=1ms`. Hot replication is
 configured independently. The gateway does not proxy Hot or evaluate MetricsQL.
 A stopped vmtier instance can fail Hot-only queries too. This availability tradeoff
 is explicit; automatic partial-result fallback is outside the release.

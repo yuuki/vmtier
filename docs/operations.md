@@ -169,7 +169,7 @@ Published object keys are never reused. A new attempt uses a fresh nonce and key
 
 The `H > L` contract assumes accepted writes arrive before a window is archived. If an older sample is written to Hot afterward, vmtier does not guarantee that it will survive in Cold once Hot retention removes it. A read gateway cannot detect or reject violations on a direct write path.
 
-There are no deltas, overlap re-exports, backfill updates, or tombstones in vmtier. Treat committed windows as immutable. If exceptional backfill is necessary, rebuild the complete archive under a **new prefix** from an isolated source holding the corrected full history, compare it with the reference, and switch to a new gateway with VM result caching disabled. This is a manual migration approach, not a tested automatic backfill command.
+There are no deltas, overlap re-exports, backfill updates, or tombstones in vmtier. Treat committed windows as immutable. If exceptional backfill is necessary, rebuild the complete archive under a **new prefix** from an isolated source holding the corrected full history, compare it with the reference, and switch to a new gateway with VM result caching disabled, or with every frontend's [result cache reset](compatibility.md#stock-result-cache). This is a manual migration approach, not a tested automatic backfill command.
 
 Although the gateway rejects delete, write, and administration RPCs, a delete sent through the top-level vmselect can modify Hot before Cold returns an error. Block the read frontend's HTTP mutation APIs at the access-control layer too. Deleting a series only from Hot can make it reappear from Cold. Environments requiring deletion need tombstones or a safe archive rebuild; vmtier does not provide deletion management.
 
