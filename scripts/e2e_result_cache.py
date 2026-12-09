@@ -508,6 +508,14 @@ class _ResultCacheRunner:
         write(late)
         expected = api(self.ref.select, tenant, 'query_range', params)
         assert len(expected['result']) == 2
+        # flush() waits a fixed time for vminsert's buffered write. On a loaded
+        # runner the write can reach Hot after the flush, and the sample then
+        # becomes searchable a moment later. Wait for it without a cache, so
+        # the checks below fail only for the result cache.
+        deadline = time.monotonic() + 30
+        while normalize(api(self.fresh, tenant, 'query_range', params)) != normalize(expected):
+            assert time.monotonic() < deadline, 'the late sample did not become searchable in Hot'
+            time.sleep(0.2)
         compare(expected, api(self.cached, tenant, 'query_range', params), 'offset equal to the lateness')
         compare(expected, api(self.fresh, tenant, 'query_range', params), 'cache disabled')
         stale = api(self.short, tenant, 'query_range', params)
