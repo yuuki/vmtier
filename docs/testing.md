@@ -238,10 +238,10 @@ small measurements against Moto on the same machine, not a general S3/network
 performance test.
 
 Only the separate cache test runs with a 32 MiB cache. VM result cache remains
-disabled.
+disabled in this suite; the [result cache suite](#stock-result-cache) enables it.
 
 Real Sakura/AWS S3/MinIO IAM, TLS, consistency, sustained load, high cardinality,
-catalog updates with stock VM result cache enabled, actual retention expiry,
+actual retention expiry,
 external ingress rejection of late writes, resharding, multiple-writer operation,
 and compatibility with every VM version are outside this suite's scope.
 
@@ -351,6 +351,43 @@ it does **not** establish natural VM retention expiry. See the
 Hosted CI runs the local recovery suite and includes its complete `ci-recovery-local`
 work directory in the existing byte-preserving evidence archive, including on
 failure. This is additional process recovery coverage, not a power-loss test.
+
+## Stock result cache
+
+The result cache suite keeps one top-level stock vmselect with its rollup result
+cache enabled (`-search.cacheTimestampOffset` equal to the fixture's 30-minute
+`lateness`) for the whole run, next to a second top-level vmselect over the same
+nodes with `-search.disableCache`. Every answer is compared, without tolerance,
+with a reference cluster whose vmselect also disables the cache
+([ADR 0019](adr/0019-stock-result-cache.md)):
+
+```sh
+python3 scripts/e2e_result_cache.py --workdir .cache/result-cache-local
+python3 scripts/e2e_result_cache.py --replicas 2 --workdir .cache/result-cache-replicated
+```
+
+The work directory must not already exist. `--rollover-delay` defaults to 120
+seconds: as in the recovery suite, a real wall-clock eligibility boundary makes
+one more window eligible during the run, after the cache was filled while that
+window was Hot-only. The suite fails and asks for a larger delay if the cache
+fill or the backup does not finish before the boundary.
+
+The stages are: fill and repeat; gateway stopped; fourth window published;
+catalog restored from the older backup under a new ID, held one window short of
+its required coverage, then caught up; every object unavailable; Hot recreated
+without the archived samples; frontend restarted on its saved cache; and a
+sample that arrives 10 to 12 minutes late, which a third frontend with a 1-second
+offset must miss. During the gateway stop, the coverage gap and the object
+outage, a query that the cache does not hold must fail on both frontends, repeat
+as a cache miss and leave the number of cache entries unchanged; answers that
+the cache holds must be served and equal the reference.
+
+`report.json` records each stage's comparison count and the frontend's cache
+counters (`vm_rollup_result_cache_*`), the error bodies, and the same provenance
+as the other suites. The suite waits for stock VM's one-second `/metrics` copy
+before it reads a counter. See the
+[result cache report](result-cache-validation.md) for results and limits. Hosted
+CI runs the local case as `ci-result-cache-local`.
 
 ## Natural Hot retention transition
 

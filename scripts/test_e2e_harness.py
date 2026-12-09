@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from e2e_common import Processes, assert_stream_totals, coverage_ranges, fixture_horizon
+from e2e_common import Processes, assert_stream_totals, coverage_ranges, fixture_horizon, start_select
 
 
 class CoverageTotalsTest(unittest.TestCase):
@@ -36,6 +36,32 @@ class CoverageTotalsTest(unittest.TestCase):
             assert_stream_totals(drifted, self.windows, self.packs)
         with self.assertRaises(AssertionError):
             assert_stream_totals(self.coverage, self.windows, self.packs[:1])
+
+
+class ResultCacheFlagTest(unittest.TestCase):
+    class Recorder:
+        work = Path('/work')
+
+        def start(self, name, command, ready_url=None, env=None):
+            self.command = [str(part) for part in command]
+
+    def command(self, **options):
+        recorder = self.Recorder()
+        start_select(recorder, 'select', 1, [2, 3], **options)
+        return recorder.command
+
+    def test_result_cache_is_disabled_unless_an_offset_is_given(self):
+        command = self.command()
+        self.assertIn('-search.disableCache', command)
+        self.assertFalse([flag for flag in command if flag.startswith('-search.cacheTimestampOffset')])
+
+    def test_an_offset_enables_the_cache_and_changes_no_other_flag(self):
+        disabled, enabled = self.command(), self.command(result_cache_offset='30m')
+        self.assertNotIn('-search.disableCache', enabled)
+        self.assertIn('-search.cacheTimestampOffset=30m', enabled)
+        self.assertIn('-search.denyPartialResponse=true', enabled)
+        self.assertEqual(set(disabled) - {'-search.disableCache'},
+                         set(enabled) - {'-search.cacheTimestampOffset=30m'})
 
 
 class RuntimeProvenanceTest(unittest.TestCase):
