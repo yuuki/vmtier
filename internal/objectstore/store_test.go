@@ -510,8 +510,8 @@ func TestS3DeleteIsOrdinaryAndBudgeted(t *testing.T) {
 	}
 }
 
-// A whole-object read with a known size bound refuses a larger object before
-// it reads the body, on both stores, and counts as one ordinary GET.
+// A whole-object read with a known size bound refuses a larger object by its
+// declared size, on both stores, and counts as one ordinary GET.
 func TestGetBoundedRefusesLargerObjects(t *testing.T) {
 	local, err := NewLocal(t.TempDir(), 1024)
 	if err != nil {
@@ -531,23 +531,21 @@ func TestGetBoundedRefusesLargerObjects(t *testing.T) {
 		t.Fatal("negative bound accepted")
 	}
 
-	var bodyReads atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") != "" {
 			t.Error("bounded read sent a Range header")
 		}
 		w.Header().Set("Content-Length", "100")
 		w.WriteHeader(http.StatusOK)
-		n, _ := w.Write(make([]byte, 100))
-		bodyReads.Add(int64(n))
+		_, _ = w.Write(make([]byte, 100))
 	}))
 	defer srv.Close()
 	s := s3ForTest(t, srv.URL, 1024, 1)
 	if got, err := s.GetBounded(context.Background(), "index", 100); err != nil || len(got) != 100 {
 		t.Fatalf("S3 object at its bound: %d bytes, %v", len(got), err)
 	}
-	if _, err := s.GetBounded(context.Background(), "index", 99); err == nil {
-		t.Fatal("S3 object above its bound accepted")
+	if _, err := s.GetBounded(context.Background(), "index", 99); err == nil || !strings.Contains(err.Error(), "Content-Length") {
+		t.Fatalf("S3 object above its bound: %v", err)
 	}
 	if got := s.Stats().Gets; got != 2 || s.Stats().RangeGets != 0 {
 		t.Fatalf("bounded reads were not ordinary GETs: %+v", s.Stats())

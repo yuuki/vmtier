@@ -176,8 +176,8 @@ func (r *Reader) cached(ctx context.Context, key string, offset, length int64, s
 		}
 		var data []byte
 		var err error
-		if bounded, ok := r.Store.(objectstore.BoundedGetter); ok && length < 0 && maxBytes > 0 {
-			data, err = bounded.GetBounded(readCtx, key, maxBytes)
+		if length < 0 && maxBytes > 0 {
+			data, err = objectstore.GetAtMost(readCtx, r.Store, key, maxBytes)
 		} else if length < 0 {
 			data, err = r.Store.Get(readCtx, key)
 		} else {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
@@ -182,7 +183,11 @@ func seconds(ms int64) string {
 	return strconv.FormatInt(ms/1000, 10) + "." + fmt.Sprintf("%03d", ms%1000)
 }
 
-// newSourceClient is the default client of the export and verification
+// sourceClient is the one default client of a process, so that every pass
+// reuses its connections to the sources.
+var sourceClient = sync.OnceValue(newSourceClient)
+
+// newSourceClient builds the default client of the export and verification
 // requests. A source is a fixed vmselect base URL: the client follows no
 // redirect and uses no environment proxy, so neither a source's answer nor
 // HTTP_PROXY can send these requests to another host. A redirect answer fails

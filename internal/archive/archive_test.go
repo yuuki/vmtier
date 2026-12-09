@@ -612,8 +612,11 @@ func TestSourceClientFollowsNoRedirectAndNoProxy(t *testing.T) {
 		http.Redirect(w, r, target.URL, http.StatusFound)
 	}))
 	defer source.Close()
-	client := newSourceClient()
+	client := sourceClient()
 	defer client.CloseIdleConnections()
+	if sourceClient() != client {
+		t.Fatal("each pass would open new connections: the default client is not shared")
+	}
 	resp, err := request(context.Background(), Config{HTTPClient: client}, source.URL)
 	if err == nil {
 		resp.Body.Close()

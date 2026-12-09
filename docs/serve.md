@@ -388,8 +388,10 @@ capacity accounting, and failure handling.
 The HTTP listener has no authentication. `/serving`, `/ready` and `/metrics`
 each run one catalog read at a time: requests that arrive during a check share
 its result, and scrapes wait for their turn, so HTTP requests cannot use up the
-catalog connections that queries need. A failed catalog check answers a fixed
-text and logs its error at most once every 10 seconds.
+catalog connections that queries need. A scrape that waits 5 seconds for its
+turn answers HTTP 503. A failed catalog check answers a fixed
+text and logs its error at most once every 10 seconds
+([ADR 0019](adr/0019-http-checks-and-source-requests.md)).
 
 `/health` reports process liveness. `/serving` returns 503 while this process
 cannot pass the catalog check that every query runs (catalog unreachable, or its

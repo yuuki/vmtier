@@ -183,7 +183,7 @@ func (a *Archiver) passConfig() (Config, error) {
 		return cfg, errors.New("require R-H > safety+window")
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = newSourceClient()
+		cfg.HTTPClient = sourceClient()
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000

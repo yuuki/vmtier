@@ -95,7 +95,7 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 		return errors.New("preflight requires exactly one configured tenant, source, and complete logical window")
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = newSourceClient()
+		cfg.HTTPClient = sourceClient()
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000

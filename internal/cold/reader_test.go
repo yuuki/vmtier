@@ -572,9 +572,11 @@ func TestReaderBoundsIndexReadByCatalogSize(t *testing.T) {
 	if len(recording.bounds) != 1 || recording.bounds[0] != f.refs[0].IndexBytes {
 		t.Fatalf("index read bounds %v, want [%d]", recording.bounds, f.refs[0].IndexBytes)
 	}
-	// A catalog entry that records a smaller index than the stored object
-	// fails before the object is buffered.
-	if _, err := f.reader.cached(ctx, f.refs[0].IndexKey, 0, -1, f.refs[0].IndexSHA256+"x", f.refs[0].IndexBytes-1); err == nil {
-		t.Fatal("index above its recorded size accepted")
+	// An object above the recorded size is refused by its size, before the
+	// checksum: a reader with an empty cache and the right checksum fails.
+	fresh := fixture(t)
+	ref := fresh.refs[0]
+	if _, err := fresh.reader.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes-1); err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Fatalf("index above its recorded size: %v", err)
 	}
 }
