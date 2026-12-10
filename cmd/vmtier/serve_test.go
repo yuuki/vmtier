@@ -101,6 +101,44 @@ func TestArchiveLoopDrainsProgressAndCancelsIdleWait(t *testing.T) {
 	}
 }
 
+type leaseLostPassRunner struct{ calls atomic.Int64 }
+
+func (r *leaseLostPassRunner) RunPass(ctx context.Context, now time.Time) (*archive.Result, error) {
+	r.calls.Add(1)
+	return &archive.Result{CommittedWindows: 2, Samples: 7, Bytes: 30, SourceSamples: 9, StoredSamples: 7, NormalizedWindows: 1, NormalizationFallbacks: 1}, errors.Join(errors.New("stream failed"), catalog.ErrLeaseLost)
+}
+
+// A pass can commit windows for some streams before it loses the lease on a
+// later one. The process stays alive as a standby, so its counters must hold
+// those windows.
+func TestArchiveLoopCountsWindowsCommittedBeforeLeaseLoss(t *testing.T) {
+	runner := &leaseLostPassRunner{}
+	var stats serviceStats
+	before := time.Now().Unix()
+	done := make(chan struct{})
+	go func() { defer close(done); runArchiveLoop(context.Background(), runner, time.Hour, &stats) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("archive loop kept running after the lease was lost")
+	}
+	if calls := runner.calls.Load(); calls != 1 {
+		t.Fatalf("passes after the lease was lost: %d calls", calls)
+	}
+	if stats.passes.Load() != 1 || stats.failures.Load() != 1 {
+		t.Fatalf("passes=%d failures=%d, want 1 and 1", stats.passes.Load(), stats.failures.Load())
+	}
+	if stats.windows.Load() != 2 || stats.samples.Load() != 7 || stats.bytes.Load() != 30 {
+		t.Fatalf("committed windows not counted: windows=%d samples=%d bytes=%d", stats.windows.Load(), stats.samples.Load(), stats.bytes.Load())
+	}
+	if stats.sourceSamples.Load() != 9 || stats.storedSamples.Load() != 7 || stats.normalizedWindows.Load() != 1 || stats.normalizationFallbacks.Load() != 1 {
+		t.Fatalf("normalization not counted: source=%d stored=%d normalized=%d fallbacks=%d", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
+	}
+	if stats.lastCommit.Load() < before {
+		t.Fatalf("last commit time not recorded: %d", stats.lastCommit.Load())
+	}
+}
+
 func TestServeShutdownReleasesCatalogOwnership(t *testing.T) {
 	root := t.TempDir()
 	c, _ := sqliteCLIConfig(t, root, false)

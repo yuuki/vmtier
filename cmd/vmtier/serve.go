@@ -269,12 +269,13 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 	for ctx.Err() == nil {
 		result, err := worker.RunPass(ctx, time.Now())
 		stats.passes.Add(1)
+		// A pass can commit windows for some streams and then lose the lease
+		// on a later one, so the loop counts the result before it stops.
+		leaseLost := false
 		if err != nil && ctx.Err() == nil {
 			stats.failures.Add(1)
 			slog.Error("archive pass failed", "error", err)
-			if errors.Is(err, catalog.ErrLeaseLost) {
-				return
-			}
+			leaseLost = errors.Is(err, catalog.ErrLeaseLost)
 		}
 		if result != nil {
 			stats.normalizationFallbacks.Add(uint64(result.NormalizationFallbacks))
@@ -287,7 +288,12 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 			stats.normalizedWindows.Add(uint64(result.NormalizedWindows))
 			stats.bytes.Add(uint64(result.Bytes))
 			stats.lastCommit.Store(time.Now().Unix())
-			continue
+			if !leaseLost {
+				continue
+			}
+		}
+		if leaseLost {
+			return
 		}
 		timer := time.NewTimer(interval)
 		select {
