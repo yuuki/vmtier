@@ -77,7 +77,7 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 		seriesKeys = map[string]bool{}
 		out.Packs, out.Blocks, out.DataBytes, out.IndexBytes = []PreflightPack{}, 0, 0, 0
 		return func(idx *pack.Index, data []byte) error {
-			return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits)
+			return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits, cfg.IndexEncoding)
 		}
 	})
 	stats, samples := build.stats, build.samples
@@ -129,8 +129,8 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 	return nil
 }
 
-func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx *pack.Index, data []byte, limits pack.Limits) error {
-	encoded, err := pack.MarshalIndex(idx, limits)
+func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx *pack.Index, data []byte, limits pack.Limits, encoding pack.IndexEncoding) error {
+	encoded, _, err := pack.EncodeIndex(idx, limits, encoding)
 	if err != nil {
 		return err
 	}

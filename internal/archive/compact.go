@@ -44,6 +44,10 @@ type Compactor struct {
 	MaxInputBytes int64
 	MaxSamples    int
 	PackLimits    pack.Limits
+	// IndexEncoding selects the index encoding of the compacted packs, as
+	// Config.IndexEncoding does for archived packs. Source packs can have
+	// either encoding.
+	IndexEncoding pack.IndexEncoding
 	SpanTimeout   time.Duration
 	Memory        *MemoryStats
 	// Hook is for failure-injection tests. It is never enabled by the CLI.
@@ -485,7 +489,7 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 	// Build, stage (record pending -> PUT -> read-back byte comparison), and
 	// independently verify compacted packs before the catalog transaction.
 	limits := normalizePackLimits(c.PackLimits)
-	cfg := Config{PackLimits: limits, Memory: c.Memory, Hook: c.Hook}
+	cfg := Config{PackLimits: limits, IndexEncoding: c.IndexEncoding, Memory: c.Memory, Hook: c.Hook}
 	hooks := newPackLedgerHooks(c.Catalog, cand.tenant)
 	var refs []catalog.PackRef
 	var newBytes int64

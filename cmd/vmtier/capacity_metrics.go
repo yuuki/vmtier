@@ -83,6 +83,10 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\n", cache.Evictions)
 	work := reader.WorkStats()
 	fmt.Fprintf(w, "vmtier_query_read_bytes_total %d\nvmtier_query_decoded_bytes_total %d\nvmtier_query_result_estimate_bytes_total %d\nvmtier_query_index_estimate_peak_bytes %d\nvmtier_query_work_peak_bytes %d\n", work.ReadBytes, work.DecodedBytes, work.ResultEstimateBytes, work.IndexEstimatePeakBytes, work.PeakBytes)
+	jsonIndexes, binaryIndexes := reader.IndexReads()
+	fmt.Fprintf(w, "vmtier_query_index_reads_total{encoding=\"json\"} %d\nvmtier_query_index_reads_total{encoding=\"binary\"} %d\n", jsonIndexes, binaryIndexes)
+	jsonDecode, binaryDecode := reader.IndexDecodeTime()
+	fmt.Fprintf(w, "vmtier_query_index_decode_seconds_total{encoding=\"json\"} %g\nvmtier_query_index_decode_seconds_total{encoding=\"binary\"} %g\n", jsonDecode.Seconds(), binaryDecode.Seconds())
 	writeGoMemoryMetrics(w)
 	writeBuildInfoMetric(w, currentBuild())
 	for reason, count := range api.LimitRefusals() {

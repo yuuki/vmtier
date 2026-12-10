@@ -1,6 +1,9 @@
 package cold
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // WorkSnapshot separates logical reader work from process memory. Totals count
 // charged bytes across completed searches (including failed searches); peaks
@@ -39,6 +42,19 @@ func (r *Reader) recordWork(w *queryWork) {
 	r.work.result.Add(uint64(w.result))
 	storePeak(&r.work.indexPeak, uint64(w.indexPeak))
 	storePeak(&r.work.peak, uint64(w.peak))
+}
+
+// IndexReads returns how many pack directories searches have read in the JSON
+// and in the binary encoding, including reads that the cache answered.
+func (r *Reader) IndexReads() (json, binary uint64) {
+	return r.indexReads[0].Load(), r.indexReads[1].Load()
+}
+
+// IndexDecodeTime returns the time that searches have spent to decode pack
+// directories of each encoding and to select series from them. It excludes
+// object reads.
+func (r *Reader) IndexDecodeTime() (json, binary time.Duration) {
+	return time.Duration(r.indexNanos[0].Load()), time.Duration(r.indexNanos[1].Load())
 }
 
 func (r *Reader) WorkStats() WorkSnapshot {

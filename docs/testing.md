@@ -445,6 +445,46 @@ reconstructs Hot; it is not natural retention expiry. Hosted CI runs the forced
 multi-pack case as `ci-normalization-local`. See the
 [normalization report](normalization-validation.md) for results and limits.
 
+## Pack index encodings
+
+The binary pack index ([ADR 0022](adr/0022-binary-pack-index.md)) must return
+exactly the results of the JSON index. The checks are:
+
+- `go test -mod=vendor ./internal/pack ./internal/cold ./internal/gateway
+  ./internal/archive`. The pack tests encode, decode and change binary
+  indexes. The Cold reader tests publish the same windows with each encoding
+  and compare sample searches and the label, label value and series APIs for
+  equality, regular expression and negative matchers on present, missing and
+  empty labels, for several time ranges and two tenants. They also check that a
+  changed, truncated, missing or foreign index fails the search. The archive
+  test holds both encodings in one catalog and compacts them.
+- `make test-fuzz` runs `FuzzBinaryIndex` (changed index bytes),
+  `FuzzBuildPacks` (every built index in both encodings) and `FuzzMatcher`
+  (the prefilters keep every series that the matcher accepts).
+- The service suite compares stock vmselect over Hot and Cold with a reference
+  cluster. `--index-encoding binary` makes the service write binary indexes,
+  also in its compaction step, and requires that its queries read only binary
+  indexes. Hosted CI uses it for the `ci-serve-s3` run; the `ci-serve-local`
+  run keeps the JSON default.
+
+```sh
+python3 scripts/e2e_serve.py --backend local --index-encoding binary \
+  --workdir .cache/serve-binary-index
+```
+
+To measure both encodings on the same windows, set the scale as
+`windows,packs per window,series per pack,samples per series` and name a
+report. Without the variables the test runs a small fixture.
+
+```sh
+VMTIER_INDEX_MEASUREMENT=24,2,10000,240 \
+VMTIER_INDEX_MEASUREMENT_REPORT=$PWD/docs/results/selective-index/measurement.json \
+  go test -mod=vendor -count=1 -timeout 60m -run TestIndexEncodingMeasurement -v ./internal/cold
+```
+
+See the [selective index report](selective-index-validation.md) for the
+recorded results and their limits.
+
 ## Natural Hot retention transition
 
 The fast CI suites (`e2e_serve.py`, `e2e_recovery.py`, and

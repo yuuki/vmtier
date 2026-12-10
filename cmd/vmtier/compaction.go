@@ -155,13 +155,14 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 		runCtx = leaseCtx
 	}
 	comp := &archive.Compactor{
-		Store:        blobs,
-		Catalog:      repo,
-		TargetWindow: target,
-		MinAge:       minAge,
-		MaxSpans:     maxSpans,
-		PackLimits:   pack.Limits{MaxBlocks: c.MaxPackBlocks},
-		SpanTimeout:  c.ArchiveTimeout(),
+		Store:         blobs,
+		Catalog:       repo,
+		TargetWindow:  target,
+		MinAge:        minAge,
+		MaxSpans:      maxSpans,
+		PackLimits:    pack.Limits{MaxBlocks: c.MaxPackBlocks},
+		IndexEncoding: c.Archive(0, 0).IndexEncoding,
+		SpanTimeout:   c.ArchiveTimeout(),
 	}
 	res, err := comp.RunPass(runCtx)
 	if err != nil {

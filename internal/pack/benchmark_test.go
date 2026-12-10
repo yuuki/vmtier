@@ -125,3 +125,156 @@ func BenchmarkBuildWindowForms(b *testing.B) {
 		})
 	}
 }
+
+// indexBenchmarkPack builds one pack at the default series limit: 10,000
+// series with eight labels, 200 metric names, a pod label with a value for
+// each series, and one block of 240 samples for each series.
+func indexBenchmarkPack(b *testing.B) (*Index, []byte) {
+	b.Helper()
+	const interval, hour = int64(15000), int64(3600000)
+	start, end := 10*hour, 11*hour
+	ts := make([]int64, hour/interval)
+	values := make([]float64, len(ts))
+	records := make([]nativeRecord, 0, 10000)
+	for i := 0; i < cap(records); i++ {
+		for j := range ts {
+			ts[j] = start + int64(j)*interval
+			values[j] = float64(i*100 + j%97)
+		}
+		records = append(records, nativeRecord{labels: map[string]string{
+			"__name__":  fmt.Sprintf("http_server_request_duration_seconds_bucket_%03d", i%200),
+			"job":       fmt.Sprintf("kubernetes-pods-%d", i%7),
+			"instance":  fmt.Sprintf("10.%d.%d.%d:9100", i%250, (i/250)%250, i%13),
+			"namespace": fmt.Sprintf("team-%02d", i%40),
+			"pod":       fmt.Sprintf("service-%04d-7d9f8c6b5-%05d", i%500, i),
+			"container": fmt.Sprintf("app-%d", i%20),
+			"le":        strconv.Itoa(i % 15),
+			"cluster":   "prod-ap-northeast-1",
+		}, ts: append([]int64(nil), ts...), values: append([]float64(nil), values...)})
+	}
+	idx, data, err := Build(bytes.NewReader(nativeExport(start, end, records...)), Tenant{1, 0}, start, end, Limits{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return idx, data
+}
+
+// BenchmarkIndexSteps separates the steps of a selective Cold query on one
+// pack (issue #85): decoding the index, selecting the series of two equality
+// matchers (50 of 10,000), and decoding one selected block. The JSON index
+// is decoded completely before its series are scanned; the binary index is
+// opened in place and only the selected series are decoded.
+func BenchmarkIndexSteps(b *testing.B) {
+	idx, data := indexBenchmarkPack(b)
+	jsonIndex, err := MarshalIndex(idx, Limits{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	binaryIndex, err := MarshalBinaryIndex(idx, Limits{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	const metric, namespace, want = "http_server_request_duration_seconds_bucket_007", "team-07", 50
+	b.Run("json/decode", func(b *testing.B) {
+		b.SetBytes(int64(len(jsonIndex)))
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := ParseIndex(jsonIndex, Limits{}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("json/select", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			selected := 0
+			for _, s := range idx.Series {
+				if s.Labels["__name__"] == metric && s.Labels["namespace"] == namespace {
+					selected++
+				}
+			}
+			if selected != want {
+				b.Fatalf("selected %d series", selected)
+			}
+		}
+	})
+	selection := [][]LabelPredicate{{{Name: "__name__", Value: metric}, {Name: "namespace", Value: namespace}}}
+	b.Run("binary/open_and_select", func(b *testing.B) {
+		b.SetBytes(int64(len(binaryIndex)))
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			view, err := OpenIndexView(binaryIndex, Limits{})
+			if err != nil {
+				b.Fatal(err)
+			}
+			candidates, err := view.Candidates(selection)
+			if err != nil || len(candidates) != want {
+				b.Fatalf("selected %d series: %v", len(candidates), err)
+			}
+			for _, c := range candidates {
+				if _, err := view.Series(c); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
+	b.Run("binary/decode_all_series", func(b *testing.B) {
+		b.SetBytes(int64(len(binaryIndex)))
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			view, err := OpenIndexView(binaryIndex, Limits{})
+			if err != nil {
+				b.Fatal(err)
+			}
+			for s := 0; s < view.SeriesCount(); s++ {
+				if _, err := view.Series(s); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
+	b.Run("binary/complete_decode", func(b *testing.B) {
+		b.SetBytes(int64(len(binaryIndex)))
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := ParseIndex(binaryIndex, Limits{}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("binary/encode", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := MarshalBinaryIndex(idx, Limits{}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("json/encode", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := MarshalIndex(idx, Limits{}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("sizes", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			_ = len(jsonIndex)
+		}
+		b.ReportMetric(float64(len(jsonIndex)), "json_index_bytes")
+		b.ReportMetric(float64(len(binaryIndex)), "binary_index_bytes")
+		b.ReportMetric(float64(len(data)), "pack_bytes")
+	})
+	b.Run("load_block", func(b *testing.B) {
+		ref := idx.Series[7].Blocks[0]
+		payload := data[ref.Offset : ref.Offset+ref.Length]
+		b.SetBytes(int64(len(payload)))
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := LoadBlock(idx, 7, 0, payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

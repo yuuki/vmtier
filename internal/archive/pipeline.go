@@ -291,9 +291,15 @@ func putObject(ctx context.Context, blobs objectstore.BlobStore, recordUpload fu
 
 func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks packLedgerHooks, cfg Config, idx *pack.Index, data []byte) (catalog.PackRef, []byte, []byte, error) {
 	var ref catalog.PackRef
-	indexData, err := pack.MarshalIndex(idx, cfg.PackLimits)
+	indexData, encoding, err := pack.EncodeIndex(idx, cfg.PackLimits, cfg.IndexEncoding)
 	if err != nil {
 		return ref, nil, nil, err
+	}
+	// The suffix names the encoding for operators. Readers recognize the
+	// encoding from the bytes of the object, never from its key.
+	suffix := ".json"
+	if encoding == pack.IndexEncodingBinary {
+		suffix = ".idx"
 	}
 	packBytes := int64(cap(data)+cap(indexData)) + pack.IndexMemoryEstimate(idx)
 	cfg.Memory.setPack(packBytes)
@@ -304,7 +310,7 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks 
 	}
 	prefix := fmt.Sprintf("tenants/%s/attempts/%s/%s", idx.Tenant.String(), hex.EncodeToString(nonce[:]), pack.Sum(indexData))
 	ref = catalog.PackRef{
-		DataKey: prefix + ".pack", IndexKey: prefix + ".json",
+		DataKey: prefix + ".pack", IndexKey: prefix + suffix,
 		DataSHA256: pack.Sum(data), IndexSHA256: pack.Sum(indexData),
 		DataBytes: int64(len(data)), IndexBytes: int64(len(indexData)),
 	}

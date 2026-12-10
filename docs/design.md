@@ -68,6 +68,9 @@ production capacity. No real Sakura service was used.
 The small Moto fixture showed expensive uncached reads and effective warm caching.
 It does not establish a need for postings lists, a new index format, compaction,
 or a different storage format. Those changes need a measured workload first.
+A later measurement of a pack at the default series limit found that decoding
+its JSON index dominates a selective query; it led to the opt-in binary index
+([ADR 0022](adr/0022-binary-pack-index.md)).
 
 ## SQLite deployment and ownership
 
@@ -345,8 +348,11 @@ cache hits. Corruption or an over-budget query returns no partial success.
 The byte-bounded LRU accounts for owned raw bytes, cache keys, and a conservative
 entry allowance. Slices are copied into owned allocations to avoid retaining an
 unaccounted combined-response buffer. Parsed indexes are not retained in the cache;
-they are parsed and validated per query under index-size and structural bounds.
+JSON indexes are parsed and validated per query under index-size and structural bounds.
 Their transient allocation and allocator overhead are outside the cache total.
+With the opt-in [binary index](adr/0022-binary-pack-index.md) the reader uses the
+cached index bytes in place: label postings narrow a pack to candidate series, and
+the same matcher decides each candidate.
 Catalog authority and required coverage are checked on every query, even when
 all immutable objects are cached.
 
@@ -551,7 +557,9 @@ separately from the fast recent-only Hot reconstruction by the opt-in
   implemented under [ADR 0004](adr/0004-postgresql-catalog.md); production database
   election controllers and endpoint redundancy remain deployment responsibilities.
 - Disk-backed sample verification, arbitrary high cardinality, and unbounded queries.
-- New postings/binary indexes, compaction, downsampling, and another storage format.
+- Downsampling and another storage format. Window compaction
+  ([ADR 0015](adr/0015-window-compaction.md)) and the binary index with label
+  postings ([ADR 0022](adr/0022-binary-pack-index.md)) are implemented, both opt-in.
 - Automatic backfill and deletion/tombstones. Garbage collection of failed
   attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)), Cold
   retention ([ADR 0007](adr/0007-cold-retention.md)), window compaction

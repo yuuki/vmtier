@@ -78,7 +78,9 @@ unbounded error text are metric labels.
 | `vmtier_query_read_bytes_total` | Logical encoded index/payload bytes charged across completed searches, including failed searches and cache hits; actual transport bytes use `vmtier_object_download_bytes_total` |
 | `vmtier_query_decoded_bytes_total` | Charged physical-row work at 32 bytes per row |
 | `vmtier_query_result_estimate_bytes_total` | Charged copied-name and block bookkeeping estimates |
-| `vmtier_query_index_estimate_peak_bytes` | Largest observed single parsed directory estimate |
+| `vmtier_query_index_estimate_peak_bytes` | Largest observed estimate of one directory: a whole parsed JSON index, or the selection and the kept series of a [binary index](archive-packs.md#index-encoding) |
+| `vmtier_query_index_reads_total{encoding}` | Pack directories that searches read, by `encoding` (`json` or `binary`), including reads that the cache answered |
+| `vmtier_query_index_decode_seconds_total{encoding}` | Time that searches spent to decode directories and to select series from them, without object reads |
 | `vmtier_query_work_peak_bytes` | Highest single-query logical charge observed; an index that itself causes refusal can exceed the limit |
 | `vmtier_cache_used_bytes`, `vmtier_cache_evictions_total` | Retained cache accounting and actual LRU eviction count |
 | `vmtier_archive_verifier_bytes`, `vmtier_archive_verifier_peak_bytes` | Retained sample slice capacities at 16 bytes per element, two key copies/native-name bytes, 256 bytes per series for maps/slice headers, and temporary per-series dedup arrays; observed during service archiving |

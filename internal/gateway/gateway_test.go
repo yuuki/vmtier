@@ -83,6 +83,46 @@ func TestMatcherSemantics(t *testing.T) {
 	}
 }
 
+// Only a filter that rejects a missing label can narrow an index search.
+func TestMatcherPrefilters(t *testing.T) {
+	tf := func(key, value string, negative, regex bool) storage.TagFilter {
+		return storage.TagFilter{Key: []byte(key), Value: []byte(value), IsNegative: negative, IsRegexp: regex}
+	}
+	m, err := CompileMatcher([][]storage.TagFilter{
+		{tf("", "up", false, false), tf("job", "a.*", false, true), tf("env", "", true, false), tf("code", "5..", true, true),
+			tf("zone", "", false, false), tf("dc", "x|", false, true), tf("rack", ".*", true, true), tf("pod", ".*", false, true)},
+		{tf("job", "db", true, false)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := m.Prefilters()
+	if len(groups) != 2 || len(groups[1]) != 0 {
+		t.Fatalf("groups: %+v", groups)
+	}
+	var got []string
+	for _, f := range groups[0] {
+		kind := "equal"
+		if f.Match != nil {
+			kind = "match"
+			if f.Match("") {
+				t.Fatalf("prefilter on %q accepts an empty value", f.Key)
+			}
+		}
+		got = append(got, f.Key+":"+kind+":"+f.Value)
+	}
+	if want := "__name__:equal:up,job:match:,env:match:"; strings.Join(got, ",") != want {
+		t.Fatalf("prefilters %q, want %q", got, want)
+	}
+	if !groups[0][1].Match("api") || groups[0][1].Match("db") || !groups[0][2].Match("prod") {
+		t.Fatal("prefilter predicates differ from their filters")
+	}
+	none, err := CompileMatcher(nil)
+	if err != nil || len(none.Prefilters()) != 0 {
+		t.Fatalf("query without filters: %v", err)
+	}
+}
+
 // TestMatcherAssertionsFollowStockVM pins zero-width assertions to what stock
 // v1.155.0-cluster and v1.156.0-cluster vmselect/vmstorage returned for
 // `m{a=~EXPR}` over a="0", "ab" and "x": VM evaluates them after splitting off

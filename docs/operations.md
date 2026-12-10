@@ -192,3 +192,13 @@ Retirement accounts for readers that may still hold old references through the m
 Follow the [compatibility upgrade procedure](compatibility.md) for codec, RPC, and reference-version checks. Packs carry revision checks and are not automatically migrated by replacing the binary.
 
 A release with [normalized windows](archive-packs.md#normalized-windows) needs no catalog upgrade and no configuration change: after the restart it stores new windows normalized and does not touch published ones. Watch `vmtier_archive_normalization_fallbacks_total` and `vmtier_archive_normalizer_peak_bytes` during the first passes. To return to the exported form, set `"archive_normalization": "off"` and restart; windows that are already normalized stay readable. Before a downgrade to a release without the setting, remove the key, because that release rejects unknown keys. See [upgrade and rollback](adr/0021-lossless-window-normalization.md#upgrade-and-rollback).
+
+### Upgrade and rollback of the index encoding
+
+The [binary index](archive-packs.md#index-encoding) is off by default, so an upgrade to a release that has it changes nothing by itself. To enable it:
+
+1. Upgrade every process that reads the catalog: all `serve` replicas, including standby replicas, and every host that runs `vmtier compact` or `vmtier catalog` commands. A release without the binary index fails queries of a pack that has one, and fails `compact` and `catalog verify` on it; it never returns an empty result.
+2. Set `"archive_index_encoding": "binary"` in the configuration of every process that archives or compacts, and restart. New packs then have a binary index. Published packs keep their index.
+3. Watch `vmtier_query_index_reads_total{encoding="binary"}` and `vmtier_query_index_decode_seconds_total`, the query error rate and `vmtier_query_limit_refusals_total`. [Window compaction](serve.md#window-compaction), if enabled, writes the configured encoding and so converts the windows that it compacts.
+
+To go back, set `"json"` or remove the key, and restart. Packs with a binary index stay readable by this release, and compaction under the JSON setting rewrites the windows that it compacts with JSON indexes. Before a downgrade to a release without the binary index, remove the key (that release rejects unknown keys) and make sure that no committed pack has a binary index: an index key that ends in `.idx` names one. See [rollout, fallback and compatibility](adr/0022-binary-pack-index.md#rollout-fallback-and-compatibility).
