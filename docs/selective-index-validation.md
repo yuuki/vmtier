@@ -91,6 +91,8 @@ Fixture and settings:
   that the JSON searches over 24 windows are not refused.
 - Each case uses a new reader with an empty cache and runs the search twice:
   "empty cache" is the first run and "warm cache" the second.
+  The query work peak is the highest value of the reader over both runs, so
+  the "warm cache" tables repeat the value of the "empty cache" tables.
 - Go 1.27.4, linux/amd64, `GOMAXPROCS=3`, Intel Xeon 2.10 GHz, 4 CPUs, 15 GiB
   memory. Nothing else ran during the measurement.
 
