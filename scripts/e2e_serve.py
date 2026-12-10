@@ -627,6 +627,7 @@ class _ServeE2ERunner:
         check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start, self.end,
                        'compacted', 0, self.report['metadata_measurements'])
         self.stop_service(self.process)
+        self.retired_before_backfill = pending_retired_keys(self.database)
         self.report['compaction'] = {
             'target_window': '2h',
             'windows_before': len(self.stable['windows']),
@@ -637,6 +638,113 @@ class _ServeE2ERunner:
             'differential_checks': count,
         }
         self.report['checks'].append('2h compaction retires superseded keys and preserves 360 exact instant/range queries and metadata after superseded objects are removed')
+
+    def _backfill(self, label, tenant, *flags, expect_success=True):
+        log = self.work / f'backfill-{label}.log'
+        self.procs.command_stats([self.binary, 'backfill', '-config', self.config_path, '-tenant', tenant,
+                                  '-start', self.start, '-end', self.boundary, *flags], log, self.env, expect_success)
+        # The result is the first line; a refusal follows it on standard error.
+        return json.loads(log.read_text().splitlines()[0])
+
+    def _verify_backfill(self):
+        tenant, other = self.tenants
+        # An administrator writes old samples after their windows were published
+        # and compacted: a new series, and new timestamps of a stored series.
+        # Hot was rebuilt with recent data only, so the export holds nothing
+        # else, and every stored sample must survive from Cold alone.
+        late_times = list(range(self.start + 15000, self.boundary, 60000))
+        added = [({'__name__': 'backfilled', 'job': 'late'}, [(t, float(i)) for i, t in enumerate(late_times)]),
+                 ({'__name__': 'cold_only', 'cold_label': 'archived', 'instance': 'a'}, [(t, 101.0) for t in late_times])]
+        count = remote_write(self.ref.insert, tenant, added)
+        remote_write(self.hot.insert, tenant, added)
+        self.ref.flush()
+        self.hot.flush()
+        before = snapshot(self.database)
+        # Stock VM serves a new series to the all-series selector of the export
+        # and of the oracle some seconds after the write (ADR 0010). Until then
+        # a dry run reports fewer samples; the administrator waits for all.
+        deadline = time.monotonic() + 60
+        attempts = 0
+        while True:
+            dry = self._backfill('dry-run', tenant, '-dry-run')
+            attempts += 1
+            if dry['added_samples'] == count or time.monotonic() > deadline:
+                break
+            time.sleep(1)
+        assert dry['dry_run'] and dry['replaced_windows'] == 2 and dry['added_samples'] == count, dry
+        assert snapshot(self.database) == before and not pending_retired_keys(self.database) - self.retired_before_backfill
+        result = self._backfill('run', tenant)
+        # The tenant's range is one compacted 2h span and one 1h window; the new series is new in both.
+        assert result['windows'] == 2 and result['replaced_windows'] == 2, result
+        assert result['added_samples'] == count and result['added_series'] == 2, result
+        after = snapshot(self.database)
+        assert after['state']['generation'] == before['state']['generation'] + 2
+        bounds = lambda snap, t: [(w['start_ms'], w['end_ms']) for w in snap['windows'] if w['tenant'] == t]
+        assert bounds(after, tenant) == bounds(before, tenant) and bounds(after, other) == bounds(before, other)
+        assert [w for w in after['windows'] if w['tenant'] == other] == [w for w in before['windows'] if w['tenant'] == other]
+        assert [(c['start_ms'], c['end_ms']) for c in after['coverage']] == [(c['start_ms'], c['end_ms']) for c in before['coverage']]
+        assert_stream_totals(after['coverage'], after['windows'], after['packs'])
+        keys = lambda snap: {p['data_key'] for p in snap['packs']} | {p['index_key'] for p in snap['packs']}
+        superseded = keys(before) - keys(after)
+        assert superseded and superseded.issubset(pending_retired_keys(self.database))
+        # Queries after the backfill must not depend on a superseded object.
+        for key in sorted(superseded):
+            assert self.object_get(key), f'superseded object missing before GC: {key}'
+            self.object_set(key, None)
+        self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
+                                 self.work / 'verify-after-backfill.log', self.env)
+        self.process = self.start_service('serve-after-backfill')
+        probe = {'query': 'cold_only', 'time': (self.boundary - 600000) / 1000}
+        wait_query_reconnect(lambda: api(self.cold_select, tenant, 'query', probe))
+        checks = 0
+        lo, hi = self.start + 600000, self.boundary - 600000
+        # The Cold-only frontend proves that Cold holds the added samples and
+        # kept the stored ones; Hot cannot answer for it.
+        for t in self.tenants:
+            for expr in ['backfilled', 'cold_only', 'churn', 'count_over_time(backfilled[1h])',
+                         'count_over_time(cold_only[1h])',
+                         'count_over_time({__name__!=""}[1h]) keep_metric_names']:
+                params = {'query': expr, 'start': lo / 1000, 'end': hi / 1000, 'step': '15s'}
+                expected = api(self.ref.select, t, 'query_range', params)
+                compare(expected, api(self.cold_select, t, 'query_range', params), f'backfilled Cold-only {t} {expr}')
+                if expr == 'backfilled':
+                    assert bool(expected['result']) == (t == tenant), f'backfilled series of {t}'
+                checks += 1
+        for t in self.tenants:
+            for label, (qlo, qhi) in {'cold': (lo, hi), 'boundary': (self.boundary - 900000, self.boundary + 900000)}.items():
+                for expr in expressions(self.boundary) + ['backfilled']:
+                    params = {'query': expr, 'start': qlo / 1000, 'end': qhi / 1000, 'step': '60s'}
+                    compare(api(self.ref.select, t, 'query_range', params),
+                            api(self.top_select, t, 'query_range', params), f'backfilled {t} {label} range {expr}')
+                    checks += 1
+        self.stop_service(self.process)
+        # A second run finds nothing to add and writes nothing.
+        stable = snapshot(self.database)
+        again = self._backfill('again', tenant)
+        assert again['windows'] == 2 and again['replaced_windows'] == 0 and snapshot(self.database) == stable, again
+        # Hot now holds another value for a stored sample: the window is
+        # refused and left as it is.
+        # The value is greater than every stored one, so the deduplicator
+        # cannot drop it. Until Hot serves it, the command finds nothing.
+        remote_write(self.hot.insert, tenant, [({'__name__': 'churn', 'generation': 'old'}, [(self.start + 30000, 1e9)])])
+        self.hot.flush()
+        for attempt in range(60):
+            try:
+                refused = self._backfill('conflict', tenant, expect_success=False)
+                break
+            except AssertionError:
+                if attempt == 59:
+                    raise
+                assert snapshot(self.database) == stable
+                time.sleep(1)
+        assert refused['replaced_windows'] == 0 and snapshot(self.database) == stable, refused
+        assert 'only adds samples' in (self.work / 'backfill-conflict.log').read_text()
+        self.report['backfill'] = {
+            'added_samples': count, 'replaced_windows': result['replaced_windows'],
+            'dry_runs_until_hot_served_the_samples': attempts,
+            'superseded_keys_retired': len(superseded), 'differential_checks': checks,
+        }
+        self.report['checks'].append('manual backfill adds late samples to a compacted span and a window from a Hot that holds only them, keeps every stored sample (Cold-only and tiered exact comparisons after the superseded objects are removed), is idempotent, and refuses a conflicting value')
 
     def _finalize_checks(self):
         if self.s3_proxy:
@@ -661,6 +769,7 @@ class _ServeE2ERunner:
             self._verify_cache_and_service_outage()
             self._verify_faults_and_shutdown()
             self._verify_compaction()
+            self._verify_backfill()
             self._finalize_checks()
         except Exception as error:
             self.report['status'], self.report['failure'] = 'failed', str(error)

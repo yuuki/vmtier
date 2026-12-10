@@ -78,8 +78,10 @@ the model does not pass vacuously.
 | `VmtierPublication_CompactReplay.cfg` | pass | Window compaction with lost database replies, idempotent replay, Cold retention, and garbage collection. |
 | `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | Without lease fencing, a stale leader publishes or compacts after its successor committed, caught even when compaction removes earlier rows from `windows`. |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | Compaction that does not record superseded source keys in the ledger leaks them permanently. |
-| `VmtierPublication_Backfill.cfg` | pass | An administrator's backfill racing publication, compaction, two-archiver lease fencing, lost replies, and Cold retention. |
-| `VmtierPublication_BackfillReplay.cfg` | pass | Backfill with lost database replies, idempotent replay, compaction, Cold retention, and garbage collection. |
+| `VmtierPublication_Backfill.cfg` | pass | An administrator's backfill of a base window racing publication, two-archiver lease fencing, lost replies, and Cold retention. Its three attempts allow a compaction or a backfill in one behavior, not both. |
+| `VmtierPublication_BackfillReplay.cfg` | pass | Backfill of a base window with lost database replies, idempotent replay, Cold retention, and garbage collection, within the same three attempts. |
+| `VmtierPublication_BackfillSpan.cfg` | pass | Four attempts of one archiver: two publications, their compaction and a backfill of the compacted span, with lost replies and garbage collection. Cold retention is off to bound the state space (about 10 million states). |
+| `VmtierPublication_BackfillSpanReached.cfg` | `NeverBackfillsCompactedSpan` violated | Witness: the bounds of `VmtierPublication_BackfillSpan.cfg` reach a backfill of a compacted span. |
 | `VmtierPublication_BackfillUnrecorded.cfg` | `StoredObjectsAccounted` violated | A backfill of the only window that does not record the superseded key in the ledger leaks its object permanently. |
 | `VmtierPublication_Multipart.cfg` | pass | S3 multipart upload with durable upload-ID recording before part upload, immediate abort on failure, crash abandonment, Cold retention, and two-step GC abort/delete. |
 | `VmtierPublication_MultipartCompact.cfg` | pass | S3 multipart upload combined with window compaction and lost database replies (including lost `RecordMultipart` replies). |

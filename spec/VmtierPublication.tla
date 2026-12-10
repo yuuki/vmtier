@@ -727,4 +727,12 @@ WindowsAppendOnly ==
 ReferencedObjectsImmutable ==
     [][\A x \in windows : objects'[x.key] = objects[x.key]]_vars
 
+\* Witness, expected to be violated: no archiver stages a backfill of a
+\* compacted span. Its violation shows that a configuration explores a
+\* backfill after a compaction, so its passing properties are not vacuous
+\* for that case.
+NeverBackfillsCompactedSpan ==
+    \A p \in Archivers :
+        ~(Cardinality(stage[p].expected) = 1 /\ stage[p].end - stage[p].idx > 1)
+
 =============================================================================
