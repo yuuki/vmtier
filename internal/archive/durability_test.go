@@ -102,51 +102,57 @@ func (s *faultyBlobs) Put(ctx context.Context, key string, data []byte) error {
 func TestSQLiteUploadFaultsNeverPublishPartialWindows(t *testing.T) {
 	// MaxBlocks=1 splits the fixture window into three packs, i.e. six PUTs:
 	// data and index of each pack, in that order.
-	for _, mode := range []string{"error", "torn", "stall", "lost-ack"} {
-		for _, failAt := range []int{1, 4, 6} {
-			t.Run(fmt.Sprintf("%s/put%d", mode, failAt), func(t *testing.T) {
-				server, _ := newSQLiteSource(t, "multipack")
-				cfg := baseConfig(server.URL)
-				cfg.PackLimits.MaxBlocks = 1
-				a, _ := newSQLiteArchiver(t, cfg)
-				clean := a.Store
-				a.Store = &faultyBlobs{BlobStore: clean, mode: mode, failAt: failAt}
-				a.WindowTimeout = 2 * time.Second
-				ctx := context.Background()
-				result, err := a.RunPass(ctx, testNow)
-				if err == nil || result.CommittedWindows != 0 {
-					t.Fatalf("faulted attempt committed: %+v %v", result, err)
-				}
-				if mode == "stall" && !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("stalled PUT did not end at the window deadline: %v", err)
-				}
-				state, err := a.Catalog.Status(ctx)
-				if err != nil || state.Generation != 0 || state.Coverage[0].End != cfg.CoverageStart {
-					t.Fatalf("faulted attempt changed the catalog: %+v %v", state, err)
-				}
-				// A restarted archiver retries immediately with fresh attempt keys.
-				restarted := &Archiver{Store: clean, Catalog: a.Catalog, Config: cfg, RetryInterval: time.Minute}
-				result, err = restarted.RunPass(ctx, testNow.Add(time.Minute))
-				if err != nil || result.CommittedWindows != 1 || result.Samples != 3 {
-					t.Fatalf("retry after fault failed: %+v %v", result, err)
-				}
-				if rows := requireReadablePublication(t, restarted, cfg, "7:3"); rows == 0 {
-					t.Fatal("retry published no readable rows")
-				}
-				// Archive the remaining eligible windows; once caught up, another
-				// pass must neither commit nor upload.
-				for i := 0; i < 4 && result.CommittedWindows > 0; i++ {
-					if result, err = restarted.RunPass(ctx, testNow.Add(time.Minute)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				puts := clean.(*objectstore.Local).Stats().Puts
-				result, err = restarted.RunPass(ctx, testNow.Add(time.Minute))
-				if err != nil || result.CommittedWindows != 0 || clean.(*objectstore.Local).Stats().Puts != puts {
-					t.Fatalf("repeated pass was not idempotent: %+v %v", result, err)
-				}
-			})
+	for _, form := range packForms {
+		for _, mode := range []string{"error", "torn", "stall", "lost-ack"} {
+			for _, failAt := range []int{1, 4, 6} {
+				t.Run(fmt.Sprintf("%s/%s/put%d", form.name, mode, failAt), func(t *testing.T) {
+					testUploadFault(t, form, mode, failAt)
+				})
+			}
 		}
+	}
+}
+
+// testUploadFault fails the PUT with the given number of a three-pack window.
+func testUploadFault(t *testing.T, form packForm, mode string, failAt int) {
+	server, _ := newSQLiteSource(t, form.sourceMode)
+	cfg := form.threePackConfig(server.URL)
+	a, _ := newSQLiteArchiver(t, cfg)
+	clean := a.Store
+	a.Store = &faultyBlobs{BlobStore: clean, mode: mode, failAt: failAt}
+	a.WindowTimeout = 2 * time.Second
+	ctx := context.Background()
+	result, err := a.RunPass(ctx, testNow)
+	if err == nil || result.CommittedWindows != 0 {
+		t.Fatalf("faulted attempt committed: %+v %v", result, err)
+	}
+	if mode == "stall" && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled PUT did not end at the window deadline: %v", err)
+	}
+	state, err := a.Catalog.Status(ctx)
+	if err != nil || state.Generation != 0 || state.Coverage[0].End != cfg.CoverageStart {
+		t.Fatalf("faulted attempt changed the catalog: %+v %v", state, err)
+	}
+	// A restarted archiver retries immediately with fresh attempt keys.
+	restarted := &Archiver{Store: clean, Catalog: a.Catalog, Config: cfg, RetryInterval: time.Minute}
+	result, err = restarted.RunPass(ctx, testNow.Add(time.Minute))
+	if err != nil || result.CommittedWindows != 1 || result.Samples != form.samples {
+		t.Fatalf("retry after fault failed: %+v %v", result, err)
+	}
+	if rows := requireReadablePublication(t, restarted, cfg, "7:3"); rows == 0 {
+		t.Fatal("retry published no readable rows")
+	}
+	// Archive the remaining eligible windows; once caught up, another
+	// pass must neither commit nor upload.
+	for i := 0; i < 4 && result.CommittedWindows > 0; i++ {
+		if result, err = restarted.RunPass(ctx, testNow.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	puts := clean.(*objectstore.Local).Stats().Puts
+	result, err = restarted.RunPass(ctx, testNow.Add(time.Minute))
+	if err != nil || result.CommittedWindows != 0 || clean.(*objectstore.Local).Stats().Puts != puts {
+		t.Fatalf("repeated pass was not idempotent: %+v %v", result, err)
 	}
 }
 

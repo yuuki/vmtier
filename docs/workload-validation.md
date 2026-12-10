@@ -7,6 +7,13 @@ target: its broad query exceeded the unchanged 128 MiB work allowance. The
 [failed target](results/workload/target-10000-failed/results.json) is retained,
 along with a separate [post-run diagnosis](results/workload/target-10000-failed/diagnostic.json).
 
+These runs stored the exported native blocks unchanged. Since
+[ADR 0021](adr/0021-lossless-window-normalization.md) the archiver stores one
+row for each sample by default, and the same 10,000-series fixture passes with
+the unchanged allowance; the [normalization report](normalization-validation.md)
+repeats both fixtures in both forms. The numbers below describe the exported
+form, which `archive_normalization: "off"` still selects.
+
 This is a conditional local envelope, not a series-only production capacity
 promise. Physical native block size, replica overlap, label sizes, compressibility,
 query lookbehind and concurrency affect capacity. A longer-lived Hot instance can
@@ -72,8 +79,10 @@ and is present from both replicas. The long-history sentinel adds further rows.
 The decoded charge alone is 153,768,960 bytes at 32 bytes per physical row, above
 128 MiB before the 5,368,921-byte encoded index, parsed directory, payload or
 copied-name charges. Counting only the 1.2 million logical samples in the hour
-would miss that work. Clipping and deduplication do not eliminate the need to
-validate the complete stored blocks.
+would miss that work. Clipping and deduplication at query time do not eliminate
+the need to validate the complete stored blocks. The
+[normalized form](archive-packs.md#normalized-windows) clips and deduplicates
+before the blocks are stored.
 
 The failed report was not rewritten. Its original harness stopped before recording
 the final archive summary once it detected the background query failure; the
@@ -230,8 +239,14 @@ python3 scripts/catalog_capacity.py --output .cache/catalog-results.json \
   --workdir .cache/catalog-qualification
 ```
 
-The first command is expected to preserve a failed report for the original target
-under this native-block layout. Hosted CI uses a smaller two-tenant/1,000-series
+The first command accepts `--archive-only`: the service then archives without
+concurrent queries and the run stops after the catch-up, which measures the
+archive cost of a stored form alone.
+
+Add `--archive-normalization off` to both commands to measure the exported form
+that this report describes. With it, the first command is expected to preserve a
+failed report for the original target; without it, the windows are normalized and
+the target passes. Hosted CI uses a smaller two-tenant/1,000-series
 fixture to check the harness and runtime; CI success is not a rerun of the full
 capacity target. All process logs and failure reports remain in each work directory.
 

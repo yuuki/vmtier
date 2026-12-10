@@ -251,6 +251,12 @@ type serviceStats struct {
 	orphanGC                                  orphanGCStats
 	compaction                                compactionStats
 	passes, failures, windows, samples, bytes atomic.Uint64
+	// sourceSamples counts the exported physical rows of committed windows
+	// and storedSamples the rows that their packs hold; normalizedWindows
+	// counts the committed windows in the normalized form, and
+	// normalizationFallbacks the windows that could not take it.
+	sourceSamples, storedSamples              atomic.Uint64
+	normalizedWindows, normalizationFallbacks atomic.Uint64
 	lastCommit                                atomic.Int64
 	leader                                    atomic.Bool
 }
@@ -271,9 +277,15 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 			slog.Error("archive pass failed", "error", err)
 			leaseLost = errors.Is(err, catalog.ErrLeaseLost)
 		}
+		if result != nil {
+			stats.normalizationFallbacks.Add(uint64(result.NormalizationFallbacks))
+		}
 		if result != nil && result.CommittedWindows > 0 {
 			stats.windows.Add(uint64(result.CommittedWindows))
 			stats.samples.Add(result.Samples)
+			stats.sourceSamples.Add(result.SourceSamples)
+			stats.storedSamples.Add(result.StoredSamples)
+			stats.normalizedWindows.Add(uint64(result.NormalizedWindows))
 			stats.bytes.Add(uint64(result.Bytes))
 			stats.lastCommit.Store(time.Now().Unix())
 			if !leaseLost {
@@ -445,10 +457,18 @@ func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *g
 	return mux
 }
 
+// writeArchiveMetrics writes the counters of the archive passes of this
+// process. The source and stored sample counters show how many exported rows
+// the committed windows had and how many rows their packs hold.
+func writeArchiveMetrics(w io.Writer, stats *serviceStats) {
+	fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
+	fmt.Fprintf(w, "vmtier_archive_source_samples_total %d\nvmtier_archive_stored_samples_total %d\nvmtier_archive_normalized_windows_total %d\nvmtier_archive_normalization_fallbacks_total %d\n", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
+}
+
 // writeServiceMetrics writes every metric of one scrape.
 func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, reader *cold.Reader, api *gateway.API, blobs objectstore.BlobStore, stats *serviceStats) {
 	writeCoreQueryMetrics(w, reader, api)
-	fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
+	writeArchiveMetrics(w, stats)
 	leader := 0
 	if stats.leader.Load() {
 		leader = 1

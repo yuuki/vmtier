@@ -112,7 +112,7 @@ func TestCapacityMetricsObserveAuthorityAndQueryRefusals(t *testing.T) {
 		"vmtier_query_memory_reserved_bytes 0\n", "vmtier_query_limit_refusals_total{reason=\"read_bytes\"} 1\n",
 		"vmtier_archive_failed_windows_total{tenant=\"1:2\",source=\"hot\",reason=\"timeout\"} 1\n",
 		"vmtier_go_heap_objects_bytes ", "vmtier_go_heap_alloc_bytes_total ",
-		"vmtier_archive_verifier_bytes 0\n", "vmtier_archive_pack_bytes 0\n",
+		"vmtier_archive_verifier_bytes 0\n", "vmtier_archive_pack_bytes 0\n", "vmtier_archive_normalizer_bytes 0\n", "vmtier_archive_normalizer_peak_bytes 0\n",
 		"vmtier_cache_evictions_total 0\n", "vmtier_query_work_peak_bytes 0\n",
 		"vmtier_build_info{version=", "vm_version=\"" + pack.VMVersion + "\"} 1\n",
 	} {

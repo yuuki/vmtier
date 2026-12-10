@@ -64,9 +64,10 @@ type testPassRunner struct{ calls atomic.Int64 }
 
 func (r *testPassRunner) RunPass(ctx context.Context, now time.Time) (*archive.Result, error) {
 	if r.calls.Add(1) == 1 {
-		return &archive.Result{CommittedWindows: 1, Samples: 2, Bytes: 10}, nil
+		return &archive.Result{CommittedWindows: 1, Samples: 2, Bytes: 10, SourceSamples: 5, StoredSamples: 2, NormalizedWindows: 1}, nil
 	}
-	return &archive.Result{}, errors.New("source unavailable")
+	// A failed window still reports that its normalized form was abandoned.
+	return &archive.Result{NormalizationFallbacks: 1}, errors.New("source unavailable")
 }
 
 func TestArchiveLoopDrainsProgressAndCancelsIdleWait(t *testing.T) {
@@ -87,6 +88,16 @@ func TestArchiveLoopDrainsProgressAndCancelsIdleWait(t *testing.T) {
 	}
 	if runner.calls.Load() != 2 || stats.windows.Load() != 1 || stats.samples.Load() != 2 || stats.failures.Load() != 1 {
 		t.Fatal("progress did not drain immediately before bounded failure wait")
+	}
+	if stats.sourceSamples.Load() != 5 || stats.storedSamples.Load() != 2 || stats.normalizedWindows.Load() != 1 || stats.normalizationFallbacks.Load() != 1 {
+		t.Fatal("normalization counters differ from the pass results")
+	}
+	var metrics strings.Builder
+	writeArchiveMetrics(&metrics, &stats)
+	for _, want := range []string{"vmtier_archive_samples_total 2\n", "vmtier_archive_source_samples_total 5\n", "vmtier_archive_stored_samples_total 2\n", "vmtier_archive_normalized_windows_total 1\n", "vmtier_archive_normalization_fallbacks_total 1\n"} {
+		if !strings.Contains(metrics.String(), want) {
+			t.Fatalf("missing %q in %s", want, metrics.String())
+		}
 	}
 }
 

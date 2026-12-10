@@ -94,6 +94,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 		stats.compaction.write(w)
 		memory := stats.archiveMemory.Snapshot()
 		fmt.Fprintf(w, "vmtier_archive_verifier_bytes %d\nvmtier_archive_verifier_peak_bytes %d\nvmtier_archive_pack_bytes %d\nvmtier_archive_pack_peak_bytes %d\n", memory.VerifierBytes, memory.VerifierPeakBytes, memory.PackBytes, memory.PackPeakBytes)
+		fmt.Fprintf(w, "vmtier_archive_normalizer_bytes %d\nvmtier_archive_normalizer_peak_bytes %d\n", memory.NormalizerBytes, memory.NormalizerPeakBytes)
 	}
 	if reader.Repository != nil {
 		writeRepositoryCapacityMetrics(ctx, w, reader.Repository)
