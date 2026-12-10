@@ -260,8 +260,26 @@ func request(ctx context.Context, c Config, address string) (*http.Response, err
 	}
 	return resp, nil
 }
+
+// sourceSelector matches every series of a tenant. The pinned VM rewrites
+// `__name__!=""` to `__name__=~".+"`, which leaves out series that have no
+// metric name, so the selector also names them.
+const sourceSelector = `__name__!="" or __name__=""`
+
+// oracleLabels gives the labels of a query response the form of
+// pack.nativeLabels: a series without a metric name has an empty one.
+func oracleLabels(labels map[string]string) map[string]string {
+	if _, ok := labels["__name__"]; !ok {
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels["__name__"] = ""
+	}
+	return labels
+}
+
 func openNativeExport(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*http.Response, error) {
-	q := url.Values{"match[]": {`{__name__!=""}`}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
+	q := url.Values{"match[]": {"{" + sourceSelector + "}"}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, err := request(ctx, c, endpoint(s, t, "export/native", q))
 	if err != nil {
 		return nil, err
@@ -367,7 +385,7 @@ func rawTimestamp(b []byte) (int64, error) {
 // footer is emitted only after every worker succeeded. Native framing alone has
 // no equivalent end marker. The comparison is exact (no numeric tolerance).
 func verifyRaw(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64, want map[string][]sample) error {
-	expr := fmt.Sprintf(`{__name__!=""}[%dms]`, end-start)
+	expr := fmt.Sprintf(`{%s}[%dms]`, sourceSelector, end-start)
 	q := url.Values{"query": {expr}, "time": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, e := request(ctx, c, endpoint(s, t, "query", q))
 	if e != nil {
@@ -409,7 +427,7 @@ type countSeries struct {
 // queryCounts returns the per-series counts that a complete source reports for
 // mode over [start,end), keyed by encoded labels.
 func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64, mode string) (map[string]int, error) {
-	expr := fmt.Sprintf(`%s({__name__!=""}[%dms]) keep_metric_names`, mode, end-start)
+	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, sourceSelector, end-start)
 	q := url.Values{"query": {expr}, "time": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, e := request(ctx, c, endpoint(s, t, "query", q))
 	if e != nil {
@@ -436,7 +454,7 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, 
 		if e != nil {
 			return nil, e
 		}
-		key, _ := json.Marshal(r.Metric)
+		key, _ := json.Marshal(oracleLabels(r.Metric))
 		if _, ok := got[string(key)]; ok {
 			return nil, errors.New("duplicate verification series")
 		}

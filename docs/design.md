@@ -274,7 +274,10 @@ revision separately from focused unit and allocation checks.
 For one tenant/source/window:
 
 1. Check contract, coverage, eligibility, retention, and work budgets.
-2. Read Hot-only native export. By default, normalize the window
+2. Read Hot-only native export. The export and both verification queries select
+   `{__name__!="" or __name__=""}`: the pinned VM rewrites `__name__!=""` to
+   `__name__=~".+"`, which alone would leave out a series that has no metric
+   name. By default, normalize the window
    ([ADR 0021](adr/0021-lossless-window-normalization.md)): retain the encoded
    blocks that reach into the window until the export ends, then, for each series,
    clip the rows to the window, deduplicate them with the pinned VM function at

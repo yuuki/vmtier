@@ -50,7 +50,7 @@ class RecoverySource:
             def do_GET(self):
                 owner.requests.append(self.path)
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                if owner.pause_raw and query.get('query', [''])[0].startswith('{__name__!=""}['):
+                if owner.pause_raw and query.get('query', [''])[0].startswith('{__name__!="" or __name__=""}['):
                     owner.pause_raw = False
                     owner.started.set()
                     if not owner.release.wait(60):
