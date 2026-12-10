@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 )
 
 // ImportSQLiteToPostgres copies a stopped SQLite authority into a fresh
@@ -339,26 +342,48 @@ func verifyPostgresImport(ctx context.Context, tx *sql.Tx, p *Postgres, contract
 	// PostgreSQL transaction. Memory remains bounded to a single window.
 	destinationHash := sha256.New()
 	encoder := json.NewEncoder(destinationHash)
-	var lastTenant, lastSource string
-	var lastStart int64 = -1
-	for i := range windows {
-		var row *sql.Row
-		if i == 0 {
-			row = tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` ORDER BY tenant,source_id,start_ms LIMIT 1`)
-		} else {
-			row = tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE (tenant,source_id,start_ms) > ($1,$2,$3) ORDER BY tenant,source_id,start_ms LIMIT 1`, lastTenant, lastSource, lastStart)
+	// The source hash follows SQLite's byte order of (tenant, source, start).
+	// The database collation may order text otherwise, so walk the streams in
+	// byte order here and let PostgreSQL order only the integer start.
+	var read uint64
+	for _, stream := range importStreams(contract) {
+		var lastStart int64 = -1
+		for {
+			row := tx.QueryRowContext(ctx, `SELECT id,tenant,source_id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms>$3 ORDER BY start_ms LIMIT 1`, stream[0], stream[1], lastStart)
+			window, _, err := readImportWindow(ctx, tx, row, p.table("packs"), "$1", contract)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if err := encoder.Encode(window); err != nil {
+				return err
+			}
+			lastStart = window.Start
+			read++
 		}
-		window, _, err := readImportWindow(ctx, tx, row, p.table("packs"), "$1", contract)
-		if err != nil {
-			return err
-		}
-		if err := encoder.Encode(window); err != nil {
-			return err
-		}
-		lastTenant, lastSource, lastStart = window.Tenant, window.SourceID, window.Start
+	}
+	if read != windows {
+		return errors.New("PostgreSQL import windows differ from SQLite source")
 	}
 	if !bytes.Equal(destinationHash.Sum(nil), expectedHash) {
 		return errors.New("PostgreSQL import window references differ from SQLite source")
 	}
 	return nil
+}
+
+// importStreams lists the contract's (tenant, source) pairs in byte order, the
+// order of SQLite's binary collation.
+func importStreams(contract Contract) [][2]string {
+	streams := make([][2]string, 0, len(contract.Tenants)*len(contract.Sources))
+	for _, tenant := range contract.Tenants {
+		for _, source := range contract.Sources {
+			streams = append(streams, [2]string{tenant, source.ID})
+		}
+	}
+	slices.SortFunc(streams, func(a, b [2]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
+	})
+	return streams
 }
