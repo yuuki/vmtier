@@ -83,6 +83,7 @@ type Config struct {
 	CacheBytes                                          int64    `json:"cache_bytes"`
 	MaxQueryBytes                                       int64    `json:"max_query_bytes"`
 	MaxPackBlocks                                       int      `json:"max_pack_blocks,omitempty"`
+	ArchiveNormalization                                string   `json:"archive_normalization,omitempty"`
 	QueryMemoryBytes                                    int64    `json:"query_memory_bytes,omitempty"`
 	age, retention, lateness, safety, window            time.Duration
 	archiveInterval                                     time.Duration
@@ -495,6 +496,9 @@ func (c *Config) validateBudgets() error {
 	if c.MaxPackBlocks < 0 || c.MaxPackBlocks > pack.DefaultLimits().MaxBlocks {
 		return errors.New("max_pack_blocks must be 0 (default) or 1..100000")
 	}
+	if _, ok := archiveNormalization(c.ArchiveNormalization); !ok {
+		return errors.New(`archive_normalization must be "lossless" (default) or "off"`)
+	}
 	limits := c.GatewayLimits()
 	if c.QueryMemoryBytes < 0 || limits.QueryMemoryBytes < limits.QueryWorkBytes || limits.QueryMemoryBytes > 8<<30 {
 		return errors.New("query_memory_bytes must cover max_query_bytes and be at most 8 GiB (defaults: 256 MiB shared, 128 MiB per query)")
@@ -557,7 +561,20 @@ func (c *Config) Archive(start, end int64) archive.Config {
 	for i, s := range c.Sources {
 		sources[i] = archive.Source{ID: s.ID, URL: s.URL}
 	}
-	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}}
+	normalization, _ := archiveNormalization(c.ArchiveNormalization)
+	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization}
+}
+
+// archiveNormalization maps the archive_normalization key to the stored form
+// of new windows (ADR 0021). An omitted key selects the lossless form.
+func archiveNormalization(value string) (archive.Normalization, bool) {
+	switch value {
+	case "", "lossless":
+		return archive.NormalizeLossless, true
+	case "off":
+		return archive.NormalizeOff, true
+	}
+	return archive.NormalizeLossless, false
 }
 func (c *Config) Retention() time.Duration { return c.retention }
 

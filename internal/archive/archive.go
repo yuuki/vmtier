@@ -28,6 +28,21 @@ type Source struct {
 	URL string `json:"url"`
 }
 
+// Normalization selects what the archiver stores of an exported window
+// (ADR 0021).
+type Normalization int
+
+const (
+	// NormalizeLossless, the default, stores only the samples that a query of
+	// the window can return: exported blocks are clipped to the window and
+	// deduplicated with the pinned VictoriaMetrics 1 ms semantics. A window
+	// whose normalized form cannot be built is archived as with NormalizeOff.
+	NormalizeLossless Normalization = iota
+	// NormalizeOff stores the exported native blocks unchanged, including
+	// replica copies and rows outside the window.
+	NormalizeOff
+)
+
 type Config struct {
 	Tenants                                        []string
 	Sources                                        []Source
@@ -39,6 +54,9 @@ type Config struct {
 	PackLimits                                     pack.Limits
 	// MaxSamples bounds verifier expansion independently from compressed pack size.
 	MaxSamples int
+	// Normalization selects the stored form of a window. It changes neither
+	// the verification against the source nor the publication protocol.
+	Normalization Normalization
 	// Memory optionally observes retained components during SQLite archiving.
 	Memory *MemoryStats
 	// Hook is for failure-injection tests. It is never enabled by the CLI.
@@ -50,6 +68,15 @@ type Result struct {
 	Entries          int    `json:"entries"`
 	Samples          uint64 `json:"samples"`
 	Bytes            int64  `json:"bytes"`
+	// SourceSamples counts the exported physical rows of the committed
+	// windows, and StoredSamples the rows of their published blocks.
+	SourceSamples uint64 `json:"source_samples"`
+	StoredSamples uint64 `json:"stored_samples"`
+	// NormalizedWindows counts the committed windows whose blocks are
+	// normalized. NormalizationFallbacks counts the attempts, committed or
+	// not, that fell back to the exported blocks.
+	NormalizedWindows      int `json:"normalized_windows"`
+	NormalizationFallbacks int `json:"normalization_fallbacks"`
 }
 
 // Validate checks the declared operational contract. LatenessEnforced is an
@@ -88,6 +115,9 @@ func (c Config) validateConfig() error {
 	}
 	if c.MaxSamples < 0 || c.MaxSamples > 10000000 {
 		return errors.New("max samples must be 0 (default) or 1..10000000")
+	}
+	if c.Normalization != NormalizeLossless && c.Normalization != NormalizeOff {
+		return errors.New("unknown archive normalization")
 	}
 	return nil
 }

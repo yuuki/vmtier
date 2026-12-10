@@ -30,13 +30,21 @@ type PreflightResult struct {
 	NativeInputBytes    int64            `json:"native_input_bytes"`
 	NativeRecords       int              `json:"native_records"`
 	PhysicalSamples     int              `json:"physical_samples"`
-	VerifiedSamples     uint64           `json:"verified_deduplicated_samples"`
-	UniqueSeries        int              `json:"unique_series"`
-	Blocks              int              `json:"blocks"`
-	DataBytes           int64            `json:"data_bytes"`
-	IndexBytes          int64            `json:"index_bytes"`
-	Packs               []PreflightPack  `json:"packs"`
-	ElapsedSeconds      float64          `json:"elapsed_seconds"`
+	// Normalization is "lossless" when the emitted packs hold clipped,
+	// deduplicated blocks, and "off" when they hold the exported blocks.
+	// NormalizationFallback reports that the window could not be normalized.
+	Normalization         string `json:"normalization"`
+	NormalizationFallback bool   `json:"normalization_fallback"`
+	// StoredSamples counts the rows of the emitted blocks, which the reader
+	// charges to a query that selects them.
+	StoredSamples   int             `json:"stored_samples"`
+	VerifiedSamples uint64          `json:"verified_deduplicated_samples"`
+	UniqueSeries    int             `json:"unique_series"`
+	Blocks          int             `json:"blocks"`
+	DataBytes       int64           `json:"data_bytes"`
+	IndexBytes      int64           `json:"index_bytes"`
+	Packs           []PreflightPack `json:"packs"`
+	ElapsedSeconds  float64         `json:"elapsed_seconds"`
 }
 
 type PreflightPack struct {
@@ -63,11 +71,22 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 		return out, err
 	}
 	tenant, _ := pack.ParseTenant(out.Tenant)
-	seriesKeys := map[string]bool{}
-	stats, samples, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, func(idx *pack.Index, data []byte) error {
-		return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits)
+	var seriesKeys map[string]bool
+	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, func() func(*pack.Index, []byte) error {
+		// Describe only the packs of the attempt that the service would publish.
+		seriesKeys = map[string]bool{}
+		out.Packs, out.Blocks, out.DataBytes, out.IndexBytes = []PreflightPack{}, 0, 0, 0
+		return func(idx *pack.Index, data []byte) error {
+			return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits)
+		}
 	})
+	stats, samples := build.stats, build.samples
 	out.NativeInputBytes, out.NativeRecords, out.PhysicalSamples = stats.NativeInputBytes, stats.Records, stats.PhysicalSamples
+	out.StoredSamples, out.NormalizationFallback = stats.StoredSamples, build.fallback
+	out.Normalization = "off"
+	if build.normalized {
+		out.Normalization = "lossless"
+	}
 	out.UniqueSeries = len(seriesKeys)
 	if buildErr != nil {
 		return out, buildErr

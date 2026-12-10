@@ -48,8 +48,18 @@ estimate. No coverage is published in either case.
   framing. `physical_samples` counts accepted native rows before interval clipping
   or deduplication, including replicas and rows outside the requested interval.
   `native_records` counts accepted native records.
+- `normalization` is the stored form of the observed packs: `lossless` for the
+  [normalized form](archive-packs.md#normalized-windows), `off` for the exported
+  blocks. `normalization_fallback: true` reports a window that the archiver
+  [did not normalize](archive-packs.md#normalized-windows); its packs then hold
+  the exported blocks.
+  `stored_samples` counts the rows in the packs: the samples in the normalized
+  form, and the rows of every block that reaches into the interval otherwise.
 - `data_bytes`/`index_bytes`, `blocks`, `unique_series`, and `packs` describe emitted
-  packs. Each pack has its own physical-row/series/block counts. A series repeated
+  packs. Each entry of `packs` has its own counts. Its field `physical_samples`
+  keeps its name but counts the rows stored in that pack, so in the normalized
+  form the entries add up to `stored_samples`, not to the top-level
+  `physical_samples`. A series repeated
   across packs contributes once to `unique_series`; pack series counts overlap.
 - `verified_deduplicated_samples` is populated only after independent verification
   succeeds. Empty verified windows have no packs and zero payload/index bytes.
@@ -74,9 +84,9 @@ go test -mod=vendor ./cmd/vmtier -run TestPreflightCommand -v
 ```
 
 The first successful report has `verified: true`, `unique_series: 1`,
-`physical_samples: 5`, `verified_deduplicated_samples: 3`, and one pack. The pinned
-fixture consumes 64 native input bytes and emits 29 data bytes plus a 527-byte
-index; the test prints the full report. The empty case reports zero packs. The
+`physical_samples: 5`, `stored_samples: 3`, `verified_deduplicated_samples: 3`, and
+one pack. The pinned fixture consumes 64 native input bytes and emits 25 data bytes
+plus a 527-byte index in the normalized form; the test prints the full report. The empty case reports zero packs. The
 `physical-limit` case deliberately supplies a one-sample verifier limit to the
 library and reports `verified: false` with a physical-sample limit error. The
 `record-limit` case supplies a one-byte pack limit, so a complete record cannot

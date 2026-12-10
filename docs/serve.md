@@ -97,6 +97,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `max_query_bytes` | Per-query read/decoded-work allowance in bytes; omitted or zero uses 128 MiB. Maximum 1 GiB, subject to the shared allowance below. This is not a process RSS limit. |
 | `query_memory_bytes` | Shared query work reservations; omitted or zero uses 256 MiB. Must cover one effective `max_query_bytes` reservation, at most 8 GiB. See [query work admission](#query-work-admission). |
 | `max_pack_blocks` | Optional per-pack block limit, 1–100,000; omitted or zero uses 100,000. Changes packing, not window capacity or the immutable contract. See [archive packing](archive-packs.md). |
+| `archive_normalization` | Stored form of newly archived windows: `"lossless"` (default when omitted) stores one row for each sample that a query can return; `"off"` stores the exported blocks unchanged. It does not change the results of queries, the pack format or the immutable contract. See [normalized windows](archive-packs.md#normalized-windows). |
 | `service.archive_interval`, `service.archive_timeout` | Default `30s` and `2m`; each accepts 10 ms through 24 hours. See [scheduling](#scheduling-and-publication). |
 | `cold_retention` | Optional; omitted keeps Cold data forever. Whole milliseconds greater than `hot_retention`, up to `876000h`. Requires `service.orphan_gc_interval` and a `service.orphan_gc_min_age` of at least `10m`. See [Cold retention](#cold-retention). |
 | `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. See [garbage collection](#garbage-collection). |
@@ -113,7 +114,7 @@ with a configuration the catalog does not cover fails. Shard topology behind a
 source URL must also stay fixed, although the gateway cannot detect a topology
 change.
 
-Cache/query budgets, `max_pack_blocks`, scheduling intervals, S3 limits, and S3 multipart thresholds can
+Cache/query budgets, `max_pack_blocks`, `archive_normalization`, scheduling intervals, S3 limits, and S3 multipart thresholds can
 change on restart. `hot_retention` and `safety_margin` are validated runtime
 settings rather than persisted contract fields; changes must still reflect the
 real Hot policy and leave enough time to archive and recover.
@@ -186,9 +187,12 @@ timeout only while retaining sufficient Hot retention headroom.
 The process publishes only after independent raw-data comparison and object
 verification. Publication and coverage update are one SQLite transaction per
 tenant/source/window. An empty verified window publishes zero pack references.
-Nonempty windows rotate into bounded packs between complete native records, while
-retaining one logical window. See [archive packing](archive-packs.md) for limits,
-cross-pack verification, and the `max_pack_blocks` setting. Restart resumes from
+Nonempty windows rotate into bounded packs between complete blocks, while
+retaining one logical window. By default a window is stored in the
+[normalized form](archive-packs.md#normalized-windows): one row for each sample
+that a query can return. See [archive packing](archive-packs.md) for limits,
+cross-pack verification, and the `max_pack_blocks` and `archive_normalization`
+settings. Restart resumes from
 committed coverage; uploaded but uncommitted objects remain as orphans until
 [garbage collection](#garbage-collection) deletes them.
 
@@ -342,13 +346,13 @@ results.
 
 | Allocation | Accounting and lifetime |
 | --- | --- |
-| Downloaded index/payload bytes and physical decoded timestamp/value pairs | Charged to the reader's per-query allowance, including cache hits and rows before clipping |
+| Downloaded index/payload bytes and physical decoded timestamp/value pairs | Charged to the reader's per-query allowance, including cache hits and rows before clipping. A [normalized window](archive-packs.md#normalized-windows) holds no row outside its interval and no replica copy, so its physical rows are its samples |
 | Parsed index and validation scratch | A structural estimate for the current parsed index is charged to query work, alongside pack/index limits (16 MiB encoded index, 10,000 series, 100,000 blocks by default); decoder scratch and allocator overhead still require measured headroom |
 | Materialized sample results | Physical rows, copied native names and block bookkeeping are charged before payload reads; the reservation remains through iterator close/deadline and the gateway also enforces response, block, and series limits |
 | Metadata results | Reservation covers conversion; the pinned upstream API returns slices without a serialization-completion callback, so serialization occurs after release under the RPC concurrency limit |
 | Immutable cache | Independent `cache_bytes` allowance, up to 256 MiB; shared between admitted queries |
 | Shared cache-miss flights | Independently capped at 16 flights without a wait queue; include canceled downloads still unwinding and their transient buffers when measuring combined memory |
-| Archive verifier and pack buffers | Independent bounded single-window pipeline; not charged to query admission |
+| Archive normalizer, verifier and pack buffers | Independent bounded single-window pipeline; not charged to query admission |
 | Runtime/HTTP/RPC/SQLite buffers and allocator retention | Additional process memory; observe RSS alongside logical counters |
 
 The metrics `vmtier_query_memory_limit_bytes`, `vmtier_query_work_bytes`, and
@@ -420,6 +424,8 @@ vmselect fans out to both storage nodes and partial responses are disabled.
 | --- | --- |
 | `vmtier_archive_passes_total`, `vmtier_archive_failed_passes_total` | Scheduler attempts and passes containing errors |
 | `vmtier_archive_committed_windows_total`, `vmtier_archive_samples_total`, `vmtier_archive_bytes_total` | Successful publication work in this process |
+| `vmtier_archive_source_samples_total`, `vmtier_archive_stored_samples_total` | Rows that the source exported for the committed windows, and rows that their packs hold. The ratio is the amplification that [normalization](archive-packs.md#normalized-windows) removed; with `archive_normalization: "off"` the stored rows are the exported rows of every block that reaches into its window |
+| `vmtier_archive_normalized_windows_total`, `vmtier_archive_normalization_fallbacks_total` | Windows committed in the normalized form, and attempts in which the archiver [did not normalize](archive-packs.md#normalized-windows) a window and archived its exported blocks unchanged. The second counter counts each attempt, also one that fails afterwards and is retried |
 | `vmtier_archive_last_commit_timestamp_seconds` | Last commit observed by this process; zero before one occurs |
 | `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source |
 | `vmtier_catalog_generation` | Current persisted generation |

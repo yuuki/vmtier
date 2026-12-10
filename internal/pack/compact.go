@@ -121,6 +121,8 @@ func BuildCompactedPacks(tenant Tenant, start, end int64, series []CompactedSeri
 			if err := rot.place(item.key, item.series.Labels, item.series.NativeName, blk.payload, blk.ref); err != nil {
 				return stats, err
 			}
+			stats.StoredSamples += blk.ref.Rows
+			stats.StoredBlocks++
 		}
 	}
 	if err := rot.flush(); err != nil {
@@ -172,7 +174,7 @@ func validateCompactedSamples(start, end int64, samples []DecimalSample) error {
 		}
 		f := s.Float64()
 		if math.IsNaN(f) && !decimal.IsStaleNaN(f) {
-			return errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
+			return errOrdinaryNaN
 		}
 	}
 	return nil
@@ -183,47 +185,89 @@ type encodedPortableBlock struct {
 	ref     BlockRef
 }
 
+// errBlockBudget reports that a series needs more blocks than its caller
+// allows.
+var errBlockBudget = errors.New("series needs more lossless blocks than allowed")
+
 // encodeCompactedBlocks encodes one series' ordered samples into portable
-// blocks of at most maxCompactedBlockRows rows and maxBlockBytes bytes. Any
-// chunk whose decimal calibration would round a sample or exceed maxBlockBytes
-// is split until every decoded sample matches bit-for-bit.
+// blocks of at most maxCompactedBlockRows rows and maxBlockBytes bytes, in
+// which every decoded sample matches bit-for-bit.
 func encodeCompactedBlocks(samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
+	return encodeLosslessBlocks(samples, maxBlockBytes, 0)
+}
+
+// encodeLosslessBlocks gives each block the longest run of samples that one
+// VM decimal scale and maxBlockBytes can hold without loss, so that a series
+// is split only where its samples force a split. With maxBlocks above zero it
+// returns errBlockBudget instead of a result of more blocks.
+func encodeLosslessBlocks(samples []DecimalSample, maxBlockBytes int64, maxBlocks int) ([]encodedPortableBlock, error) {
 	var out []encodedPortableBlock
-	for lo := 0; lo < len(samples); lo += maxCompactedBlockRows {
-		hi := min(lo+maxCompactedBlockRows, len(samples))
-		var err error
-		out, err = appendLosslessPortableBlocks(out, samples[lo:hi], maxBlockBytes)
+	for len(samples) > 0 {
+		if maxBlocks > 0 && len(out) >= maxBlocks {
+			return nil, errBlockBudget
+		}
+		n := min(len(samples), maxCompactedBlockRows)
+		payload, ok, err := tryEncodePortableBlock(samples[:n], maxBlockBytes)
 		if err != nil {
 			return nil, err
 		}
+		if !ok {
+			if payload, n, err = longestLosslessPrefix(samples[:n], maxBlockBytes); err != nil {
+				return nil, err
+			}
+		}
+		ref := BlockRef{
+			Length:       int64(len(payload)),
+			MinTimestamp: samples[0].Timestamp,
+			MaxTimestamp: samples[n-1].Timestamp,
+			Rows:         n,
+			SHA256:       Sum(payload),
+		}
+		out = append(out, encodedPortableBlock{payload: payload, ref: ref})
+		samples = samples[n:]
 	}
 	return out, nil
 }
 
-func appendLosslessPortableBlocks(out []encodedPortableBlock, samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
-	payload, ok, err := tryEncodePortableBlock(samples, maxBlockBytes)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		ref := BlockRef{
-			Length:       int64(len(payload)),
-			MinTimestamp: samples[0].Timestamp,
-			MaxTimestamp: samples[len(samples)-1].Timestamp,
-			Rows:         len(samples),
-			SHA256:       Sum(payload),
+// longestLosslessPrefix encodes a prefix of samples, which do not fit one
+// block as a whole. It doubles the prefix until one fails and then searches
+// between the last success and that failure, so its cost follows the length
+// of the block that it returns. The prefix is the longest one when every
+// prefix of a prefix that fits also fits; in any case its encoding is
+// verified.
+func longestLosslessPrefix(samples []DecimalSample, maxBlockBytes int64) ([]byte, int, error) {
+	var best []byte
+	good, bad := 0, len(samples)
+	try := func(n int) (bool, error) {
+		payload, ok, err := tryEncodePortableBlock(samples[:n], maxBlockBytes)
+		if err != nil {
+			return false, err
 		}
-		return append(out, encodedPortableBlock{payload: payload, ref: ref}), nil
+		if ok {
+			best, good = payload, n
+		} else {
+			bad = n
+		}
+		return ok, nil
 	}
-	if len(samples) <= 1 {
-		return nil, errors.New("single sample cannot be encoded losslessly within block limits")
+	for n := 1; n < bad; n *= 2 {
+		ok, err := try(n)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !ok {
+			break
+		}
 	}
-	mid := len(samples) / 2
-	out, err = appendLosslessPortableBlocks(out, samples[:mid], maxBlockBytes)
-	if err != nil {
-		return nil, err
+	for bad-good > 1 {
+		if _, err := try(good + (bad-good)/2); err != nil {
+			return nil, 0, err
+		}
 	}
-	return appendLosslessPortableBlocks(out, samples[mid:], maxBlockBytes)
+	if good == 0 {
+		return nil, 0, errors.New("single sample cannot be encoded losslessly within block limits")
+	}
+	return best, good, nil
 }
 
 // tryEncodePortableBlock calibrates samples onto a single VM decimal scale,
@@ -275,9 +319,6 @@ func tryEncodePortableBlock(samples []DecimalSample, maxBlockBytes int64) ([]byt
 func sameCompactedValue(a, b float64) bool {
 	if math.IsNaN(a) || math.IsNaN(b) {
 		return decimal.IsStaleNaN(a) && decimal.IsStaleNaN(b)
-	}
-	if a == 0 && b == 0 {
-		return true
 	}
 	return math.Float64bits(a) == math.Float64bits(b)
 }

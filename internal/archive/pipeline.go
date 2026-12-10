@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/objectstore"
@@ -40,33 +41,76 @@ func newPackLedgerHooks(ledger catalog.ObjectLedger, tenant string) packLedgerHo
 	return hooks
 }
 
-func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger catalog.ObjectLedger, cfg Config, source Source, tenant pack.Tenant, start, end int64) ([]catalog.PackRef, uint64, error) {
-	refs := []catalog.PackRef{}
+func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger catalog.ObjectLedger, cfg Config, source Source, tenant pack.Tenant, start, end int64) ([]catalog.PackRef, windowBuild, error) {
+	var refs []catalog.PackRef
 	hooks := newPackLedgerHooks(ledger, tenant.String())
-	_, total, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, func(idx *pack.Index, data []byte) error {
-		ref, err := uploadPack(ctx, blobs, hooks, cfg, idx, data)
-		if err != nil {
-			return err
+	build, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, func() func(*pack.Index, []byte) error {
+		// The packs that a failed normalized attempt staged stay unreferenced.
+		refs = []catalog.PackRef{}
+		return func(idx *pack.Index, data []byte) error {
+			ref, err := uploadPack(ctx, blobs, hooks, cfg, idx, data)
+			if err != nil {
+				return err
+			}
+			refs = append(refs, ref)
+			return nil
 		}
-		refs = append(refs, ref)
-		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, build, err
 	}
-	return refs, total, nil
+	return refs, build, nil
 }
 
-func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, emit func(*pack.Index, []byte) error) (pack.BuildStats, uint64, error) {
-	var stats pack.BuildStats
+// windowBuild describes the verified packs of one window.
+type windowBuild struct {
+	stats pack.BuildStats
+	// samples counts the deduplicated samples that the source confirmed.
+	samples uint64
+	// normalized reports that the packs hold clipped, deduplicated blocks.
+	normalized bool
+	// fallback reports that normalization was attempted first and failed
+	// with pack.ErrNotNormalizable.
+	fallback bool
+}
+
+// buildVerifiedPacks builds and verifies the packs of one window. attempt
+// starts an attempt and returns its pack callback. With normalization, a
+// window that the builder does not normalize is exported again and archived
+// with its exported blocks unchanged, so that an unusual window does not stop
+// the coverage of its stream (ADR 0021). The builder decides that before it
+// emits a pack, so the first attempt has staged nothing. Every other failure
+// fails the window.
+func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, attempt func() func(*pack.Index, []byte) error) (windowBuild, error) {
+	if cfg.Normalization == NormalizeOff {
+		return buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
+	}
+	build, err := buildWindow(ctx, cfg, source, tenant, start, end, true, attempt())
+	if !errors.Is(err, pack.ErrNotNormalizable) {
+		return build, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return build, ctxErr
+	}
+	slog.Warn("archive window is not normalizable; archiving its exported blocks unchanged", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "error", err)
+	build, err = buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
+	build.fallback = true
+	return build, err
+}
+
+// buildWindow exports one window, builds its packs in the selected form and
+// runs the independent checks against the source on the samples that the
+// packs hold.
+func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, normalize bool, emit func(*pack.Index, []byte) error) (windowBuild, error) {
+	build := windowBuild{normalized: normalize}
 	resp, err := openNativeExport(ctx, cfg, source, tenant, start, end)
 	if err != nil {
-		return stats, 0, err
+		return build, err
 	}
 	defer resp.Body.Close()
 	verifier := newWindowVerifier(cfg.Memory, start, end)
 	defer cfg.Memory.setVerifier(0)
-	stats, err = pack.BuildPacksMeasured(contextReader{ctx, resp.Body}, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, func(idx *pack.Index, data []byte) error {
+	verified := func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -74,16 +118,38 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 			return err
 		}
 		return emit(idx, data)
-	})
+	}
+	body := contextReader{ctx, resp.Body}
+	if normalize {
+		defer cfg.Memory.setNormalizer(0)
+		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, cfg.Memory.setNormalizer, verified)
+	} else {
+		build.stats, err = pack.BuildPacksMeasured(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, verified)
+	}
 	if err != nil {
-		return stats, 0, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
+		return build, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
 	verifier.deduplicate()
-	total, err := verifySamples(ctx, cfg, source, tenant, start, end, verifier.samples)
+	build.samples, err = verifySamples(ctx, cfg, source, tenant, start, end, verifier.samples)
 	if err != nil {
-		return stats, 0, err
+		return build, err
 	}
-	return stats, total, nil
+	if normalize {
+		if err := checkNormalizedRows(build.stats.StoredSamples, build.samples); err != nil {
+			return build, fmt.Errorf("tenant %s source %s: %w", tenant.String(), source.ID, err)
+		}
+	}
+	return build, nil
+}
+
+// checkNormalizedRows fails a normalized window whose packs do not hold
+// exactly the samples that the source confirmed: a row outside the window or
+// a second row of one timestamp is a defect.
+func checkNormalizedRows(stored int, confirmed uint64) error {
+	if stored < 0 || uint64(stored) != confirmed {
+		return fmt.Errorf("normalized packs hold %d rows, but the source confirmed %d samples", stored, confirmed)
+	}
+	return nil
 }
 
 // windowVerifier collects the samples that the packs of one window hold, as
