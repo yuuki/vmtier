@@ -105,7 +105,7 @@ type leaseLostPassRunner struct{ calls atomic.Int64 }
 
 func (r *leaseLostPassRunner) RunPass(ctx context.Context, now time.Time) (*archive.Result, error) {
 	r.calls.Add(1)
-	return &archive.Result{CommittedWindows: 2, Samples: 7, Bytes: 30}, errors.Join(errors.New("stream failed"), catalog.ErrLeaseLost)
+	return &archive.Result{CommittedWindows: 2, Samples: 7, Bytes: 30, SourceSamples: 9, StoredSamples: 7, NormalizedWindows: 1, NormalizationFallbacks: 1}, errors.Join(errors.New("stream failed"), catalog.ErrLeaseLost)
 }
 
 // A pass can commit windows for some streams before it loses the lease on a
@@ -130,6 +130,9 @@ func TestArchiveLoopCountsWindowsCommittedBeforeLeaseLoss(t *testing.T) {
 	}
 	if stats.windows.Load() != 2 || stats.samples.Load() != 7 || stats.bytes.Load() != 30 {
 		t.Fatalf("committed windows not counted: windows=%d samples=%d bytes=%d", stats.windows.Load(), stats.samples.Load(), stats.bytes.Load())
+	}
+	if stats.sourceSamples.Load() != 9 || stats.storedSamples.Load() != 7 || stats.normalizedWindows.Load() != 1 || stats.normalizationFallbacks.Load() != 1 {
+		t.Fatalf("normalization not counted: source=%d stored=%d normalized=%d fallbacks=%d", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
 	}
 	if stats.lastCommit.Load() < before {
 		t.Fatalf("last commit time not recorded: %d", stats.lastCommit.Load())
