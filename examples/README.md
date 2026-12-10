@@ -13,11 +13,13 @@ before initialization; optional pack and query limits are described in the
 | [serve-postgres.json](serve-postgres.json) | PostgreSQL `vmtier serve` | Shared Sakura S3 endpoint with aggregate request limits |
 | [ha/](ha/README.md) | PostgreSQL service and redundant Cold endpoint example | Shared S3 endpoint with a fixed maximum client count |
 | [ingress/](ingress/README.md) | Operator bounded-lateness `remote_write` gate and read-only HAProxy query boundary | Enforces `L` before Hot and blocks imports/mutations outside `vmtier` |
-| [systemd/](systemd/vmtier.service) | Hardened systemd unit and environment file for `vmtier serve` from a release archive | Either; credentials in `vmtier.env` |
+| [systemd/](systemd/vmtier.service) | Hardened systemd unit and environment file for `vmtier serve` from a release archive or package | Either; credentials in `vmtier.env` |
 
 Release archives include `serve-sakura.json`, `serve-postgres.json`, and the
-`systemd/` files; [install a release archive](../docs/getting-started.md#install-a-release-archive)
-shows where each goes. The unit's sandbox was checked under systemd 252
+`systemd/` files. Release packages install the same files below
+`/usr/share/doc/vmtier/examples/`. [install a release archive](../docs/getting-started.md#install-a-release-archive)
+and [install a Linux package](../docs/getting-started.md#install-a-linux-package)
+show where each goes. The unit's sandbox was checked under systemd 252
 ([release validation](../docs/release-validation.md#systemd-deployment-example)).
 
 For SQLite, copy `serve-sakura.json` to your own configuration file

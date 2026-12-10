@@ -616,10 +616,13 @@ The `test` workflow's `release-check` job builds two release snapshots of the
 pushed commit in the pinned builder. The first also runs `go test` with release
 tags and static musl linking. Each build checks the linked modules, their license
 digests, and the embedded C library versions against `release/licenses.json`. The
-job requires identical file hashes and `SHA256SUMS`, then runs the archive smoke
-test. That test checks the exact asset set, static linking, the presence of every
-recorded notice, `vmtier version`, and SQLite catalog initialization in the static
-binary. The job uploads the snapshot as `release-snapshot`. The `security`
+job requires identical file hashes and `SHA256SUMS`, then runs the smoke test on
+the archive and its `.deb` and `.rpm` packages. That test checks the exact asset
+set, static linking, the presence of every recorded notice, `vmtier version`, and
+SQLite catalog initialization in the static binary. It also installs each package
+into an empty root with `dpkg` and reads the `.rpm` with `rpm`, and it requires
+the same binary and documents as the archive. The job uploads the snapshot as
+`release-snapshot`. The `security`
 workflow runs `make vulncheck` (govulncheck) and CodeQL for Go and Python on
 every push and weekly. Its `workflows` job runs `make lint-actions`: actionlint
 and zizmor over `.github/`, including zizmor's online audits. The `test`

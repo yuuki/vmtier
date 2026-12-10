@@ -35,7 +35,9 @@ compiler, or shared libraries. Download every asset of one release into an empty
 directory, [verify them](releasing.md#verify-a-release-archive), and read that
 release's [support scope](releasing.md#support-scope); a pre-release such as
 `v0.1.0-rc.4` is not production-supported. Stock VictoriaMetrics, S3, and the
-query frontend come from your existing deployment.
+query frontend come from your existing deployment. Debian, Ubuntu, RHEL, and
+Fedora users can install the package assets instead; see
+[install a Linux package](#install-a-linux-package).
 
 As root, install the binary, a service user, the configuration templates, and
 the [example systemd unit](../examples/systemd/vmtier.service) from the archive:
@@ -74,6 +76,42 @@ restore, which take the same lock. A local object store outside `/var/lib/vmtier
 start from `examples/serve-postgres.json`, set the variable named by
 `catalog.dsn_env` in the environment file, and run the same `catalog init`
 with that variable set. Then [connect the query frontend](#connect-the-query-frontend).
+
+## Install a Linux package
+
+The `.deb` and `.rpm` assets of a release hold the same static binary as the
+archive. Download them into an empty directory, [verify them](releasing.md#verify-a-release-archive),
+and read the release's [support scope](releasing.md#support-scope). Then install
+the package with your system's package manager. On Debian or Ubuntu:
+
+```sh
+sudo apt-get install ./vmtier-VERSION-linux-amd64.deb
+```
+
+On RHEL, Fedora, or a compatible system:
+
+```sh
+sudo dnf install ./vmtier-VERSION-linux-amd64.rpm
+```
+
+The package installs the binary as `/usr/bin/vmtier` and the release's documents
+and examples below `/usr/share/doc/vmtier`. It creates no service user, no
+configuration, and no service. Follow [install a release archive](#install-a-release-archive)
+from its service-user step, with these changes:
+
+- Use `/usr/bin/vmtier` instead of `/usr/local/bin/vmtier`. Skip the `install`
+  line for the binary.
+- Take the configuration templates from `/usr/share/doc/vmtier/examples/`.
+- Install the unit with its path changed to the packaged binary:
+
+  ```sh
+  sed 's#/usr/local/bin/vmtier#/usr/bin/vmtier#' \
+    /usr/share/doc/vmtier/examples/systemd/vmtier.service > /etc/systemd/system/vmtier.service
+  ```
+
+Removing the package with `apt-get remove vmtier` or `dnf remove vmtier` keeps
+`/etc/vmtier` and `/var/lib/vmtier`. Remove those directories yourself when you
+no longer need them.
 
 ## Run a disposable demo
 

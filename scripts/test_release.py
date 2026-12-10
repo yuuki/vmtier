@@ -1,6 +1,7 @@
 """Release packaging checks that run without Docker or a Go toolchain."""
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -184,9 +185,10 @@ class FileTest(unittest.TestCase):
         dist = self.root / name
         dist.mkdir()
         base = 'vmtier-v0.1.0-linux-amd64'
-        for suffix in ('.tar.gz', '.build.json', '.cdx.json'):
+        suffixes = ('.tar.gz', '.build.json', '.cdx.json', *release.PACKAGE_SUFFIXES)
+        for suffix in suffixes:
             (dist / f'{base}{suffix}').write_bytes(suffix.encode())
-        release.write_checksums(dist, [f'{base}{s}' for s in ('.tar.gz', '.build.json', '.cdx.json')])
+        release.write_checksums(dist, [f'{base}{s}' for s in suffixes])
         return dist, base
 
     def test_verify_requires_exact_files_and_matching_hashes(self):
@@ -263,9 +265,12 @@ class FileTest(unittest.TestCase):
         base = release.artifact_base(version)
         (dist / f'{base}.tar.gz').write_bytes(b'archive')
         (dist / f'{base}.cdx.json').write_text('{}')
+        (dist / f'{base}.deb').write_bytes(b'deb')
+        (dist / f'{base}.rpm').write_bytes(b'rpm')
         release.write_json(dist / f'{base}.build.json', {'version': version, 'commit': 'c' * 40,
                                                          'binary': {'sha256': 'b' * 64}})
-        release.write_checksums(dist, [f'{base}{s}' for s in ('.tar.gz', '.build.json', '.cdx.json')])
+        release.write_checksums(dist, [f'{base}{s}' for s in ('.tar.gz', '.build.json', '.cdx.json',
+                                                              *release.PACKAGE_SUFFIXES)])
         with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
             release.notes(mock.Mock(dist=str(dist)))
         return out.getvalue()
@@ -276,7 +281,95 @@ class FileTest(unittest.TestCase):
         self.assertIn(f"blob/{'c' * 40}/docs/releasing.md#support-scope", candidate)
         self.assertIn(f"blob/{'c' * 40}/docs/evidence.md", candidate)
         self.assertIn('--source-ref refs/tags/v0.1.0-rc.1', candidate)
+        self.assertIn(f"blob/{'c' * 40}/docs/getting-started.md#install-a-linux-package", candidate)
         self.assertNotIn('pre-release', self.release_notes('v0.1.0'))
+
+
+PACKAGE_TOOLS = ('dpkg', 'dpkg-deb', 'rpm', 'rpm2cpio', 'cpio')
+
+
+class LinuxPackageTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.stage = self.root / 'stage'
+        (self.stage / 'licenses' / 'github.com' / 'x').mkdir(parents=True)
+        (self.stage / 'examples' / 'systemd').mkdir(parents=True)
+        (self.stage / 'vmtier').write_bytes(b'\x7fELF-binary')
+        (self.stage / 'vmtier').chmod(0o700)
+        (self.stage / 'LICENSE').write_text('license\n')
+        (self.stage / 'licenses' / 'github.com' / 'x' / 'LICENSE').write_text('nested\n')
+        # Longer than 100 characters: tar headers for such names must be ones dpkg accepts.
+        deep = self.stage / 'licenses' / ('long-module-path-' * 4) / ('nested-directory-' * 4)
+        deep.mkdir(parents=True)
+        (deep / 'LICENSE').write_text('deep license\n')
+        (self.stage / 'examples' / 'systemd' / 'vmtier.env').write_text('AWS_ACCESS_KEY_ID=placeholder\n')
+
+    def archive(self, stage, name):
+        """Extract a tar.gz made from stage the way the release does; return the top-level directory."""
+        base = release.artifact_base('v0.1.0')
+        tar = self.root / f'{name}.tar.gz'
+        release.deterministic_tar_gz(stage, base, tar, 1794018042)
+        extract = self.root / f'{name}-extract'
+        with tarfile.open(tar) as archive:
+            archive.extractall(extract, filter='data')
+        return extract / base
+
+    def test_versions_sort_pre_releases_before_their_release(self):
+        cases = {'v0.1.0': '0.1.0', 'v0.1.0-rc.3': '0.1.0~rc.3', 'v0.0.0-dev.g29cb29ebcf2e': '0.0.0~dev.g29cb29ebcf2e',
+                 'v0.1.0-rc-1': '0.1.0~rc.1'}
+        for tag, expected in cases.items():
+            self.assertEqual(release.linux_package_version(tag), expected)
+        with self.assertRaises(release.ReleaseError):
+            release.linux_package_version('0.1.0')
+
+    def test_binary_goes_to_bin_and_documents_below_the_doc_directory(self):
+        entries = dict(release.package_entries(self.stage))
+        self.assertEqual(entries['usr/bin/vmtier'], (self.stage / 'vmtier', 0o755))
+        self.assertEqual(entries['usr/share/doc/vmtier/LICENSE'][1], 0o644)
+        self.assertEqual(entries['usr/share/doc/vmtier/licenses/github.com/x'], (None, 0o755))
+        self.assertEqual(release.ancestors('usr/share/doc/vmtier/LICENSE'),
+                         ['usr', 'usr/share', 'usr/share/doc', 'usr/share/doc/vmtier'])
+
+    def test_packages_do_not_depend_on_file_times_or_owners(self):
+        outputs = []
+        for run in ('a', 'b'):
+            if run == 'b':
+                for path in self.stage.rglob('*'):
+                    os.utime(path, (1, 1))
+                (self.stage / 'LICENSE').chmod(0o600)
+                (self.stage / 'vmtier').chmod(0o755)
+            dist = self.root / f'packages-{run}'
+            dist.mkdir()
+            names = release.write_linux_packages(dist, 'vmtier-v0.1.0-linux-amd64', 'v0.1.0', self.stage, 1794018042)
+            self.assertEqual(names, ['vmtier-v0.1.0-linux-amd64.deb', 'vmtier-v0.1.0-linux-amd64.rpm'])
+            outputs.append([(dist / name).read_bytes() for name in names])
+        self.assertEqual(outputs[0], outputs[1])
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in PACKAGE_TOOLS), 'needs the dpkg and rpm tools')
+    def test_dpkg_and_rpm_read_the_packages_and_match_the_archive(self):
+        base = release.artifact_base('v0.1.0')
+        dist = self.root / 'dist'
+        dist.mkdir()
+        release.write_linux_packages(dist, base, 'v0.1.0', self.stage, 1794018042)
+        archive_root = self.archive(self.stage, 'good')
+        work = self.root / 'work-good'
+        work.mkdir()
+        release.check_linux_packages(dist, base, archive_root, {'version': 'v0.1.0'}, work)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in PACKAGE_TOOLS), 'needs the dpkg and rpm tools')
+    def test_packages_that_differ_from_the_archive_are_rejected(self):
+        base = release.artifact_base('v0.1.0')
+        dist = self.root / 'dist'
+        dist.mkdir()
+        release.write_linux_packages(dist, base, 'v0.1.0', self.stage, 1794018042)
+        (self.stage / 'LICENSE').write_text('changed license\n')
+        archive_root = self.archive(self.stage, 'changed')
+        work = self.root / 'work-changed'
+        work.mkdir()
+        with self.assertRaisesRegex(release.ReleaseError, 'differ from the archive'):
+            release.check_linux_packages(dist, base, archive_root, {'version': 'v0.1.0'}, work)
 
 
 class SBOMTest(unittest.TestCase):

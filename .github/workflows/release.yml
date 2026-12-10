@@ -1,7 +1,8 @@
 name: release
-# A pushed version tag builds the archive twice on separate runners, requires
-# identical checksums, qualifies the packaged binary with the stock-VM suites,
-# attests provenance and the SBOM, and saves a draft release. Publishing the
+# A pushed version tag builds the archive and its .deb and .rpm packages twice on
+# separate runners, requires identical checksums, qualifies the packaged binary
+# with the stock-VM suites, attests provenance and the SBOM of each package, and
+# saves a draft release. Publishing the
 # draft is a separate maintainer action (docs/releasing.md). workflow_dispatch
 # runs the same gates without attesting or creating a release.
 #
@@ -52,7 +53,9 @@ jobs:
           # Unit tests use the release libc and linker mode; they do not change outputs.
           if [[ "$ATTEMPT" == first ]]; then args+=(--unit-tests); fi
           python scripts/release.py build --output dist "${args[@]}"
-      - name: Smoke-test packaged binary
+      - name: Install rpm tools for the package checks
+        run: sudo apt-get update && sudo apt-get install -y rpm cpio
+      - name: Smoke-test packaged binary and packages
         run: python scripts/release.py smoke dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,6 +133,8 @@ jobs:
           path: dist
       - name: Build unmodified stock VM for differential suites
         run: make bootstrap stock
+      - name: Install rpm tools for the package checks
+        run: sudo apt-get update && sudo apt-get install -y rpm cpio
       - name: Install the verified release binary as .bin/vmtier
         run: python scripts/release.py smoke dist --install-to .bin/vmtier
       - name: Scan the release binary for known vulnerabilities
@@ -189,6 +194,8 @@ jobs:
           python scripts/release.py verify dist --sums-sha256 "$SUMS"
           base="vmtier-${TAG}-linux-amd64"
           test -f "dist/${base}.tar.gz"
+          test -f "dist/${base}.deb"
+          test -f "dist/${base}.rpm"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -198,6 +205,16 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/${{ steps.dist.outputs.base }}.tar.gz
+          sbom-path: dist/${{ steps.dist.outputs.base }}.cdx.json
+      - name: Attest SBOM of the Debian package
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/${{ steps.dist.outputs.base }}.deb
+          sbom-path: dist/${{ steps.dist.outputs.base }}.cdx.json
+      - name: Attest SBOM of the RPM package
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/${{ steps.dist.outputs.base }}.rpm
           sbom-path: dist/${{ steps.dist.outputs.base }}.cdx.json
       - name: Create draft release
         env:

@@ -11,6 +11,7 @@ tests; older VM revisions do not qualify the current dependency set.
 | --- | --- |
 | Build, try a disposable demo, or connect an existing cluster | [Getting started](getting-started.md) |
 | Install a release archive as a systemd service | [Install a release archive](getting-started.md#install-a-release-archive) |
+| Install a Debian or RPM package of a release | [Install a Linux package](getting-started.md#install-a-linux-package) |
 | Choose a configuration template and supply deployment values | [Configuration examples](../examples/README.md) |
 | Understand scheduling, ownership, request limits, and health | [SQLite service](serve.md) or [PostgreSQL service](postgres-catalog.md) |
 | Deploy multiple gateways and a fenced archiver | [HA deployment](ha-deployment.md) |
@@ -43,6 +44,7 @@ tests; older VM revisions do not qualify the current dependency set.
   [first-release scope](adr/0003-first-release-scope.md),
   [PostgreSQL HA](adr/0004-postgresql-catalog.md),
   [release artifacts](adr/0005-release-artifacts.md),
+  [Linux packages](adr/0022-linux-packages.md),
   [orphan garbage collection](adr/0006-orphan-garbage-collection.md),
   [Cold retention](adr/0007-cold-retention.md),
   [adding tenants and sources](adr/0008-adding-streams.md),
