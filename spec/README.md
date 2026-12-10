@@ -31,6 +31,7 @@ interleaving of two archivers over a few windows while:
 | `ledger`, the recording in `StartAttempt` | `RecordPendingObjects` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), called by `uploadPack` before its PUT |
 | `Publish` | `publishWindow`, `consumePending`, `writePublication`, `reserveObjectKey` in [`internal/catalog/postgres.go`](../internal/catalog/postgres.go) |
 | `StartCompact`, `CompactCommit` | `Compactor.RunPass` in [`internal/archive/compact.go`](../internal/archive/compact.go) and `CompactWindows` in [`internal/catalog/postgres_compact.go`](../internal/catalog/postgres_compact.go) |
+| `StartBackfill` (commits through `CompactCommit`) | `Backfiller.Run` in [`internal/archive/backfill.go`](../internal/archive/backfill.go) and `BackfillWindow` in [`internal/catalog/postgres_compact.go`](../internal/catalog/postgres_compact.go) |
 | `Retire`, `origin`, `retired` | `RetireWindows` in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go), driven by `Collector.retire` in [`internal/archive/gc.go`](../internal/archive/gc.go) |
 | `gc`, `GcClaim`, `GcAbort`, `GcDelete`, `GcForget`, `GcAbandon` | `Collector.RunPass` in [`internal/archive/gc.go`](../internal/archive/gc.go): `ClaimUnpublishedObjectsWithUploads`, then `AbortMultipartUpload` (if recorded) and `Delete` as separate S3 calls from the collector's memory, then `ForgetDeletedObjects`; a failed abort/deletion (`DeferClaimedObjects`) or a crash abandons the key, which stays claimed. Ledger calls in [`internal/catalog/postgres_pending.go`](../internal/catalog/postgres_pending.go) |
 | `strays` | Uploads that land after their key stopped being pending: acknowledged late orphans |
@@ -40,7 +41,11 @@ A window span is a triple `<<stream, idx, end>>` and its verified content is
 the same triple: export/compaction and verification yield the same samples
 whenever they succeed, which the model takes as given. The publication digest
 covers the pack references, so two publications or compactions of a span are
-equal if and only if their keys are. Each span has one pack.
+equal if and only if their keys are. Each span has one pack. A backfill
+replaces a span with a pack that holds its samples and added ones; the model
+gives both packs the same content, so it checks the protocol of the
+replacement, not that the union keeps every stored sample (the Go tests of
+`internal/archive/backfill_test.go` check that).
 
 ## Properties
 
@@ -54,7 +59,7 @@ equal if and only if their keys are. Each span has one pack.
 | `MultipartUploadsAccounted` | Every incomplete multipart upload holding uploaded parts is durably recorded with its upload ID in the ledger, so garbage collection can abort it after a crash. |
 | `MonotoneFencing` | No publication or compaction commits after one made with a newer fencing token. |
 | `TokensUnique` | A fencing token is handed to one owner only. |
-| `WindowsAppendOnly` | Published spans leave only by atomic compaction replacement or Cold retention, which moves the stream's start past them and never back. |
+| `WindowsAppendOnly` | Published spans leave only by atomic compaction replacement, by a backfill's atomic replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past them and never back. |
 | `ReferencedObjectsImmutable` | An object never changes once the catalog references it. |
 
 ## Configurations
@@ -73,6 +78,9 @@ the model does not pass vacuously.
 | `VmtierPublication_CompactReplay.cfg` | pass | Window compaction with lost database replies, idempotent replay, Cold retention, and garbage collection. |
 | `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | Without lease fencing, a stale leader publishes or compacts after its successor committed, caught even when compaction removes earlier rows from `windows`. |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | Compaction that does not record superseded source keys in the ledger leaks them permanently. |
+| `VmtierPublication_Backfill.cfg` | pass | An administrator's backfill racing publication, compaction, two-archiver lease fencing, lost replies, and Cold retention. |
+| `VmtierPublication_BackfillReplay.cfg` | pass | Backfill with lost database replies, idempotent replay, compaction, Cold retention, and garbage collection. |
+| `VmtierPublication_BackfillUnrecorded.cfg` | `StoredObjectsAccounted` violated | A backfill of the only window that does not record the superseded key in the ledger leaks its object permanently. |
 | `VmtierPublication_Multipart.cfg` | pass | S3 multipart upload with durable upload-ID recording before part upload, immediate abort on failure, crash abandonment, Cold retention, and two-step GC abort/delete. |
 | `VmtierPublication_MultipartCompact.cfg` | pass | S3 multipart upload combined with window compaction and lost database replies (including lost `RecordMultipart` replies). |
 | `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | Uploading parts without recording `upload_id` in the ledger leaves an uncollectable multipart upload with stored parts after a crash. |

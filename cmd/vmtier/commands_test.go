@@ -63,13 +63,13 @@ func TestHelpListsCommandsAndIsNotAFailure(t *testing.T) {
 }
 
 func TestUnknownAndIncompleteCommandsFail(t *testing.T) {
-	for _, args := range [][]string{nil, {"backfill"}, {"catalog"}, {"legacy"}, {"catalog", "inspect"}, {"legacy", "serve"}, {"init"}} {
+	for _, args := range [][]string{nil, {"rebuild"}, {"catalog"}, {"legacy"}, {"catalog", "inspect"}, {"legacy", "serve"}, {"init"}} {
 		err := run(args)
 		if err == nil || errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	if err := run([]string{"backfill"}); !strings.Contains(err.Error(), "catalog add-streams") {
+	if err := run([]string{"rebuild"}); !strings.Contains(err.Error(), "catalog add-streams") {
 		t.Fatalf("unknown command does not list the commands: %v", err)
 	}
 }

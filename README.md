@@ -86,7 +86,9 @@ the configured maximum number of clients.
   responses and disable replica skipping so required coverage gaps and object
   errors surface as query failures. [Operations and recovery](docs/operations.md)
 - **Scope:** Garbage collection, Cold retention, and window compaction are
-  opt-in. Downsampling and backfill correction are outside the current scope.
+  opt-in. A manual, add-only [backfill](docs/operations.md#manual-backfill)
+  covers windows that Hot still holds. Downsampling, correction and deletion
+  of samples are outside the current scope.
   [Guarantees and limits](docs/limits.md)
 
 ## Documentation and community

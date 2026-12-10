@@ -486,6 +486,29 @@ VMTIER_INDEX_MEASUREMENT_REPORT=$PWD/docs/results/selective-index/measurement.js
 See the [selective index report](selective-index-validation.md) for the
 recorded results and their limits.
 
+## Manual backfill
+
+The [manual backfill](operations.md#manual-backfill) is covered by Go tests and
+by the formal models; no stock-VM suite exercises it yet.
+
+- `internal/archive/backfill_test.go` runs the command's pipeline against a
+  source whose samples change between passes: added samples and series reach
+  Cold and nothing else changes; a run without new samples, and a dry run,
+  write nothing; a source that holds another value for a stored sample is
+  refused; a source that lost a series does not remove it from Cold; a failure
+  before the commit leaves the window and only recorded orphans; a compacted
+  span is replaced whole and a range that cuts it is refused; ranges outside
+  the published windows, windows that Hot no longer holds and the sample limit
+  are refused.
+- `internal/catalog/backfill_test.go` checks the replacement transaction on
+  SQLite and, with `VMTIER_TEST_POSTGRES_DSN`, on PostgreSQL: unrecorded keys,
+  a stale digest, a range that is not one stored window, the idempotent
+  replay, the retired ledger records, unchanged coverage, and PostgreSQL's
+  lease requirement and fencing.
+- `cmd/vmtier/backfill_test.go` runs the command on a SQLite catalog.
+- `make test-tla` checks `VmtierPublication_Backfill*.cfg`, and `make
+  test-quint` the `coldread_backfill_*` modules.
+
 ## Natural Hot retention transition
 
 The fast CI suites (`e2e_serve.py`, `e2e_recovery.py`, and

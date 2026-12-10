@@ -25,7 +25,9 @@
 (*   - Cold retention retires the oldest span of a stream at any time,     *)
 (*     moving its key to the ledger for garbage collection;                *)
 (*   - compaction merges contiguous committed windows into one span under  *)
-(*     a fresh key, checking ExpectedDigests and retiring superseded keys. *)
+(*     a fresh key, checking ExpectedDigests and retiring superseded keys; *)
+(*   - an administrator's backfill replaces one committed window or span   *)
+(*     under a fresh key through the same transaction, keeping its bounds. *)
 (*                                                                         *)
 (* Every attempt records its key in the catalog's object ledger before its *)
 (* PUT; publication and compaction consume that pending record in their    *)
@@ -38,6 +40,7 @@
 (*   compactWindows, applyCompaction      internal/catalog/postgres_compact.go *)
 (*   uploadPack (nonce key, PUT, read-back) internal/archive/pipeline.go    *)
 (*   Compactor.RunPass                    internal/archive/compact.go       *)
+(*   Backfiller.Run                       internal/archive/backfill.go      *)
 (*   RecordPendingObjects, ClaimUnpublishedObjects, ForgetDeletedObjects    *)
 (*                                        internal/catalog/postgres_pending.go *)
 (*   Collector.RunPass                    internal/archive/gc.go            *)
@@ -65,6 +68,7 @@ CONSTANTS
     Retain,           \* TRUE when Cold retention retires windows
     RecordRetired,    \* TRUE as in RetireWindows/compactWindows: record a retired key
     Compact,          \* TRUE when window compaction runs
+    Backfill,         \* TRUE when an administrator's backfill replaces windows
     Multipart,        \* TRUE when attempts may use S3 multipart upload
     RecordUpload,     \* TRUE as in PutRecorded/RecordMultipartUpload: record upload ID before parts
     NoOwner,          \* model value: the lease row has no owner
@@ -73,9 +77,11 @@ CONSTANTS
 
 ASSUME NumWindows \in Nat \ {0} /\ MaxAttempts \in Nat /\ MaxTokens \in Nat
 ASSUME TTL \in Nat \ {0} /\ MaxTime \in Nat /\ MaxLostReplies \in Nat
-ASSUME {FreshKeys, ReadBack, FencePublication, Ledger, CheckPending, Collect, Retain, RecordRetired, Compact, Multipart, RecordUpload} \subseteq BOOLEAN
+ASSUME {FreshKeys, ReadBack, FencePublication, Ledger, CheckPending, Collect, Retain, RecordRetired, Compact, Backfill, Multipart, RecordUpload} \subseteq BOOLEAN
 ASSUME Retain => Ledger
 ASSUME Compact => (Ledger /\ FreshKeys)
+\* A backfill commits through the compaction transaction.
+ASSUME Backfill => Compact
 ASSUME Multipart => (Ledger /\ FreshKeys)
 ASSUME (CheckPending \/ Collect) => Ledger
 
@@ -332,6 +338,27 @@ StartCompact(p, s) ==
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
                    mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
 
+\* Backfiller.Run: select one committed window or span of stream s, record a
+\* fresh key as pending, and save its digest (key) as ExpectedDigest. The
+\* new pack holds the samples of the stored window and those that the source
+\* gained; the model does not distinguish the two contents.
+StartBackfill(p, s) ==
+    /\ Backfill
+    /\ mode[p] = "leader"
+    /\ Idle(p)
+    /\ nextAttempt < MaxAttempts
+    /\ \E x \in windows :
+        LET k == nextAttempt + 1
+        IN /\ x.stream = s
+           /\ ledger[k] = "none" /\ \A y \in windows : y.key # k
+           /\ ledger' = [ledger EXCEPT ![k] = "pending"]
+           /\ stage' = [stage EXCEPT ![p] =
+                [stream |-> s, idx |-> x.idx, end |-> x.end, key |-> k,
+                 phase |-> "staged", expected |-> {x.key}]]
+    /\ nextAttempt' = nextAttempt + 1
+    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
+                   mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
+
 \* blobs.Put (single PutObject) of the verified export or compacted pack.
 Put(p) ==
     LET st == stage[p] IN
@@ -490,7 +517,8 @@ Publish(p) ==
 \* compactWindows: one transaction under the catalog_state row lock.
 \* Checks lease, ExpectedDigests contiguity, pending key, replaces source
 \* windows with one compacted span, moves superseded keys to retired, and
-\* leaves coverage bounds unchanged.
+\* leaves coverage bounds unchanged. BackfillWindow commits through the same
+\* transaction with one source window and the bounds of that window.
 CompactCommit(p) ==
     LET st       == stage[p]
         leaseOK  == ~FencePublication \/ LeaseValid(p)
@@ -610,7 +638,7 @@ Next ==
         \/ CreateMultipart(p) \/ RecordMultipart(p) \/ UploadParts(p)
         \/ CompleteMultipart(p) \/ AbortMultipart(p)
         \/ Publish(p) \/ CompactCommit(p)
-        \/ \E s \in Streams : StartAttempt(p, s) \/ StartCompact(p, s)
+        \/ \E s \in Streams : StartAttempt(p, s) \/ StartCompact(p, s) \/ StartBackfill(p, s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -680,7 +708,8 @@ MultipartUploadsAccounted ==
 
 \* Without compaction, published windows are append-only and immutable. With
 \* compaction, every committed span stays unchanged, leaves by retirement, or
-\* is replaced atomically by a strictly wider span covering it.
+\* is replaced atomically by a strictly wider span covering it. A backfill
+\* replaces a span atomically by one with the same bounds.
 WindowsAppendOnly ==
     [][/\ \A s \in Streams : origin[s] <= origin'[s]
        /\ IF Compact
@@ -690,7 +719,8 @@ WindowsAppendOnly ==
                    \/ \E y \in windows' :
                           /\ y.stream = x.stream
                           /\ y.idx <= x.idx /\ x.end <= y.end
-                          /\ y.end - y.idx > x.end - x.idx
+                          /\ \/ y.end - y.idx > x.end - x.idx
+                             \/ Backfill /\ y.idx = x.idx /\ y.end = x.end
           ELSE \A x \in windows : x \in windows' \/ x.idx < origin'[x.stream]]_vars
 
 \* Objects referenced by the catalog never change afterwards.

@@ -187,8 +187,10 @@ at minutes or more. `H` and `L` cannot be changed in place: where a catalog's
 `H - L` does not cover that delay, make ingress reject samples that much earlier
 than `L` ([ADR 0010](adr/0010-lateness-until-searchable.md)). The read gateway
 cannot enforce `L`. Writes into a published window are not automatically
-added to Cold. Backfill, deletion, and tombstones remain unsupported; mutation APIs
-must be restricted outside vmtier. History before coverage start is outside the
+added to Cold. An administrator can add them with the manual, add-only
+[backfill command](operations.md#manual-backfill) while Hot still holds the window
+([ADR 0023](adr/0023-manual-backfill.md)). Correction, deletion, and tombstones remain
+unsupported; mutation APIs must be restricted outside vmtier. History before coverage start is outside the
 guarantee. A required Cold coverage gap returns an error, even if some of that
 interval may still happen to exist in Hot.
 
@@ -560,7 +562,9 @@ separately from the fast recent-only Hot reconstruction by the opt-in
 - Downsampling and another storage format. Window compaction
   ([ADR 0015](adr/0015-window-compaction.md)) and the binary index with label
   postings ([ADR 0022](adr/0022-binary-pack-index.md)) are implemented; compaction is opt-in.
-- Automatic backfill and deletion/tombstones. Garbage collection of failed
+- Automatic backfill, backfill of windows that Hot no longer holds, and
+  deletion/tombstones. A manual add-only backfill of windows that Hot still holds
+  is implemented ([ADR 0023](adr/0023-manual-backfill.md)). Garbage collection of failed
   attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)), Cold
   retention ([ADR 0007](adr/0007-cold-retention.md)), window compaction
   ([ADR 0015](adr/0015-window-compaction.md)), and opt-in S3 multipart upload

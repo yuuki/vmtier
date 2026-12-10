@@ -195,7 +195,10 @@ python3 scripts/e2e_ingress.py --replicas 2 --workdir .cache/ingress-replicated
 - **One supported write protocol:** only Prometheus `remote_write` (`snappy` or
   `zstd`) at `/insert/<tenant>/prometheus/api/v1/write` is supported. Influx,
   Graphite, OpenTSDB, OTLP, Datadog, and bulk `/import*` paths are blocked.
-- **No backfill or deletion:** historical backfill and series deletion remain
+- **No automatic backfill or deletion:** this boundary rejects late writes.
+  An administrator who bypasses it on purpose adds the samples to Cold with
+  the [manual backfill](../../docs/operations.md#manual-backfill) while Hot
+  still holds the window; older history and series deletion remain
   unsupported; see [operations](../../docs/operations.md#late-writes-backfill-and-deletion).
 - **Network isolation, TLS, and authentication:** this example enforces HTTP
   path/tenant/timestamp boundaries and concurrency caps; you must separately

@@ -405,7 +405,7 @@ func TestPostgresCompactSettlesSupersededKeysAfterCommit(t *testing.T) {
 
 	// Run compactWindowsTx directly (without post-commit settle) to verify
 	// superseded keys commit with postgresUnsettledMS (ADR 0014).
-	if _, settled, err := fenced.compactWindowsTx(ctx, comp, lease); err != nil || !settled {
+	if _, settled, err := fenced.compactWindowsTx(ctx, comp, lease, checkCompactionMatch); err != nil || !settled {
 		t.Fatalf("compactWindowsTx: settled=%v err=%v", settled, err)
 	}
 	var unsettled int

@@ -576,6 +576,12 @@ func (c *Compactor) loadSourceWindow(ctx context.Context, tenant pack.Tenant, w 
 	}
 	// Deduplicate per source window (matching each window's independent
 	// visibility semantics) before appending into the span.
+	return appendDeduplicatedWindow(byKey, winByKey)
+}
+
+// appendDeduplicatedWindow deduplicates the series of one window and appends
+// them to the series of a span.
+func appendDeduplicatedWindow(byKey, winByKey map[string]*compactSeriesAcc) error {
 	for key, acc := range winByKey {
 		if len(acc.samples) == 0 {
 			continue

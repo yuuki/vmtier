@@ -169,7 +169,31 @@ Published object keys are never reused. A new attempt uses a fresh nonce and key
 
 The `H > L` contract assumes accepted writes arrive before a window is archived. If an older sample is written to Hot afterward, vmtier does not guarantee that it will survive in Cold once Hot retention removes it. A read gateway cannot detect or reject violations on a direct write path.
 
-There are no deltas, overlap re-exports, backfill updates, or tombstones in vmtier. Treat committed windows as immutable. If exceptional backfill is necessary, rebuild the complete archive under a **new prefix** from an isolated source holding the corrected full history, compare it with the reference, and switch to a new gateway with VM result caching disabled, or with every frontend's [result cache reset](compatibility.md#stock-result-cache). This is a manual migration approach, not a tested automatic backfill command.
+There are no deltas, automatic overlap re-exports, or tombstones in vmtier. Treat committed windows as immutable: the only change to their samples is the add-only [manual backfill](#manual-backfill) below, for windows that Hot still holds. For a window that Hot no longer holds, or to correct or remove stored samples, rebuild the complete archive under a **new prefix** from an isolated source holding the corrected full history, compare it with the reference, and switch to a new gateway with VM result caching disabled, or with every frontend's [result cache reset](compatibility.md#stock-result-cache). That is a manual migration approach, not a command.
+
+### Manual backfill
+
+`vmtier backfill` adds the samples that an administrator wrote to Hot after their windows were published to those windows ([ADR 0023](adr/0023-manual-backfill.md)). It is an exception path. Ingress must keep enforcing `L`; nothing runs the command automatically.
+
+1. Write the samples to Hot on a path that bypasses the lateness boundary on purpose (for the [example ingress](../examples/ingress/README.md): directly to the private `vminsert`, with `vmstorage` restarted with a `-maxBackfillAge` that admits them). Restore the boundary afterwards.
+2. Wait until the samples are searchable in Hot through the archiver's source `vmselect`. The command cannot see a sample that Hot does not serve yet.
+3. On SQLite, stop `serve`: the command takes the directory lock. On PostgreSQL the command runs online under the archiver lease; while a `serve` replica holds the lease the command fails with a lease error, so stop the archiving replicas or run it while none holds the lease. Gateways keep serving.
+4. Check, then run, with a range of whole published windows in epoch milliseconds:
+
+   ```sh
+   .bin/vmtier backfill -config serve.json -tenant 1:2 -source hot-a -start 1700000000000 -end 1700007200000 -dry-run
+   .bin/vmtier backfill -config serve.json -tenant 1:2 -source hot-a -start 1700000000000 -end 1700007200000
+   ```
+
+   `-tenant` and `-source` may be omitted when the configuration has one of each. With several sources, run the command for each source that received the samples. The result reports the stored windows of the range (`windows`), those that gained a sample (`replaced_windows`), and `added_samples` and `added_series`. The result is printed even when a window failed; the windows before it stay replaced, and repeating the range continues, because a window without new samples is left unchanged.
+5. Reset the [stock result cache](compatibility.md#stock-result-cache) of every frontend that has it enabled.
+
+What the command guarantees and refuses:
+
+- It only adds. A stored sample that the source no longer holds stays in Cold. A window whose source holds another value for a stored timestamp fails with both values and is left unchanged; correction and deletion are unsupported.
+- The source must still hold the whole window, as for a first publication (`hot_retention` and `safety_margin`). An older window is refused.
+- The range must lie inside the stream's published range and select whole stored windows. A range that cuts a [compacted span](serve.md#window-compaction) is refused with the span's bounds; select the whole span. One range covers at most 1,024 base windows, and one stored window or span at most 128 MiB of packs and 5,000,000 stored and exported rows together.
+- Each replacement follows the publication protocol (keys recorded before upload, read-back comparison, independent decode, one catalog transaction). The superseded objects are deleted by [garbage collection](serve.md#garbage-collection) no earlier than `max(orphan_gc_min_age, 10m)` after the commit; without garbage collection they remain.
 
 Although the gateway rejects delete, write, and administration RPCs, a delete sent through the top-level vmselect can modify Hot before Cold returns an error. Block the read frontend's HTTP mutation APIs at the access-control layer too. Deleting a series only from Hot can make it reappear from Cold. Environments requiring deletion need tombstones or a safe archive rebuild; vmtier does not provide deletion management.
 

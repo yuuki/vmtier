@@ -10,6 +10,8 @@ import (
 
 var _ Compactor = (*Postgres)(nil)
 var _ Compactor = (*fencedPostgres)(nil)
+var _ Backfiller = (*Postgres)(nil)
+var _ Backfiller = (*fencedPostgres)(nil)
 
 // CompactWindows refuses unfenced writes. Use Fenced with a live archiver
 // lease, matching PublishWindow.
@@ -18,7 +20,20 @@ func (p *Postgres) CompactWindows(ctx context.Context, c Compaction) (uint64, er
 }
 
 func (p *fencedPostgres) CompactWindows(ctx context.Context, c Compaction) (uint64, error) {
-	return p.Postgres.compactWindows(ctx, c, p.lease)
+	return p.Postgres.compactWindows(ctx, c, p.lease, checkCompactionMatch)
+}
+
+// BackfillWindow refuses unfenced writes. Use Fenced with a live archiver
+// lease, matching PublishWindow.
+func (p *Postgres) BackfillWindow(ctx context.Context, b Backfill) (uint64, error) {
+	return 0, ErrLeaseRequired
+}
+
+// BackfillWindow atomically replaces the stored window [b.Start, b.End) with
+// b.Packs under the catalog state lock and the archiver lease, exactly as
+// CompactWindows replaces a span.
+func (p *fencedPostgres) BackfillWindow(ctx context.Context, b Backfill) (uint64, error) {
+	return p.Postgres.compactWindows(ctx, b.compaction(), p.lease, checkBackfillMatch)
 }
 
 // compactWindows atomically replaces contiguous stored windows in [c.Start,
@@ -26,8 +41,8 @@ func (p *fencedPostgres) CompactWindows(ctx context.Context, c Compaction) (uint
 // enter the object ledger as unsettled retired keys and are settled in a
 // separate transaction after commit (ADR 0014), so concurrent REPEATABLE READ
 // readers finish before garbage collection can delete them.
-func (p *Postgres) compactWindows(ctx context.Context, c Compaction, lease Lease) (uint64, error) {
-	next, committed, err := p.compactWindowsTx(ctx, c, lease)
+func (p *Postgres) compactWindows(ctx context.Context, c Compaction, lease Lease, match replacementMatch) (uint64, error) {
+	next, committed, err := p.compactWindowsTx(ctx, c, lease, match)
 	if err != nil || !committed {
 		return next, err
 	}
@@ -37,7 +52,7 @@ func (p *Postgres) compactWindows(ctx context.Context, c Compaction, lease Lease
 	return next, nil
 }
 
-func (p *Postgres) compactWindowsTx(ctx context.Context, c Compaction, lease Lease) (uint64, bool, error) {
+func (p *Postgres) compactWindowsTx(ctx context.Context, c Compaction, lease Lease, match replacementMatch) (uint64, bool, error) {
 	tx, err := p.beginWriteTx(ctx)
 	if err != nil {
 		return 0, false, err
@@ -60,7 +75,7 @@ func (p *Postgres) compactWindowsTx(ctx context.Context, c Compaction, lease Lea
 	if err != nil {
 		return 0, false, err
 	}
-	replayed, err := checkCompactionMatch(existing, c, newDigest)
+	replayed, err := match(existing, c, newDigest)
 	if err != nil {
 		return 0, false, err
 	}

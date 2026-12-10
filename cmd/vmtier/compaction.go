@@ -146,7 +146,7 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 	repo := db
 	runCtx := ctx
 	if pg, ok := db.(*catalog.Postgres); ok {
-		lease, leaseCtx, release, err := acquireCommandLease(ctx, pg, c.ArchiveLeaseTTL())
+		lease, leaseCtx, release, err := acquireCommandLease(ctx, pg, "compact", c.ArchiveLeaseTTL())
 		if err != nil {
 			return err
 		}
@@ -171,8 +171,10 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 	return json.NewEncoder(out).Encode(res)
 }
 
-func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Duration) (catalog.Lease, context.Context, func(), error) {
-	owner := "vmtier-compact-" + rand.Text()
+// acquireCommandLease takes the archiver lease for a one-shot command and
+// renews it until release. The returned context ends when a renewal fails.
+func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, command string, ttl time.Duration) (catalog.Lease, context.Context, func(), error) {
+	owner := "vmtier-" + command + "-" + rand.Text()
 	lease, err := pg.AcquireLease(ctx, owner, ttl)
 	if err != nil {
 		return catalog.Lease{}, nil, nil, err
@@ -195,7 +197,7 @@ func acquireCommandLease(ctx context.Context, pg *catalog.Postgres, ttl time.Dur
 				cancel()
 				if err != nil {
 					if leaseCtx.Err() == nil {
-						slog.Warn("compaction lease renewal failed; canceling pass", "owner", owner, "error", err)
+						slog.Warn("command lease renewal failed; canceling the command", "owner", owner, "error", err)
 						cancelLease()
 					}
 					return
