@@ -369,6 +369,10 @@ func (s *packSearch) selectSeries(ctx context.Context, data []byte, entry select
 	}
 	// The selection holds bitmaps of the series and the candidate list.
 	s.work.index = 256 + int64(view.SeriesCount()) + int64(len(candidates))*8
+	s.work.observe()
+	if s.work.used() > s.limit {
+		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
+	}
 	for n, i := range candidates {
 		if n%1024 == 0 {
 			if err := ctx.Err(); err != nil {

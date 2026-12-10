@@ -450,6 +450,12 @@ func TestBinaryIndexBudgetAndCancellation(t *testing.T) {
 	if _, err := f.reader.Search(ctx, all); querylimit.Reason(err) != querylimit.ReadBytes {
 		t.Fatalf("index bytes not charged: %v", err)
 	}
+	// A search that keeps no series still pays for the selection itself.
+	none := storage.NewSearchQuery(1, 2, 0, 99, [][]storage.TagFilter{{filter("instance", "nope", false, false)}}, 1000)
+	f.reader.MaxQueryBytes = ref.IndexBytes
+	if _, err := f.reader.Search(ctx, none); querylimit.Reason(err) != querylimit.DecodedBytes {
+		t.Fatalf("selection not charged: %v", err)
+	}
 	// The budget holds the index and a few decoded series, not all of them.
 	f.reader.MaxQueryBytes = ref.IndexBytes + 4096
 	if _, err := f.reader.Search(ctx, all); querylimit.Reason(err) != querylimit.DecodedBytes {

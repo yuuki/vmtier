@@ -43,16 +43,21 @@ GOMAXPROCS=3 go test -mod=vendor -run='^$' -bench=BenchmarkIndexSteps \
 | Step | JSON index | Binary index |
 | --- | ---: | ---: |
 | Index object | 7,084,336 bytes | 1,931,948 bytes |
-| Decode the index, as a query does | 114.9 ms, 48.6 MB allocated | not needed |
-| Select the 50 series | 0.21 ms (scan of the decoded series) | 0.12 ms (open, postings, decode 50 series), 74 KB allocated |
-| Decode every series (a search without a usable matcher) | included in the decode | 20.7 ms, 13.8 MB allocated |
-| Complete validating decode (`catalog verify`, compaction) | 114.9 ms | 108.0 ms |
-| Encode the index (archiver) | 112.4 ms | 89.0 ms |
-| Decode one selected block | 0.011 ms | 0.011 ms |
+| Decode the index, as a query does | 137.1 ms, 48.6 MB allocated | not needed |
+| Select the 50 series | 0.27 ms (scan of the decoded series) | 0.14 ms (open, postings, decode 50 series), 74 KB allocated |
+| Decode every series (a search without a usable matcher) | included in the decode | 26.0 ms, 13.8 MB allocated |
+| Complete validating decode (`vmtier verify`, compaction) | 137.1 ms | 142.4 ms |
+| Encode the index (archiver) | 144.4 ms | 258.0 ms |
+| Decode one selected block | 0.016 ms | 0.016 ms |
 
 The [raw output](results/selective-index/index-steps.txt) holds every line.
+The binary encoder takes longer than the JSON encoder because it decodes its
+own output with the complete decoder before it returns the bytes; the
+archiver pays this once for each pack. The complete decode of a binary index
+includes the comparison of the postings with the series. Times of this table
+vary by about 20% between runs on this shared host.
 With the JSON index, the decode is more than 99% of the CPU time of this
-search: 114.9 ms against 0.21 ms for the selection and 0.57 ms for 50 blocks.
+search: 137.1 ms against 0.27 ms for the selection and 0.80 ms for 50 blocks.
 The selection on a decoded index was never the bottleneck; the decode and the
 size of the object were. The binary encoding was chosen to remove the decode
 for a selective search and to reduce the object, and the postings make the

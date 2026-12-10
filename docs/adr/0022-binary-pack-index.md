@@ -104,8 +104,14 @@ window, and the length and SHA-256 of its pack.
 
 - The archiver and the compactor encode the index from the directory that
   they built and validated, upload it, read it back, and compare every byte,
-  as before. The compactor and `catalog verify` also decode every index that
-  they read with the complete decoder.
+  as before. The binary encoder also decodes its own output with the
+  complete decoder and compares the result with the directory before it
+  returns the bytes; a difference fails the attempt before any upload. The
+  compactor and `vmtier verify` decode every index that they read with the
+  complete decoder.
+- The complete decoder compares the postings with the label pairs of the
+  decoded series. This check does not use the encoder, so it also finds a
+  posting list that the encoder itself built wrong.
 - The Cold reader verifies the SHA-256 of the whole index object against the
   catalog before it uses or caches the bytes, as before, and compares the
   header with the committed window and pack descriptor. A wrong, truncated,
@@ -125,8 +131,12 @@ window, and the length and SHA-256 of its pack.
 The reader therefore relies on two facts for the completeness of the
 postings: the bytes are the bytes that the archiver published (SHA-256 in the
 catalog), and the archiver publishes only the output of the deterministic
-encoder. `catalog verify` checks the second fact for stored objects with the
-complete decoder.
+encoder, after the complete decoder accepted that output. `vmtier verify`
+checks the second fact again for stored objects. The reader itself does not
+compare the postings with the series: an index that passes the catalog
+SHA-256 but lists a series in no posting would lose that series without an
+error. The self-check of the encoder exists to keep such an index from
+publication.
 
 ### Matching semantics
 
@@ -190,10 +200,15 @@ that queries read and the time spent to decode and select from them.
 With `"binary"`, a pack keeps a JSON index when:
 
 - a native metric name is not in the canonical form of the pinned encoder
-  (no such name is known; the fuzz tests have not produced one), or
+  (for example a name with a raw byte `0x02`, which the pinned decoder
+  accepts and the pinned encoder escapes), or
 - the binary index would exceed the index byte limit. The pack builder closes
-  a pack by the size of its JSON index. The binary index is smaller except for
-  very small packs and for packs whose labels are short and all distinct.
+  a pack by the size of its JSON index, and only a pack with many short labels
+  that are all distinct has a binary index near that size.
+
+The encoder does not compare the two sizes. A pack with very few series gets
+a binary index that is some bytes larger than its JSON index (491 against 472
+bytes for one series).
 
 The decision is made before the upload. The key of a binary index ends in
 `.idx`, the key of a JSON index in `.json`; readers recognize the encoding
@@ -203,22 +218,30 @@ from the bytes and never from the key.
 
 - A release before this decision cannot read a binary index: its queries of
   such a pack fail (they do not return an empty result), and its compaction
-  and `catalog verify` fail on it. Upgrade every process that reads the
-  catalog first: all `serve` replicas, and hosts that run `compact` or
-  `catalog` commands. Only then set `"archive_index_encoding": "binary"`.
+  and `vmtier verify` fail on it. Upgrade every process that reads the
+  catalog first: all `serve` replicas, and hosts that run `vmtier compact`
+  or `vmtier verify`. Only then set `"archive_index_encoding": "binary"`.
   This is the reason for the JSON default.
 - The setting can change at any restart and applies to packs written
   afterwards. Published packs are immutable and keep their index.
   [Window compaction](../serve.md#window-compaction) writes the configured
-  encoding and reads sources of either encoding, so it converts old windows
-  as a side effect.
+  encoding and reads sources of either encoding, so it converts the windows
+  that it rewrites. It rewrites only a span that holds two or more windows:
+  a window that already has the target width is never rewritten.
 - To go back, set `"json"` (or remove the key) and restart. Binary indexes
-  that are already published stay readable by this release. Before a
-  downgrade to a release without this decision, compact the windows with
-  binary indexes under the JSON setting, or keep the newer release serving;
-  the older release also rejects the unknown configuration key.
-- The catalog cannot be used to tell the encodings apart; use the key suffix
-  or the metrics above.
+  that are already published stay readable by this release.
+- A downgrade to a release without this decision is possible only while no
+  committed pack has a binary index. No command converts a published binary
+  index to JSON. Compaction under the JSON setting converts only the spans
+  that it rewrites, and a wider compaction target cannot be made narrow
+  again. Windows with binary indexes otherwise leave the catalog only through
+  [Cold retention](../serve.md#cold-retention). Treat `"binary"` as a
+  one-way step with regard to older releases, and keep a release that reads
+  both encodings. The older release also rejects the unknown configuration
+  key.
+- The catalog has no column for the encoding. The index key that it records
+  ends in `.idx` for a binary index; `vmtier plan` prints
+  the keys. The metrics above show which encoding queries read.
 
 ## Alternatives considered
 
@@ -278,8 +301,8 @@ left for a later decision.
 - A broad query still decodes every matching series; its index cost falls
   less than that of a selective query.
 - The archiver encodes one index for each pack as before; the binary encoder
-  is deterministic and its output is checked by the complete decoder in the
-  tests and by `catalog verify`.
+  is deterministic and decodes its own output with the complete decoder,
+  which about doubles the time to encode a binary index.
 - The publication model `spec/VmtierPublication.tla`, the timing contract in
   `spec/lean` and the read-path models in `specs/` do not change: the index
   is still one immutable object per pack, recorded in the ledger before its

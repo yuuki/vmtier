@@ -33,15 +33,20 @@ or caches the bytes.
 
 A release before this encoding cannot read a binary index and fails queries
 of such a pack. Upgrade every `serve` replica and every host that runs
-`compact` or `catalog` commands before you set `"binary"`; see
+`vmtier compact` or `vmtier verify` before you set `"binary"`; see
 [operations](operations.md#upgrade-and-rollback-of-the-index-encoding). The
 setting can change at any restart and applies to packs written afterwards.
 
 With `"binary"`, a pack keeps a JSON index when the binary index would exceed
-the index byte limit (a very small pack, or labels that are short and all
-distinct), or when a native metric name is not in the canonical form of the
+the index byte limit (many short labels that are all distinct), or when a native metric name is not in the canonical form of the
 pinned encoder. `vmtier_query_index_reads_total{encoding}` shows which
-encoding queries read.
+encoding queries read. The archiver does not compare the two sizes: a pack
+with very few series gets a binary index that is some bytes larger than its
+JSON index.
+
+No command converts a published binary index back to JSON, so a later
+downgrade to a release before this encoding is not possible while such packs
+are in the catalog.
 
 ## Normalized windows
 

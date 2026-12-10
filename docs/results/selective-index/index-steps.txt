@@ -2,14 +2,14 @@ goos: linux
 goarch: amd64
 pkg: github.com/yuuki/vmtier/internal/pack
 cpu: Intel(R) Xeon(R) Processor @ 2.10GHz
-BenchmarkIndexSteps/json/decode-3         	      22	 114941507 ns/op	  61.63 MB/s	48647490 B/op	  561874 allocs/op
-BenchmarkIndexSteps/json/select-3         	   12708	    205741 ns/op	       0 B/op	       0 allocs/op
-BenchmarkIndexSteps/binary/open_and_select-3         	   19287	    118254 ns/op	16337.24 MB/s	   74232 B/op	    1130 allocs/op
-BenchmarkIndexSteps/binary/decode_all_series-3       	     100	  20701976 ns/op	  93.32 MB/s	13768932 B/op	  223336 allocs/op
-BenchmarkIndexSteps/binary/complete_decode-3         	      19	 108037906 ns/op	  17.88 MB/s	57697696 B/op	  809188 allocs/op
-BenchmarkIndexSteps/binary/encode-3                  	      28	  88967218 ns/op	43683068 B/op	  595848 allocs/op
-BenchmarkIndexSteps/json/encode-3                    	      19	 112393865 ns/op	71017792 B/op	  510114 allocs/op
-BenchmarkIndexSteps/sizes-3                          	1000000000	         0.6778 ns/op	   1931948 binary_index_bytes	   7084336 json_index_bytes	    479919 pack_bytes	       0 B/op	       0 allocs/op
-BenchmarkIndexSteps/load_block-3                     	  200678	     11458 ns/op	   4.10 MB/s	   15820 B/op	      54 allocs/op
+BenchmarkIndexSteps/json/decode-3         	      18	 137104948 ns/op	  51.67 MB/s	48647612 B/op	  561875 allocs/op
+BenchmarkIndexSteps/json/select-3         	    9894	    266554 ns/op	       0 B/op	       0 allocs/op
+BenchmarkIndexSteps/binary/open_and_select-3         	   17490	    143894 ns/op	13426.18 MB/s	   74232 B/op	    1130 allocs/op
+BenchmarkIndexSteps/binary/decode_all_series-3       	      91	  25956801 ns/op	  74.43 MB/s	13768933 B/op	  223336 allocs/op
+BenchmarkIndexSteps/binary/complete_decode-3         	      15	 142374093 ns/op	  13.57 MB/s	57697876 B/op	  809193 allocs/op
+BenchmarkIndexSteps/binary/encode-3                  	       9	 257951851 ns/op	101380748 B/op	 1405043 allocs/op
+BenchmarkIndexSteps/json/encode-3                    	      16	 144350367 ns/op	71017509 B/op	  510112 allocs/op
+BenchmarkIndexSteps/sizes-3                          	1000000000	         0.5162 ns/op	   1931948 binary_index_bytes	   7084336 json_index_bytes	    479919 pack_bytes	       0 B/op	       0 allocs/op
+BenchmarkIndexSteps/load_block-3                     	  138536	     15995 ns/op	   2.94 MB/s	   15820 B/op	      54 allocs/op
 PASS
-ok  	github.com/yuuki/vmtier/internal/pack	25.255s
+ok  	github.com/yuuki/vmtier/internal/pack	26.781s

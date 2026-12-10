@@ -139,7 +139,8 @@ jobs:
       - name: Exercise workload qualification harness
         run: python scripts/qualify_workload.py --tenants 2 --series 1000 --history-hours 4 --dense-hours 2 --replicas 2 --workdir .cache/ci-workload
       - run: python scripts/e2e_serve.py --backend local --workdir .cache/ci-serve-local
-      - run: python scripts/e2e_serve.py --backend s3 --replicas 2 --pack-max-blocks 4 --index-encoding binary --workdir .cache/ci-serve-s3
+      - run: python scripts/e2e_serve.py --backend s3 --replicas 2 --pack-max-blocks 4 --workdir .cache/ci-serve-s3
+      - run: python scripts/e2e_serve.py --backend s3 --replicas 2 --pack-max-blocks 4 --index-encoding binary --workdir .cache/ci-serve-s3-binary
       - run: python scripts/e2e_recovery.py --workdir .cache/ci-recovery-local
       - run: python scripts/e2e_result_cache.py --workdir .cache/ci-result-cache-local
       - run: python scripts/e2e_normalization.py --pack-max-blocks 4 --workdir .cache/ci-normalization-local

@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"unicode/utf8"
 
@@ -93,7 +95,20 @@ func MarshalBinaryIndex(idx *Index, limits Limits) ([]byte, error) {
 	if err := ValidateIndex(idx, l); err != nil {
 		return nil, err
 	}
-	return encodeBinaryIndex(idx, l)
+	data, err := encodeBinaryIndex(idx, l)
+	if err != nil {
+		return nil, err
+	}
+	// A search trusts the postings of a published index. Decode the bytes
+	// again, as a reader of the catalog would, before anything stores them.
+	decoded, err := parseBinaryIndex(data, l)
+	if err != nil {
+		return nil, fmt.Errorf("binary index self-check: %w", err)
+	}
+	if !sameIndex(decoded, idx) {
+		return nil, errors.New("binary index self-check: decoded index differs")
+	}
+	return data, nil
 }
 
 type binaryTag struct{ key, value string }
@@ -441,13 +456,13 @@ func openIndexView(data []byte, l Limits, verifySections bool) (*IndexView, erro
 	if err := validateIndexHeader(&v.head, l); err != nil {
 		return nil, err
 	}
+	if uint64(counts[0]) > uint64(l.MaxSeries) {
+		return nil, errors.New("index exceeds series limit")
+	}
 	if int64(counts[1]) > int64(l.MaxBlocks) || uint64(counts[2]) > uint64(len(data)) || uint64(counts[3]) > uint64(len(data)) {
 		return nil, errors.New("binary index counts exceed limits")
 	}
 	v.series, v.blockCount, v.symbols, v.entries = int(counts[0]), int(counts[1]), int(counts[2]), int(counts[3])
-	if v.series > l.MaxSeries {
-		return nil, errors.New("index exceeds series limit")
-	}
 	var ok bool
 	if v.symOffsets, v.symData, ok = splitOffsets(sections[sectionSymbols], v.symbols); !ok {
 		return nil, errors.New("invalid binary index symbol section")
@@ -546,6 +561,15 @@ func (v *IndexView) postingEnd(i int) (int, error) {
 
 // addPosting sets in bits the series of posting list i.
 func (v *IndexView) addPosting(bits []uint64, i int) error {
+	return v.eachPosting(i, func(id uint64) error {
+		bits[id/64] |= 1 << (id % 64)
+		return nil
+	})
+}
+
+// eachPosting calls visit with every series of posting list i, in ascending
+// order.
+func (v *IndexView) eachPosting(i int, visit func(id uint64) error) error {
 	start, err := v.postingEnd(i - 1)
 	if err != nil {
 		return err
@@ -569,7 +593,9 @@ func (v *IndexView) addPosting(bits []uint64, i int) error {
 		if r.err || id >= uint64(v.series) {
 			return errors.New("invalid binary index posting list")
 		}
-		bits[id/64] |= 1 << (id % 64)
+		if err := visit(id); err != nil {
+			return err
+		}
 	}
 	if len(r.b) != 0 {
 		return errors.New("trailing bytes in binary index posting list")
@@ -723,7 +749,10 @@ func (v *IndexView) decodeSeries(i int) (Series, error) {
 		return Series{}, err
 	}
 	tags := r.uvarint()
-	if r.err || tags > uint64(len(r.b)) {
+	// A tag takes at least two bytes here and two bytes of the native name,
+	// so that this bound keeps the allocations below proportional to the
+	// entry and to the name limit.
+	if r.err || tags > uint64(len(r.b))/2 || int64(tags) > v.limits.MaxMetricNameBytes/2 {
 		return Series{}, errors.New("invalid binary index series entry")
 	}
 	mn := storage.MetricName{MetricGroup: group, Tags: make([]storage.Tag, tags)}
@@ -789,5 +818,71 @@ func parseBinaryIndex(data []byte, l Limits) (*Index, error) {
 	if !bytes.Equal(canonical, data) {
 		return nil, errors.New("binary index is not in canonical form")
 	}
+	if err := v.verifyPostings(&idx); err != nil {
+		return nil, err
+	}
 	return &idx, nil
+}
+
+// verifyPostings requires that the posting lists hold exactly the label
+// pairs of the series of idx. It does not use the encoder, so that it also
+// finds a list that the encoder itself built wrong: such a list would make
+// a search miss a series without any error.
+func (v *IndexView) verifyPostings(idx *Index) error {
+	wrong := errors.New("binary index postings do not match the series")
+	pairs := 0
+	for i := range idx.Series {
+		pairs += len(idx.Series[i].Labels)
+	}
+	var lastName, lastValue uint32
+	for i := 0; i < v.entries; i++ {
+		nameID, valueID := v.postingKey(i)
+		if i > 0 && (nameID < lastName || (nameID == lastName && valueID <= lastValue)) {
+			return wrong
+		}
+		lastName, lastValue = nameID, valueID
+		name, err := v.symbol(uint64(nameID))
+		if err != nil {
+			return err
+		}
+		value, err := v.symbol(uint64(valueID))
+		if err != nil {
+			return err
+		}
+		// The lists are ascending, so every visit is a distinct pair. With
+		// every visit a pair of its series and as many visits as pairs, the
+		// lists are exactly the pairs.
+		err = v.eachPosting(i, func(id uint64) error {
+			got, ok := idx.Series[id].Labels[string(name)]
+			if !ok || got != string(value) {
+				return wrong
+			}
+			pairs--
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if pairs != 0 {
+		return wrong
+	}
+	return nil
+}
+
+// sameIndex reports whether two validated indexes describe the same pack
+// with the same series and blocks.
+func sameIndex(a, b *Index) bool {
+	if a.Version != b.Version || a.VMVersion != b.VMVersion || a.VMRevision != b.VMRevision ||
+		a.Tenant != b.Tenant || a.Start != b.Start || a.End != b.End || a.Size != b.Size ||
+		a.SHA256 != b.SHA256 || len(a.Series) != len(b.Series) {
+		return false
+	}
+	for i := range a.Series {
+		x, y := &a.Series[i], &b.Series[i]
+		if !bytes.Equal(x.NativeName, y.NativeName) || !maps.Equal(x.Labels, y.Labels) || !slices.Equal(x.Blocks, y.Blocks) {
+			return false
+		}
+	}
+	return true
 }

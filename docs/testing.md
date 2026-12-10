@@ -464,8 +464,8 @@ exactly the results of the JSON index. The checks are:
 - The service suite compares stock vmselect over Hot and Cold with a reference
   cluster. `--index-encoding binary` makes the service write binary indexes,
   also in its compaction step, and requires that its queries read only binary
-  indexes. Hosted CI uses it for the `ci-serve-s3` run; the `ci-serve-local`
-  run keeps the JSON default.
+  indexes. Hosted CI uses it for the `ci-serve-s3-binary` run; the
+  `ci-serve-local` and `ci-serve-s3` runs keep the JSON default.
 
 ```sh
 python3 scripts/e2e_serve.py --backend local --index-encoding binary \

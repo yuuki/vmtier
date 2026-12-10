@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -310,5 +311,76 @@ func TestBinaryIndexLimitsAndFallback(t *testing.T) {
 	invalid.End = invalid.Start
 	if _, _, err := EncodeIndex(&invalid, Limits{}, IndexEncodingBinary); err == nil || errors.Is(err, ErrBinaryIndexUnsupported) {
 		t.Fatalf("invalid index must not fall back: %v", err)
+	}
+}
+
+// A series entry cannot make the decoder allocate for more tags than the
+// entry and the name limit can hold.
+func TestBinaryIndexBoundsTagAllocation(t *testing.T) {
+	limits, err := Limits{}.normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const padding = 8 << 20
+	entry := binary.AppendUvarint([]byte{0}, padding) // group symbol 0, then the tag count
+	entry = append(entry, make([]byte, padding)...)
+	offsets := binary.LittleEndian.AppendUint32(make([]byte, 4), uint32(len(entry)))
+	view := &IndexView{
+		limits: limits, series: 1, symbols: 1,
+		symOffsets: []byte{0, 0, 0, 0, 1, 0, 0, 0}, symData: []byte("m"),
+		serOffsets: offsets, serData: entry,
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := view.Series(0); err == nil {
+		t.Fatal("series with an impossible tag count decoded")
+	}
+	runtime.ReadMemStats(&after)
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 1<<20 {
+		t.Fatalf("decoder allocated %d bytes for a refused entry", grown)
+	}
+}
+
+// The complete decoder compares the postings with the series without the
+// encoder, and the encoder decodes its own output before it returns it.
+func TestBinaryIndexVerifiesPostings(t *testing.T) {
+	idx, _ := binaryFixture(t)
+	data, err := MarshalBinaryIndex(idx, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits, _ := Limits{}.normalized()
+	view, err := openIndexView(data, limits, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.verifyPostings(idx); err != nil {
+		t.Fatalf("postings of the encoder refused: %v", err)
+	}
+	// Every change of a byte of the postings section is a different set of
+	// label pairs or not an encoding at all.
+	start := len(data) - len(view.postTable) - len(view.postData)
+	for at := start; at < len(data); at++ {
+		for _, flip := range []byte{0x01, 0x80, 0xff} {
+			changed := append([]byte(nil), data...)
+			changed[at] ^= flip
+			broken, err := openIndexView(changed, limits, false)
+			if err != nil {
+				continue
+			}
+			if err := broken.verifyPostings(idx); err == nil {
+				t.Fatalf("byte %d changed by %#x: postings accepted", at, flip)
+			}
+		}
+	}
+	// A series that the postings do not list at all.
+	other := *idx
+	other.Series = append([]Series(nil), idx.Series...)
+	other.Series[0].Labels = map[string]string{"__name__": "up", "job": "api", "instance": "a:1", "extra": "x"}
+	if err := view.verifyPostings(&other); err == nil {
+		t.Fatal("a label pair without a posting was accepted")
+	}
+	if sameIndex(idx, &other) {
+		t.Fatal("different indexes compare equal")
 	}
 }
