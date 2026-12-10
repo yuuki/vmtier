@@ -98,6 +98,9 @@ module coldread {
   const COVERAGE_FIRST: bool
   // Window compaction merges contiguous uncompacted windows into one span.
   const COMPACT: bool
+  // An administrator's backfill replaces one published window or span with a
+  // pack of the same bounds that holds its samples and added ones (ADR 0023).
+  const BACKFILL: bool
 
   type Ref = { src: str, idx: int, end: int, key: int }
   type Got = { key: int, bytes: int }
@@ -149,7 +152,7 @@ module coldread {
   var s: State
   var lastStep: str
 
-  def KEYS: Set[int] = 1.to(SOURCES.size() * NUM_WINDOWS + (if (COMPACT) 1 else 0))
+  def KEYS: Set[int] = 1.to(SOURCES.size() * NUM_WINDOWS + (if (COMPACT) 1 else 0) + (if (BACKFILL) 1 else 0))
   def INDEXES: Set[int] = 0.to(NUM_WINDOWS - 1)
 
   def dbNow(st: State): int = st.now + st.skew
@@ -319,6 +322,30 @@ module coldread {
         lastStep' = "compact-begin",
       },
     }
+  }
+
+  // BackfillWindow begins: the same transaction as CompactWindows, replacing
+  // one published window or span r with a verified pack of the same bounds
+  // under a fresh key. Queries keep selecting r until compactCommit.
+  action backfillBegin(r: Ref): bool = all {
+    BACKFILL,
+    s.catalogUp,
+    s.retiring.key == 0,
+    s.compactNew.key == 0,
+    s.windows.contains(r),
+    SOURCES.forall(src => s.coverage.get(src) == NUM_WINDOWS),
+    s.nextKey <= KEYS.size(),
+    val k = s.nextKey
+    all {
+      s' = { ...s,
+        nextKey: k + 1,
+        objects: s.objects.set(k, k),
+        compacting: Set(r),
+        compactNew: { ...r, key: k },
+        retireAt: if (AGE_FROM_COMMIT) 0 else dbNow(s),
+      },
+      lastStep' = "backfill-begin",
+    },
   }
 
   // CompactWindows commits: source windows leave the catalog, the compacted
@@ -537,7 +564,7 @@ module coldread {
     nondet src = SOURCES.oneOf()
     any { publish(src), compactBegin(src) },
     nondet r = s.windows.oneOf()
-    retireBegin(r),
+    any { retireBegin(r), backfillBegin(r) },
     nondet k = KEYS.oneOf()
     any { gcClaim(k), settle(k), storageFault(k), evict(k) },
     nondet i = QUERIES.oneOf()
@@ -653,6 +680,15 @@ module coldread {
       QUERIES.forall(i =>
         (s.q.get(i).phase == QOk and s.windows.exists(w => w.end - w.idx > 1))
           implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
+  // A key above the publications' keys is a backfilled window's.
+  val NeverBackfilledRead =
+    QUERIES.forall(i => s.q.get(i).phase == QOk implies
+      s.q.get(i).plan.forall(r => r.key <= SOURCES.size() * NUM_WINDOWS))
+  val NeverSuccessOnSupersededWindow =
+    lastStep == "success" implies
+      QUERIES.forall(i =>
+        (s.q.get(i).phase == QOk and s.windows.exists(w => w.key > SOURCES.size() * NUM_WINDOWS))
+          implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
 }
 
 // The implementation: one stream of two windows, one query slot that runs
@@ -679,7 +715,7 @@ module coldread_impl {
     VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true,
     COVERAGE_FIRST = true,
-    COMPACT = false,
+    COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -690,7 +726,7 @@ module coldread_impl_streams {
     SOURCES = Set("s1", "s2"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -701,7 +737,31 @@ module coldread_compact_impl {
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+  ).*
+}
+
+// An administrator's backfill racing concurrent queries, Cold retention and
+// deferred deletion, with the superseded keys settled after the replacement
+// commits (ADR 0014 / ADR 0023).
+module coldread_backfill_impl {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = true,
+  ).*
+}
+
+// Backfill aging the superseded keys from before its commit: a stalled commit
+// lets GC delete an object while a reader of the replaced window is still
+// within its cap.
+module coldread_backfill_record_before_commit {
+  import coldread(
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = true,
   ).*
 }
 
@@ -712,7 +772,7 @@ module coldread_compact_record_before_commit {
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
   ).*
 }
 
@@ -725,7 +785,7 @@ module coldread_clock_jump {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 2,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -737,7 +797,7 @@ module coldread_clock_jump_within_margin {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 1,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -748,7 +808,7 @@ module coldread_cap_exceeds_age {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     REQUEST_CAP = 4,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -759,7 +819,7 @@ module coldread_no_catalog_floor {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     CATALOG_FLOOR = false,
     SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -772,7 +832,7 @@ module coldread_record_before_commit {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     AGE_FROM_COMMIT = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true, COMPACT = false,
+    VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -784,7 +844,7 @@ module coldread_windows_before_coverage {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = false,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -796,7 +856,7 @@ module coldread_no_snapshot_code_order {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = true,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -807,7 +867,7 @@ module coldread_stale_plan {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     PLAN_EVERY_QUERY = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -818,7 +878,7 @@ module coldread_missing_as_empty {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     MISSING_IS_ERROR = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, VERIFY_CHECKSUMS = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -829,6 +889,6 @@ module coldread_no_checksum {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     VERIFY_CHECKSUMS = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
-    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false,
+    AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
