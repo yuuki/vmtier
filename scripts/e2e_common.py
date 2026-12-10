@@ -27,6 +27,80 @@ ROOT = Path(__file__).resolve().parents[1]
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback tests only
 ALLOCATED_PORTS = set()
 STALE = struct.unpack('<d', struct.pack('<Q', 0x7ff0000000000002))[0]
+BINARY_INDEX_MAGIC = b'VMTIDX\x00\x01'
+
+
+def _uvarint(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7f) << shift
+        if byte < 0x80:
+            return value, at
+        shift += 7
+
+
+def read_pack_index(data):
+    """Decode a pack index of either encoding into the layout of the JSON index.
+
+    A binary index (ADR 0022) is decoded without the service, so that a suite
+    which inspects stored indexes is a second reader of the format. The result
+    has no native names and no checksums of blocks.
+    """
+    if not data.startswith(BINARY_INDEX_MAGIC):
+        return json.loads(data)
+    header_len = struct.unpack_from('<I', data, 8)[0]
+    assert hashlib.sha256(data[:header_len - 32]).digest() == data[header_len - 32:header_len], 'index header checksum'
+    at = 12
+    version, = struct.unpack_from('<I', data, at)
+    at += 4
+    texts = []
+    for _ in range(2):
+        length, = struct.unpack_from('<H', data, at)
+        texts.append(data[at + 2:at + 2 + length].decode())
+        at += 2 + length
+    account, project, start, end, size = struct.unpack_from('<IIqqq', data, at)
+    at += 32
+    pack_sha = data[at:at + 32].hex()
+    at += 32
+    series_count, block_count, symbol_count, _ = struct.unpack_from('<IIII', data, at)
+    at += 16
+    sections = []
+    for _ in range(4):
+        offset, length = struct.unpack_from('<QQ', data, at)
+        section = data[offset:offset + length]
+        assert hashlib.sha256(section).digest() == data[at + 16:at + 48], 'index section checksum'
+        sections.append(section)
+        at += 48
+    symbols_raw, series_raw, blocks_raw, _ = sections
+
+    def entries(section, count):
+        offsets = struct.unpack_from(f'<{count + 1}I', section, 0)
+        body = section[(count + 1) * 4:]
+        return [body[offsets[i]:offsets[i + 1]] for i in range(count)]
+
+    symbols = [raw.decode() for raw in entries(symbols_raw, symbol_count)]
+    assert len(blocks_raw) == block_count * 64, 'index block section'
+    series = []
+    for raw in entries(series_raw, series_count):
+        group, at = _uvarint(raw, 0)
+        tags, at = _uvarint(raw, at)
+        labels = {'__name__': symbols[group]}
+        for _ in range(tags):
+            key, at = _uvarint(raw, at)
+            value, at = _uvarint(raw, at)
+            labels[symbols[key]] = symbols[value]
+        first, at = _uvarint(raw, at)
+        count, at = _uvarint(raw, at)
+        blocks = []
+        for i in range(first, first + count):
+            offset, length, rows, low, high = struct.unpack_from('<QIIqq', blocks_raw, i * 64)
+            blocks.append({'offset': offset, 'length': length, 'rows': rows, 'min_timestamp': low, 'max_timestamp': high})
+        series.append({'labels': labels, 'blocks': blocks})
+    return {'version': version, 'vm_version': texts[0], 'vm_revision': texts[1],
+            'tenant': {'account_id': account, 'project_id': project},
+            'start_ms': start, 'end_ms': end, 'size': size, 'sha256': pack_sha, 'series': series}
 
 # The coverage columns that hold a stream's range. The others are committed
 # totals derived from the packs (ADR 0012), which a re-archived window may

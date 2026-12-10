@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"reflect"
@@ -39,6 +40,17 @@ func requirePublishable(t *testing.T, idx *Index, data []byte, limits Limits) {
 	}
 	if !reflect.DeepEqual(idx, parsed) {
 		t.Fatalf("index round trip differs:\n%+v\n%+v", idx, parsed)
+	}
+	// The binary encoding stores the same directory, or refuses the index.
+	binaryIndex, err := MarshalBinaryIndex(idx, limits)
+	if err == nil {
+		fromBinary, err := ParseIndex(binaryIndex, limits)
+		if err != nil || !reflect.DeepEqual(idx, fromBinary) {
+			t.Fatalf("binary index round trip differs: %v\n%+v\n%+v", err, idx, fromBinary)
+		}
+		requireViewAgrees(t, binaryIndex, fromBinary)
+	} else if !errors.Is(err, ErrBinaryIndexUnsupported) {
+		t.Fatalf("built index cannot use the binary encoding: %v", err)
 	}
 	for si, s := range parsed.Series {
 		for bi, ref := range s.Blocks {
@@ -208,6 +220,62 @@ func FuzzParseIndex(f *testing.F) {
 		if IndexMemoryEstimate(idx) <= 0 {
 			t.Fatal("nonpositive index memory estimate")
 		}
+	})
+}
+
+// FuzzBinaryIndex changes the bytes of valid binary indexes. The selective
+// reader must not panic on any bytes. Bytes that the complete decoder accepts
+// are the one encoding of an index, and the selective reader returns exactly
+// that index.
+func FuzzBinaryIndex(f *testing.F) {
+	var seeds [][]byte
+	fixture, _ := binaryFixture(f)
+	indexes := []*Index{fixture}
+	for _, seed := range nativeSeeds() {
+		if idx, _, err := Build(bytes.NewReader(seed), Tenant{1, 2}, 0, 100, Limits{}); err == nil {
+			indexes = append(indexes, idx)
+		}
+	}
+	for _, idx := range indexes {
+		encoded, err := MarshalBinaryIndex(idx, Limits{})
+		if err != nil {
+			f.Fatal(err)
+		}
+		seeds = append(seeds, encoded)
+		f.Add(encoded, uint8(len(seeds)-1), uint16(0), []byte(nil), false)
+		f.Add([]byte(nil), uint8(len(seeds)-1), uint16(len(encoded)-3), []byte{1}, true)
+	}
+	f.Fuzz(func(t *testing.T, raw []byte, seed uint8, position uint16, patch []byte, reseal bool) {
+		if len(raw) > 1<<16 || len(patch) > 64 {
+			return
+		}
+		data := raw
+		if reseal {
+			// Patch a valid index behind its header and repair the checksums,
+			// so that the decoders of the sections see the change.
+			data = append([]byte(nil), seeds[int(seed)%len(seeds)]...)
+			headerLen := int(binary.LittleEndian.Uint32(data[8:]))
+			if len(data) > headerLen {
+				at := headerLen + int(position)%(len(data)-headerLen)
+				copy(data[at:], patch)
+			}
+			resealBinaryIndex(data)
+		}
+		if view, err := OpenIndexView(data, Limits{}); err == nil {
+			exerciseView(view)
+		}
+		if !IsBinaryIndex(data) {
+			return
+		}
+		idx, err := ParseIndex(data, Limits{})
+		if err != nil {
+			return
+		}
+		encoded, err := MarshalBinaryIndex(idx, Limits{})
+		if err != nil || !bytes.Equal(encoded, data) {
+			t.Fatalf("accepted binary index is not the encoding of its directory: %v", err)
+		}
+		requireViewAgrees(t, data, idx)
 	})
 }
 

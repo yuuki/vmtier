@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yuuki/vmtier/internal/archive"
+	"github.com/yuuki/vmtier/internal/pack"
 )
 
 func TestArchivePackBlockPolicy(t *testing.T) {
@@ -39,6 +40,26 @@ func TestArchiveNormalizationPolicy(t *testing.T) {
 		c.ArchiveNormalization = value
 		if err := c.Validate(); err == nil {
 			t.Fatalf("invalid normalization %q accepted", value)
+		}
+	}
+}
+
+func TestArchiveIndexEncodingPolicy(t *testing.T) {
+	for value, want := range map[string]pack.IndexEncoding{"": pack.IndexEncodingBinary, "json": pack.IndexEncodingJSON, "binary": pack.IndexEncodingBinary} {
+		c := good()
+		c.ArchiveIndexEncoding = value
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%q: %v", value, err)
+		}
+		if got := c.Archive(3600000, 7200000).IndexEncoding; got != want {
+			t.Fatalf("%q selects %d, want %d", value, got, want)
+		}
+	}
+	for _, value := range []string{"JSON", "v2", "bin", "1"} {
+		c := good()
+		c.ArchiveIndexEncoding = value
+		if err := c.Validate(); err == nil {
+			t.Fatalf("invalid index encoding %q accepted", value)
 		}
 	}
 }

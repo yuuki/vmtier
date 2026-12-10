@@ -192,3 +192,13 @@ Retirement accounts for readers that may still hold old references through the m
 Follow the [compatibility upgrade procedure](compatibility.md) for codec, RPC, and reference-version checks. Packs carry revision checks and are not automatically migrated by replacing the binary.
 
 A release with [normalized windows](archive-packs.md#normalized-windows) needs no catalog upgrade and no configuration change: after the restart it stores new windows normalized and does not touch published ones. Watch `vmtier_archive_normalization_fallbacks_total` and `vmtier_archive_normalizer_peak_bytes` during the first passes. To return to the exported form, set `"archive_normalization": "off"` and restart; windows that are already normalized stay readable. Before a downgrade to a release without the setting, remove the key, because that release rejects unknown keys. See [upgrade and rollback](adr/0021-lossless-window-normalization.md#upgrade-and-rollback).
+
+### Index encoding and earlier builds
+
+New packs have a [binary index](archive-packs.md#index-encoding) by default. Every command reads both encodings, and published packs keep the index that they were written with, so a catalog from an earlier build needs no change.
+
+A build from before the binary index cannot read one: it fails queries of such a pack, and fails `vmtier compact` and `vmtier verify` on it; it never returns an empty result. If a deployment runs such a build, update every process that reads the catalog (all `serve` replicas, including standby replicas, and every host that runs `vmtier compact` or `vmtier verify`) before any process writes with the new default. If the processes cannot be updated together, set `"archive_index_encoding": "json"` on the processes that archive or compact until all readers are updated.
+
+Watch `vmtier_query_index_reads_total{encoding}` and `vmtier_query_index_decode_seconds_total`, the query error rate and `vmtier_query_limit_refusals_total`. To stop writing binary indexes, set `"archive_index_encoding": "json"` and restart. Packs with a binary index stay readable, and this setting does not convert them.
+
+No command converts a published binary index to JSON. [Window compaction](serve.md#window-compaction) under the JSON setting converts only the spans of two or more windows that it rewrites, and other windows with a binary index leave the catalog only through [Cold retention](serve.md#cold-retention). A catalog with binary indexes therefore cannot go back to a build from before the binary index. To check, list the index keys with `vmtier plan`: a key that ends in `.idx` names a binary index. See [rollout, fallback and compatibility](adr/0022-binary-pack-index.md#rollout-fallback-and-compatibility).

@@ -369,6 +369,7 @@ func MarshalIndex(idx *Index, limits Limits) ([]byte, error) {
 	return b, nil
 }
 
+// ParseIndex decodes and fully validates an index in either encoding.
 func ParseIndex(data []byte, limits Limits) (*Index, error) {
 	l, err := limits.normalized()
 	if err != nil {
@@ -376,6 +377,9 @@ func ParseIndex(data []byte, limits Limits) (*Index, error) {
 	}
 	if int64(len(data)) > l.MaxIndexBytes {
 		return nil, errors.New("index exceeds byte limit")
+	}
+	if IsBinaryIndex(data) {
+		return parseBinaryIndex(data, l)
 	}
 	var idx Index
 	d := json.NewDecoder(bytes.NewReader(data))

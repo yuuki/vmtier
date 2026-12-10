@@ -14,9 +14,12 @@ map/list bookkeeping allowance. A slice of a combined response is copied into
 its own allocation before insertion, so a small entry cannot retain an
 unaccounted 4 MiB buffer. An entry that cannot fit is not retained. The exposed
 accounting is a logical resident-cache allowance, not measured Go heap or RSS.
-Parsed indexes are **not cached**: they are parsed and validated per query, with
+Parsed JSON indexes are **not cached**: they are parsed and validated per query, with
 existing index-size and structural limits. Their transient allocations and Go
-allocator/GC overhead are outside this cache total.
+allocator/GC overhead are outside this cache total. A
+[binary index](archive-packs.md#index-encoding) is not parsed as a whole: the
+reader uses its cached, checksum-verified bytes in place and decodes only the
+candidate series of the query ([measurements](selective-index-validation.md)).
 
 Concurrent misses share an index fetch or an identical combined range fetch.
 Identity includes the object key, offset, length and checksum (the ordered

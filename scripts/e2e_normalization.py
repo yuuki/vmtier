@@ -40,6 +40,7 @@ from e2e_common import (
     metrics,
     positive_int,
     provenance,
+    read_pack_index,
     remote_write,
     request,
     start_select,
@@ -147,7 +148,7 @@ def index_rows(store, packs):
              'blocks_outside_window': 0, 'overlapping_blocks': 0, 'series_with_several_blocks': 0}
     by_series = {}
     for ref in packs:
-        index = json.loads((store / ref['index_key']).read_bytes())
+        index = read_pack_index((store / ref['index_key']).read_bytes())
         total['data_bytes'] += ref['data_bytes']
         total['index_bytes'] += ref['index_bytes']
         total['series'] += len(index['series'])

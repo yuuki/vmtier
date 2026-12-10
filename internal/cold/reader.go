@@ -37,8 +37,12 @@ type Reader struct {
 	CacheBytes         int64
 	cache              immutableCache
 	work               workCounters
-	CacheHits          atomic.Uint64
-	CacheMisses        atomic.Uint64
+	// indexReads counts the directories that searches read, by encoding:
+	// JSON first, then binary. indexNanos is the time that the searches
+	// spent to decode and select from them, without object I/O.
+	indexReads, indexNanos [2]atomic.Uint64
+	CacheHits              atomic.Uint64
+	CacheMisses            atomic.Uint64
 }
 
 func (r *Reader) RequiredEnd(now time.Time) int64 {
@@ -227,7 +231,7 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 	if e != nil {
 		return nil, e
 	}
-	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, limit: limit}
+	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit}
 	defer r.recordWork(&search.work)
 	for _, entry := range selected {
 		if e := ctx.Err(); e != nil {
@@ -250,9 +254,12 @@ type packSearch struct {
 	sq      *storage.SearchQuery
 	tenant  string
 	matcher *gateway.Matcher
-	limit   int64
-	work    queryWork
-	result  []storage.MetricBlock
+	// predicates are the filters of matcher that a binary index can use to
+	// narrow a pack to candidate series.
+	predicates [][]pack.LabelPredicate
+	limit      int64
+	work       queryWork
+	result     []storage.MetricBlock
 }
 
 // readPack appends the matching blocks of one selected pack to the result.
@@ -275,8 +282,9 @@ func (s *packSearch) readPack(ctx context.Context, entry selectedPack) error {
 	return nil
 }
 
-// readIndex reads and parses the directory of a selected pack, charging both
-// its bytes and its parsed size, and checks it against the catalog.
+// readIndex reads the directory of a selected pack, charging both its bytes
+// and its decoded size, and checks it against the catalog. For a binary index
+// it returns only the series that can match the query.
 func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.Index, error) {
 	ref := entry.Ref
 	if ref.IndexBytes > s.limit-s.work.used() {
@@ -291,6 +299,38 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	if s.work.used() > s.limit {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
+	if int64(len(data)) != ref.IndexBytes {
+		return nil, errors.New("index disagrees with committed pack descriptor")
+	}
+	var idx *pack.Index
+	encoding, started := indexEncoding(data), time.Now()
+	if encoding == 1 {
+		idx, err = s.selectSeries(ctx, data, entry)
+	} else {
+		idx, err = s.parseIndex(data, entry)
+	}
+	s.r.indexReads[encoding].Add(1)
+	s.r.indexNanos[encoding].Add(uint64(time.Since(started)))
+	if err != nil {
+		return nil, err
+	}
+	return idx, nil
+}
+
+// checkHeader compares the header of a directory with the committed window
+// and pack descriptor.
+func (s *packSearch) checkHeader(idx *pack.Index, entry selectedPack) error {
+	if idx.Tenant.String() != s.tenant || idx.Start != entry.Start || idx.End != entry.End {
+		return errors.New("index disagrees with committed catalog")
+	}
+	if idx.Size != entry.Ref.DataBytes || idx.SHA256 != entry.Ref.DataSHA256 {
+		return errors.New("index disagrees with committed pack descriptor")
+	}
+	return nil
+}
+
+// parseIndex decodes and validates a complete JSON directory.
+func (s *packSearch) parseIndex(data []byte, entry selectedPack) (*pack.Index, error) {
 	idx, err := pack.ParseIndex(data, pack.Limits{})
 	if err != nil {
 		return nil, err
@@ -303,13 +343,77 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	if s.work.used() > s.limit {
 		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
 	}
-	if idx.Tenant.String() != s.tenant || idx.Start != entry.Start || idx.End != entry.End {
-		return nil, errors.New("index disagrees with committed catalog")
-	}
-	if int64(len(data)) != ref.IndexBytes || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
-		return nil, errors.New("index disagrees with committed pack descriptor")
+	if err := s.checkHeader(idx, entry); err != nil {
+		return nil, err
 	}
 	return idx, nil
+}
+
+// selectSeries reads a binary directory in place. The label postings narrow
+// the directory to candidate series; the query's matcher then decides each
+// candidate, so the postings can only save work and never add a series. The
+// returned directory holds the matching series that have a block in the
+// query interval. Its decoded size is charged as each series is added.
+func (s *packSearch) selectSeries(ctx context.Context, data []byte, entry selectedPack) (*pack.Index, error) {
+	view, err := pack.OpenIndexView(data, pack.Limits{})
+	if err != nil {
+		return nil, err
+	}
+	idx := view.Header()
+	if err := s.checkHeader(&idx, entry); err != nil {
+		return nil, err
+	}
+	candidates, err := view.Candidates(s.predicates)
+	if err != nil {
+		return nil, err
+	}
+	// The selection holds bitmaps of the series and the candidate list.
+	s.work.index = 256 + int64(view.SeriesCount()) + int64(len(candidates))*8
+	s.work.observe()
+	if s.work.used() > s.limit {
+		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
+	}
+	for n, i := range candidates {
+		if n%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		series, err := view.Series(i)
+		if err != nil {
+			return nil, err
+		}
+		if !s.matcher.MatchLabels(series.Labels) || !s.overlaps(series.Blocks) {
+			continue
+		}
+		idx.Series = append(idx.Series, series)
+		s.work.index += pack.SeriesMemoryEstimate(series)
+		s.work.observe()
+		if s.work.used() > s.limit {
+			return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
+		}
+	}
+	s.work.observe()
+	return &idx, nil
+}
+
+// overlaps reports whether any block has a physical extent inside the query
+// interval.
+func (s *packSearch) overlaps(blocks []pack.BlockRef) bool {
+	for _, b := range blocks {
+		if b.MaxTimestamp >= s.sq.MinTimestamp && b.MinTimestamp <= s.sq.MaxTimestamp {
+			return true
+		}
+	}
+	return false
+}
+
+// indexEncoding is the position of the encoding of data in Reader.indexReads.
+func indexEncoding(data []byte) int {
+	if pack.IsBinaryIndex(data) {
+		return 1
+	}
+	return 0
 }
 
 // selectBlocks returns the blocks of matching series that overlap the query
@@ -343,6 +447,20 @@ func (s *packSearch) selectBlocks(idx *pack.Index) ([]selectedBlock, error) {
 		}
 	}
 	return blocks, nil
+}
+
+// labelPredicates converts the filters of a query that reject a missing
+// label into the predicates of a binary index.
+func labelPredicates(m *gateway.Matcher) [][]pack.LabelPredicate {
+	groups := m.Prefilters()
+	out := make([][]pack.LabelPredicate, len(groups))
+	for i, group := range groups {
+		out[i] = make([]pack.LabelPredicate, len(group))
+		for j, f := range group {
+			out[i][j] = pack.LabelPredicate{Name: f.Key, Value: f.Value, Match: f.Match}
+		}
+	}
+	return out
 }
 
 // Range groups stay within one immutable object and never overfetch gaps.

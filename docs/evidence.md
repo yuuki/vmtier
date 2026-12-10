@@ -22,6 +22,7 @@ Raw artifacts remain under [`results/`](results/) at their existing paths.
 | [metadata-validation.md](metadata-validation.md) | Metadata comparisons and deadline measurements |
 | [workload-validation.md](workload-validation.md) | Workload and combined memory measurements |
 | [normalization-validation.md](normalization-validation.md) | Normalized against exported archive form: stock-VM differential with conflicting replicas and Hot/Cold overlap, and the 5,000- and 10,000-series workload fixtures in both forms at the v1.156.0-cluster pin |
+| [selective-index-validation.md](selective-index-validation.md) | Binary pack index against the JSON index: separated index decode, selection and block decode costs, and searches of different selectivity over 1 and 24 windows with empty and warm caches (GETs, bytes, latency, decode time, query work); local object directory, not an object store |
 | [catalog-capacity-validation.md](catalog-capacity-validation.md) | Historical catalog scale; capacity observation cost before and after stream totals |
 | [result-cache-validation.md](result-cache-validation.md) | Stock vmselect result cache enabled across an archive transition, a stopped gateway, a restored catalog with a coverage gap, an object outage and a Hot history drop, against a cache-disabled reference |
 | [recovery-validation.md](recovery-validation.md) | Offline recovery; its JSON v2 cutover is historical |

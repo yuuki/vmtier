@@ -84,6 +84,7 @@ type Config struct {
 	MaxQueryBytes                                       int64    `json:"max_query_bytes"`
 	MaxPackBlocks                                       int      `json:"max_pack_blocks,omitempty"`
 	ArchiveNormalization                                string   `json:"archive_normalization,omitempty"`
+	ArchiveIndexEncoding                                string   `json:"archive_index_encoding,omitempty"`
 	QueryMemoryBytes                                    int64    `json:"query_memory_bytes,omitempty"`
 	age, retention, lateness, safety, window            time.Duration
 	archiveInterval                                     time.Duration
@@ -499,6 +500,9 @@ func (c *Config) validateBudgets() error {
 	if _, ok := archiveNormalization(c.ArchiveNormalization); !ok {
 		return errors.New(`archive_normalization must be "lossless" (default) or "off"`)
 	}
+	if _, ok := archiveIndexEncoding(c.ArchiveIndexEncoding); !ok {
+		return errors.New(`archive_index_encoding must be "binary" (default) or "json"`)
+	}
 	limits := c.GatewayLimits()
 	if c.QueryMemoryBytes < 0 || limits.QueryMemoryBytes < limits.QueryWorkBytes || limits.QueryMemoryBytes > 8<<30 {
 		return errors.New("query_memory_bytes must cover max_query_bytes and be at most 8 GiB (defaults: 256 MiB shared, 128 MiB per query)")
@@ -562,7 +566,21 @@ func (c *Config) Archive(start, end int64) archive.Config {
 		sources[i] = archive.Source{ID: s.ID, URL: s.URL}
 	}
 	normalization, _ := archiveNormalization(c.ArchiveNormalization)
-	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization}
+	indexEncoding, _ := archiveIndexEncoding(c.ArchiveIndexEncoding)
+	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization, IndexEncoding: indexEncoding}
+}
+
+// archiveIndexEncoding maps the archive_index_encoding key to the encoding of
+// the index of new packs (ADR 0022). An omitted key selects the binary
+// encoding.
+func archiveIndexEncoding(value string) (pack.IndexEncoding, bool) {
+	switch value {
+	case "", "binary":
+		return pack.IndexEncodingBinary, true
+	case "json":
+		return pack.IndexEncodingJSON, true
+	}
+	return pack.IndexEncodingBinary, false
 }
 
 // archiveNormalization maps the archive_normalization key to the stored form

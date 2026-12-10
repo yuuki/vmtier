@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 
 from e2e_common import (ROOT, HTTP, Cluster, Processes, api, compare, free_port, metrics,
-                        positive_int, remote_write, request, start_select, timed)
+                        positive_int, read_pack_index, remote_write, request, start_select, timed)
 from e2e_serve import provenance, snapshot, wait_ready
 
 HOUR = 3600000
@@ -485,7 +485,7 @@ def run(work, args):
             for pack in stable['packs']:
                 path = Path(cfg['store']['path']) / pack['index_key']
                 index_bytes = path.read_bytes()
-                index = json.loads(index_bytes)
+                index = read_pack_index(index_bytes)
                 physical_rows += sum(block['rows'] for series in index['series'] for block in series['blocks'])
                 stored_blocks += sum(len(series['blocks']) for series in index['series'])
                 object_sizes['index_bytes'] += len(index_bytes)

@@ -5,6 +5,47 @@ within a fixed logical tenant/source/window.
 Every emitted pack retains the same start/end and tenant in its version-1 index;
 rotation does not subdivide coverage or change the native payload format.
 
+## Index encoding
+
+Each pack has one index object: the directory of its series and blocks. The
+top-level configuration key `archive_index_encoding` selects the encoding of
+the index of packs that the archiver and
+[window compaction](serve.md#window-compaction) write
+([ADR 0022](adr/0022-binary-pack-index.md)):
+
+- `"binary"` (default): the directory with a symbol table of label names and
+  values, label postings, and fixed-size block records. A query reads the
+  verified bytes in place. The postings narrow the pack to candidate series,
+  and the query's matcher then decides each candidate, so the results are the
+  results of the JSON index. In the [measured fixture](selective-index-validation.md)
+  the binary index has about 27% of the bytes, and a selective query
+  spends less than one hundredth of the index decode time.
+- `"json"`: the original encoding. A query decodes and validates the whole
+  index of each selected pack and evaluates its matchers on every series.
+  Set it only to stop writing binary indexes, for example if a defect of the
+  binary encoding is found.
+
+Both encodings describe pack format v1 with the same payload and limits. One
+catalog can hold both, and every command reads both. A reader
+recognizes the encoding from the bytes of the object; the key suffix (`.json`
+or `.idx`) is only a name. The catalog records the length and SHA-256 of the
+index object in either encoding, and the reader verifies them before it uses
+or caches the bytes.
+
+The setting can change at any restart and applies to packs written
+afterwards. A build from before this encoding cannot read a binary index and
+fails queries of such a pack; see
+[operations](operations.md#index-encoding-and-earlier-builds).
+
+With `"binary"`, a pack still gets a JSON index when the binary index would exceed
+the index byte limit (many short labels that are all distinct), or when a native metric name is not in the canonical form of the
+pinned encoder. `vmtier_query_index_reads_total{encoding}` shows which
+encoding queries read. The archiver does not compare the two sizes: a pack
+with very few series gets a binary index that is some bytes larger than its
+JSON index.
+
+No command converts a published binary index back to JSON.
+
 ## Normalized windows
 
 By default the archiver stores a window in the normalized form

@@ -101,3 +101,36 @@ func (m *Matcher) match(value func(string) string) bool {
 	}
 	return false
 }
+
+// Prefilter is a filter of a query that only a series with a non-empty value
+// of the label Key can satisfy. A nil Match selects the value Value exactly.
+type Prefilter struct {
+	Key, Value string
+	Match      func(value string) bool
+}
+
+// Prefilters returns, for each group of the query, the filters that reject a
+// missing label. An index can use them to narrow a search to the series that
+// have a selected value of each such label; the caller must still apply the
+// matcher to every series that remains. Filters that a missing or empty
+// label satisfies (negative matchers, an empty value, a regexp that matches
+// the empty string) are left out. A group without prefilters, and a query
+// without groups, cannot be narrowed.
+func (m *Matcher) Prefilters() [][]Prefilter {
+	out := make([][]Prefilter, 0, len(m.groups))
+	for _, group := range m.groups {
+		filters := []Prefilter{}
+		for _, f := range group {
+			if f.match("") {
+				continue
+			}
+			if f.re == nil && !f.negative && !f.missingOnly {
+				filters = append(filters, Prefilter{Key: f.key, Value: f.value})
+			} else {
+				filters = append(filters, Prefilter{Key: f.key, Match: f.match})
+			}
+		}
+		out = append(out, filters)
+	}
+	return out
+}

@@ -74,10 +74,38 @@ func containsAssertion(re *syntax.Regexp) bool {
 	return false
 }
 
+// requirePrefiltersSound asserts what a binary pack index relies on to narrow
+// a search without losing a series: no prefilter accepts an empty value, and
+// a series that the matcher accepts has, in at least one group, a selected
+// value of the label of every prefilter.
+func requirePrefiltersSound(t *testing.T, m *Matcher, labels map[string]string, matched bool) {
+	t.Helper()
+	selected := len(m.groups) == 0
+	for _, group := range m.Prefilters() {
+		all := true
+		for _, f := range group {
+			if f.Match != nil && f.Match("") || f.Match == nil && f.Value == "" {
+				t.Fatalf("prefilter on %q accepts an empty value", f.Key)
+			}
+			value, present := labels[f.Key]
+			if f.Match != nil {
+				all = all && present && f.Match(value)
+			} else {
+				all = all && present && value == f.Value
+			}
+		}
+		selected = selected || all
+	}
+	if matched && !selected {
+		t.Fatalf("prefilters %+v would drop the matching series %q", m.Prefilters(), labels)
+	}
+}
+
 // FuzzMatcher checks that the two matching paths of a Cold query agree: the
 // reader filters index label dictionaries with MatchLabels before any Range
 // GET, and the gateway filters decoded wire metric names with Match. Both must
-// also agree with the reference semantics of each filter.
+// also agree with the reference semantics of each filter, and the prefilters
+// that narrow a binary index must keep every series that the matcher accepts.
 func FuzzMatcher(f *testing.F) {
 	for _, seed := range []struct {
 		name, labelKey, labelValue string
@@ -124,6 +152,7 @@ func FuzzMatcher(f *testing.F) {
 		if byLabels != byName {
 			t.Fatalf("index pre-filter (%v) and wire filter (%v) disagree for %q", byLabels, byName, labels)
 		}
+		requirePrefiltersSound(t, m, labels, byLabels)
 		a, okA := filters[0].expected(labels)
 		b, okB := filters[1].expected(labels)
 		if !okA || !okB {

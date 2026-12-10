@@ -57,6 +57,10 @@ type Config struct {
 	// Normalization selects the stored form of a window. It changes neither
 	// the verification against the source nor the publication protocol.
 	Normalization Normalization
+	// IndexEncoding selects the encoding of the index of each new pack
+	// (ADR 0022). A pack whose index the binary encoding cannot store keeps
+	// the JSON encoding. Readers accept both encodings in one catalog.
+	IndexEncoding pack.IndexEncoding
 	// Memory optionally observes retained components during SQLite archiving.
 	Memory *MemoryStats
 	// Hook is for failure-injection tests. It is never enabled by the CLI.
@@ -118,6 +122,9 @@ func (c Config) validateConfig() error {
 	}
 	if c.Normalization != NormalizeLossless && c.Normalization != NormalizeOff {
 		return errors.New("unknown archive normalization")
+	}
+	if c.IndexEncoding != pack.IndexEncodingJSON && c.IndexEncoding != pack.IndexEncodingBinary {
+		return errors.New("unknown archive index encoding")
 	}
 	return nil
 }

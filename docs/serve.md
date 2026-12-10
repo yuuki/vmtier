@@ -98,6 +98,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `query_memory_bytes` | Shared query work reservations; omitted or zero uses 256 MiB. Must cover one effective `max_query_bytes` reservation, at most 8 GiB. See [query work admission](#query-work-admission). |
 | `max_pack_blocks` | Optional per-pack block limit, 1–100,000; omitted or zero uses 100,000. Changes packing, not window capacity or the immutable contract. See [archive packing](archive-packs.md). |
 | `archive_normalization` | Stored form of newly archived windows: `"lossless"` (default when omitted) stores one row for each sample that a query can return; `"off"` stores the exported blocks unchanged. It does not change the results of queries, the pack format or the immutable contract. See [normalized windows](archive-packs.md#normalized-windows). |
+| `archive_index_encoding` | Encoding of the index of newly written packs: `"binary"` (default when omitted), a small index with label postings that queries do not decode completely, or `"json"`, the original encoding, which every query decodes completely. The setting does not change the results of queries, the block payload or the immutable contract, and readers accept both encodings in one catalog. See [index encoding](archive-packs.md#index-encoding). |
 | `service.archive_interval`, `service.archive_timeout` | Default `30s` and `2m`; each accepts 10 ms through 24 hours. See [scheduling](#scheduling-and-publication). |
 | `cold_retention` | Optional; omitted keeps Cold data forever. Whole milliseconds greater than `hot_retention`, up to `876000h`. Requires `service.orphan_gc_interval` and a `service.orphan_gc_min_age` of at least `10m`. See [Cold retention](#cold-retention). |
 | `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. See [garbage collection](#garbage-collection). |
@@ -114,7 +115,7 @@ with a configuration the catalog does not cover fails. Shard topology behind a
 source URL must also stay fixed, although the gateway cannot detect a topology
 change.
 
-Cache/query budgets, `max_pack_blocks`, `archive_normalization`, scheduling intervals, S3 limits, and S3 multipart thresholds can
+Cache/query budgets, `max_pack_blocks`, `archive_normalization`, `archive_index_encoding`, scheduling intervals, S3 limits, and S3 multipart thresholds can
 change on restart. `hot_retention` and `safety_margin` are validated runtime
 settings rather than persisted contract fields; changes must still reflect the
 real Hot policy and leave enough time to archive and recover.
