@@ -46,5 +46,5 @@ maintained on a best-effort basis.
 
 ## Verifying releases
 
-Release archives are reproducible static binaries with signed build provenance
-and SBOM attestations. See [releases](docs/releasing.md#verify-a-release-archive).
+Release archives and packages are reproducible static binaries with signed build
+provenance and SBOM attestations. See [releases](docs/releasing.md#verify-a-release-archive).

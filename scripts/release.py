@@ -2,10 +2,12 @@
 """Build, package, and check reproducible vmtier release artifacts.
 
 `build` exports one commit with `git archive`, compiles it in the digest-pinned
-container from release/Dockerfile, and writes a deterministic archive, CycloneDX
-SBOM, build record, and SHA256SUMS. `verify` checks a release directory without
-running anything from it, `compare` checks two independent builds, and `smoke`
-also exercises the packaged binary. Only the standard library is required.
+container from release/Dockerfile, and writes a deterministic archive, a .deb
+and an .rpm holding the same binary, a CycloneDX SBOM, build record, and
+SHA256SUMS. `verify` checks a release directory without running anything from
+it, `compare` checks two independent builds, and `smoke` also exercises the
+packaged binary and checks each package with dpkg-deb and rpm. Only the standard
+library is required to build.
 """
 import argparse
 import gzip
@@ -51,6 +53,20 @@ REPRODUCIBILITY_SCOPE = (
     'only current package releases, so a later rebuild can need the recorded packages from an archive. '
     'Archive bytes also depend on the zlib used by the packaging Python; compare binary.sha256 when '
     'rebuilding elsewhere.')
+
+
+# Linux packages hold the archive's binary and documents. The binary goes to
+# PACKAGE_BIN; every other archive file goes below PACKAGE_DOC at the same relative
+# path. Packages declare no dependencies, scripts, users, configuration, or services.
+PACKAGE_NAME = 'vmtier'
+PACKAGE_BIN = 'usr/bin/vmtier'
+PACKAGE_DOC = 'usr/share/doc/vmtier'
+PACKAGE_SUFFIXES = ('.deb', '.rpm')
+PACKAGE_SUMMARY = 'Cold tier for VictoriaMetrics'
+PACKAGE_DESCRIPTION = ('vmtier archives older VictoriaMetrics cluster samples to S3-compatible storage and serves '
+                       'them through the Cold read gateway. The package installs the binary and its documents only; '
+                       'read /usr/share/doc/vmtier/README.md before configuring the service.')
+PACKAGE_LICENSE = 'Apache-2.0'
 
 
 class ReleaseError(Exception):
@@ -384,6 +400,223 @@ def deterministic_tar_gz(source_dir, prefix, output, mtime):
             gz.write(raw.getvalue())
 
 
+def gzip_bytes(data):
+    out = io.BytesIO()
+    with gzip.GzipFile(filename='', mode='wb', fileobj=out, compresslevel=9, mtime=0) as gz:
+        gz.write(data)
+    return out.getvalue()
+
+
+def linux_package_version(version):
+    """Version of the .deb and .rpm: no 'v', and '~' sorts a pre-release before its final release."""
+    core, sep, pre = validate_version(version)[1:].partition('-')
+    return core + ('~' + pre.replace('-', '.') if sep else '')
+
+
+def package_entries(stage):
+    """Sorted (package path, (source file or None for a directory, mode)) pairs of one Linux package."""
+    stage = Path(stage)
+    entries = {PACKAGE_BIN: (stage / 'vmtier', 0o755), PACKAGE_DOC: (None, 0o755)}
+    for path in sorted(stage.rglob('*')):
+        rel = path.relative_to(stage).as_posix()
+        if rel == 'vmtier':
+            continue
+        if path.is_symlink():
+            raise ReleaseError(f'symlink in package payload: {path}')
+        if path.is_dir():
+            entries[f'{PACKAGE_DOC}/{rel}'] = (None, 0o755)
+        else:
+            entries[f'{PACKAGE_DOC}/{rel}'] = (path, 0o755 if path.stat().st_mode & 0o111 else 0o644)
+    return sorted(entries.items())
+
+
+def package_files(entries):
+    """(path, bytes or None for a directory, mode) of each entry, reading every file once."""
+    return [(path, None if source is None else source.read_bytes(), mode) for path, (source, mode) in entries]
+
+
+def tar_gz_members(members, mtime):
+    """gzip-compressed tar of (name, mode, bytes or None for a directory), in the order given.
+
+    dpkg reads ustar and GNU headers, and rejects the PAX headers that tarfile writes for long names.
+    """
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode='w', format=tarfile.GNU_FORMAT) as tar:
+        for name, mode, data in members:
+            info = tarfile.TarInfo(name)
+            info.mtime, info.uid, info.gid, info.uname, info.gname = mtime, 0, 0, '', ''
+            if data is None:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            else:
+                info.size, info.mode = len(data), mode
+                tar.addfile(info, io.BytesIO(data))
+    return gzip_bytes(raw.getvalue())
+
+
+def ancestors(path):
+    """Parent directories of a relative path, outermost first: 'a/b/c' gives ['a', 'a/b']."""
+    parts = path.split('/')[:-1]
+    return ['/'.join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def write_deb(output, version, files, mtime):
+    """Write a Debian binary package: an ar archive of debian-binary, control.tar.gz, and data.tar.gz."""
+    installed_kib = -(-sum(len(data or b'') for _, data, _ in files) // 1024)
+    control = (f'Package: {PACKAGE_NAME}\n'
+               f'Version: {linux_package_version(version)}\n'
+               'Architecture: amd64\n'
+               f'Maintainer: vmtier project <{REPOSITORY}>\n'
+               f'Installed-Size: {installed_kib}\n'
+               'Section: net\n'
+               'Priority: optional\n'
+               f'Homepage: {REPOSITORY}\n'
+               f'Description: {PACKAGE_SUMMARY}\n'
+               f' {PACKAGE_DESCRIPTION}\n').encode()
+    # dpkg creates no missing parent directories, so every parent of a payload path is an entry too.
+    listed = {path for path, _, _ in files}
+    parents = {parent for path in listed for parent in ancestors(path)} - listed
+    payload = sorted([*files, *((path, None, 0o755) for path in parents)], key=lambda entry: entry[0])
+    members = [
+        ('debian-binary', b'2.0\n'),
+        ('control.tar.gz', tar_gz_members([('./control', 0o644, control)], mtime)),
+        ('data.tar.gz', tar_gz_members([(f'./{path}', mode, data) for path, data, mode in payload], mtime)),
+    ]
+    blob = bytearray(b'!<arch>\n')
+    for name, body in members:
+        blob += b'%-16s%-12d%-6d%-6d%-8o%-10d`\n' % (name.encode(), mtime, 0, 0, 0o100644, len(body))
+        blob += body + (b'\n' if len(body) % 2 else b'')
+    Path(output).write_bytes(bytes(blob))
+
+
+RPM_INT16, RPM_INT32, RPM_STRING, RPM_BIN, RPM_STRING_ARRAY, RPM_I18N = 3, 4, 6, 7, 8, 9
+RPM_HEADER_MAGIC = b'\x8e\xad\xe8\x01\x00\x00\x00\x00'
+
+
+RPM_HEADER_REGION, RPM_SIGNATURE_REGION = 63, 62  # RPMTAG_HEADERIMMUTABLE, RPMSIGTAG_HEADERSIGNATURES
+
+
+def rpm_section(tags, region):
+    """Header section of (tag, type, value) entries, sorted by tag, with a region tag as rpm writes it.
+
+    The region is the first index entry. Its trailer, the last 16 bytes of the data store, repeats
+    that entry with a negative offset back to the start of the index.
+    """
+    index, store = [], bytearray()
+    for tag, kind, value in sorted(tags, key=lambda entry: entry[0]):
+        if kind in (RPM_STRING, RPM_I18N):
+            data, count = value.encode() + b'\0', 1
+        elif kind == RPM_STRING_ARRAY:
+            data, count = b''.join(s.encode() + b'\0' for s in value), len(value)
+        elif kind == RPM_INT16:
+            data, count = struct.pack(f'>{len(value)}H', *value), len(value)
+        elif kind == RPM_INT32:
+            data, count = struct.pack(f'>{len(value)}I', *value), len(value)
+        else:
+            data, count = bytes(value), len(value)
+        store += b'\0' * (-len(store) % {RPM_INT16: 2, RPM_INT32: 4}.get(kind, 1))
+        index.append(struct.pack('>IIII', tag, kind, len(store), count))
+        store += data
+    nindex = len(index) + 1
+    index.insert(0, struct.pack('>IIII', region, RPM_BIN, len(store), 16))
+    store += struct.pack('>IIiI', region, RPM_BIN, -16 * nindex, 16)
+    return struct.pack('>8sII', RPM_HEADER_MAGIC, nindex, len(store)) + b''.join(index) + bytes(store)
+
+
+def cpio_newc_entry(name, mode, ino, nlink, data, mtime):
+    encoded = name.encode() + b'\0'
+    fields = (ino, mode, 0, 0, nlink, mtime, len(data), 0, 0, 0, 0, len(encoded), 0)
+    header = b'070701' + b''.join(b'%08x' % field for field in fields)
+    return (header + encoded + b'\0' * (-(len(header) + len(encoded)) % 4)
+            + data + b'\0' * (-len(data) % 4))
+
+
+def write_rpm(output, version, files, mtime):
+    """Write an unsigned RPM v3 binary package with a gzip-compressed cpio payload and SHA-1, SHA-256, MD5 digests."""
+    rpm_version = linux_package_version(version)
+    count = len(files)
+    paths = [path for path, _, _ in files]
+    dirnames, dirindexes, basenames = [], [], []
+    for path in paths:
+        directory, _, base = ('/' + path).rpartition('/')
+        if directory + '/' not in dirnames:
+            dirnames.append(directory + '/')
+        dirindexes.append(dirnames.index(directory + '/'))
+        basenames.append(base)
+    sizes = [len(data or b'') for _, data, _ in files]
+    modes = [(0o040000 if data is None else 0o100000) | mode for _, data, mode in files]
+    digests = ['' if data is None else hashlib.sha256(data).hexdigest() for _, data, _ in files]
+    # RPMFILE_DOC marks the documents; the binary and directories are not documents.
+    flags = [1 if path.startswith(PACKAGE_DOC + '/') and data is not None else 0 for path, data, _ in files]
+    cpio = bytearray()
+    for ino, (path, data, mode) in enumerate(files, 1):
+        is_dir = data is None
+        cpio += cpio_newc_entry(f'./{path}', modes[ino - 1], ino, 2 if is_dir else 1, data or b'', mtime)
+    cpio += cpio_newc_entry('TRAILER!!!', 0, 0, 1, b'', 0)
+    payload_raw = bytes(cpio)
+    payload = gzip_bytes(payload_raw)
+    header = rpm_section([
+        (100, RPM_STRING_ARRAY, ['C']),
+        (1000, RPM_STRING, PACKAGE_NAME),
+        (1001, RPM_STRING, rpm_version),
+        (1002, RPM_STRING, '1'),
+        (1004, RPM_I18N, PACKAGE_SUMMARY),
+        (1005, RPM_I18N, PACKAGE_DESCRIPTION),
+        (1006, RPM_INT32, [mtime]),
+        (1007, RPM_STRING, 'vmtier-release'),
+        (1009, RPM_INT32, [sum(sizes)]),
+        (1014, RPM_STRING, PACKAGE_LICENSE),
+        (1016, RPM_I18N, 'Applications/Databases'),
+        (1020, RPM_STRING, REPOSITORY),
+        (1021, RPM_STRING, 'linux'),
+        (1022, RPM_STRING, 'x86_64'),
+        (1028, RPM_INT32, sizes),
+        (1030, RPM_INT16, modes),
+        (1033, RPM_INT16, [0] * count),
+        (1034, RPM_INT32, [mtime] * count),
+        (1035, RPM_STRING_ARRAY, digests),
+        (1036, RPM_STRING_ARRAY, [''] * count),
+        (1037, RPM_INT32, flags),
+        (1039, RPM_STRING_ARRAY, ['root'] * count),
+        (1040, RPM_STRING_ARRAY, ['root'] * count),
+        (1047, RPM_STRING_ARRAY, [PACKAGE_NAME]),
+        (1095, RPM_INT32, [1] * count),
+        (1096, RPM_INT32, list(range(1, count + 1))),
+        (1097, RPM_STRING_ARRAY, [''] * count),
+        (1112, RPM_INT32, [8]),
+        (1113, RPM_STRING_ARRAY, [f'{rpm_version}-1']),
+        (1116, RPM_INT32, dirindexes),
+        (1117, RPM_STRING_ARRAY, basenames),
+        (1118, RPM_STRING_ARRAY, dirnames),
+        (1124, RPM_STRING, 'cpio'),
+        (1125, RPM_STRING, 'gzip'),
+        (1126, RPM_STRING, '9'),
+        (1132, RPM_STRING, 'x86_64-linux'),
+        (5011, RPM_INT32, [8]),
+    ], RPM_HEADER_REGION)
+    signature = rpm_section([
+        (269, RPM_STRING, hashlib.sha1(header).hexdigest()),
+        (273, RPM_STRING, hashlib.sha256(header).hexdigest()),
+        (1000, RPM_INT32, [len(header) + len(payload)]),
+        (1004, RPM_BIN, hashlib.md5(header + payload).digest()),
+        (1007, RPM_INT32, [len(payload_raw)]),
+    ], RPM_SIGNATURE_REGION)
+    signature += b'\0' * (-len(signature) % 8)
+    # Lead: magic, format 3.0, binary type, archnum 1, name-version-release, os 1 (Linux), signature type 5.
+    lead = struct.pack('>4sBBHH66sHH16s', b'\xed\xab\xee\xdb', 3, 0, 0, 1,
+                       f'{PACKAGE_NAME}-{rpm_version}-1'.encode(), 1, 5, bytes(16))
+    Path(output).write_bytes(lead + signature + header + payload)
+
+
+def write_linux_packages(dist, base, version, stage, mtime):
+    """Write the .deb and .rpm of the staged archive contents; return their file names."""
+    files = package_files(package_entries(stage))
+    deb, rpm = dist / f'{base}.deb', dist / f'{base}.rpm'
+    write_deb(deb, version, files, mtime)
+    write_rpm(rpm, version, files, mtime)
+    return [deb.name, rpm.name]
+
+
 def write_checksums(dist, names):
     lines = [f'{sha256_file(Path(dist) / name)}  {name}\n' for name in sorted(names)]
     (Path(dist) / 'SHA256SUMS').write_text(''.join(lines))
@@ -601,7 +834,8 @@ def package(version, commit, source_date_epoch, base_image, src, out, modcache, 
     deterministic_tar_gz(stage, base, dist / f'{base}.tar.gz', source_date_epoch)
     write_json(dist / f'{base}.build.json', build_record)
     write_json(dist / f'{base}.cdx.json', sbom)
-    write_checksums(dist, [f'{base}.tar.gz', f'{base}.build.json', f'{base}.cdx.json'])
+    packages = write_linux_packages(dist, base, version, stage, source_date_epoch)
+    write_checksums(dist, [f'{base}.tar.gz', f'{base}.build.json', f'{base}.cdx.json', *packages])
 
 
 def verify_dist(dist, sums_sha256=None):
@@ -614,7 +848,7 @@ def verify_dist(dist, sums_sha256=None):
     if len(archives) != 1:
         raise ReleaseError(f'expected one archive in SHA256SUMS, found {archives}')
     base = archives[0].removesuffix('.tar.gz')
-    expected = {f'{base}.tar.gz', f'{base}.build.json', f'{base}.cdx.json'}
+    expected = {f'{base}{suffix}' for suffix in ('.tar.gz', '.build.json', '.cdx.json', *PACKAGE_SUFFIXES)}
     if sums.keys() != expected:
         raise ReleaseError(f'SHA256SUMS lists {sorted(sums)}, want {sorted(expected)}')
     present = {p.name for p in dist.iterdir()}
@@ -645,6 +879,75 @@ def compare(args):
         print(f"binary sha256 {'matches' if same_binary else 'differs'}", file=sys.stderr)
         raise ReleaseError('builds are not reproducible')
     print(f'reproducible: {len(sums_a)} artifacts match')
+
+
+def require_tools(*names):
+    missing = [name for name in names if shutil.which(name) is None]
+    if missing:
+        raise ReleaseError(f'smoke checks the Linux packages with {", ".join(missing)}; install the rpm and dpkg tools '
+                           f'(on Debian or Ubuntu: apt-get install rpm)')
+
+
+def check_extracted(root, wanted):
+    """Compare the regular files found under root with wanted, a dict of relative path to SHA-256."""
+    actual = {p.relative_to(root).as_posix(): sha256_file(p) for p in Path(root).rglob('*') if p.is_file()}
+    if actual != wanted:
+        raise ReleaseError(f'package files differ from the archive: missing {sorted(wanted.keys() - actual.keys())}, '
+                           f'extra {sorted(actual.keys() - wanted.keys())}, changed '
+                           f'{sorted(k for k in wanted.keys() & actual.keys() if wanted[k] != actual[k])}')
+
+
+def check_linux_packages(dist, base, root, build_record, tmp):
+    """Check the .deb and .rpm against the verified archive, read by dpkg-deb and rpm, not by this script."""
+    require_tools('dpkg', 'dpkg-deb', 'rpm', 'rpm2cpio', 'cpio')
+    wanted = {PACKAGE_BIN: sha256_file(root / 'vmtier')}
+    for path in root.rglob('*'):
+        rel = path.relative_to(root).as_posix()
+        if path.is_file() and rel != 'vmtier':
+            wanted[f'{PACKAGE_DOC}/{rel}'] = sha256_file(path)
+    modes = {p: '755' if p == PACKAGE_BIN else '644' for p in wanted}
+    version = linux_package_version(build_record['version'])
+
+    deb = dist / f'{base}.deb'
+    fields = run(['dpkg-deb', '--show', '--showformat=${Package} ${Version} ${Architecture}', deb], capture=True)
+    if fields.split() != [PACKAGE_NAME, version, 'amd64']:
+        raise ReleaseError(f'{deb.name} reports {fields.strip()!r}, want {PACKAGE_NAME} {version} amd64')
+    listing = run(['dpkg-deb', '--contents', deb], capture=True).splitlines()
+    deb_modes = {line.split()[-1].removeprefix('./'): line.split()[0] for line in listing if line.startswith('-')}
+    if deb_modes != {p: '-rwxr-xr-x' if m == '755' else '-rw-r--r--' for p, m in modes.items()}:
+        raise ReleaseError(f'{deb.name} regular file modes differ from the archive: {deb_modes}')
+    deb_root = tmp / 'deb'
+    run(['dpkg-deb', '--extract', deb, deb_root])
+    check_extracted(deb_root, wanted)
+    # dpkg itself rejects some tar headers that dpkg-deb --extract accepts, so install into an empty root too.
+    # Some systems exclude /usr/share/doc (path-exclude); re-include it so that the check sees every file.
+    installed = tmp / 'deb-installed'
+    (installed / 'var' / 'lib' / 'dpkg').mkdir(parents=True)
+    for name in ('status', 'available'):
+        (installed / 'var' / 'lib' / 'dpkg' / name).touch()
+    run(['dpkg', f'--root={installed}', f'--admindir={installed / "var" / "lib" / "dpkg"}',
+         '--force-not-root', f'--path-include=/{PACKAGE_DOC}/*', '--install', deb])
+    check_extracted(installed / 'usr', {path.removeprefix('usr/'): digest for path, digest in wanted.items()})
+
+    rpm = dist / f'{base}.rpm'
+    nvra = run(['rpm', '-qp', '--qf', '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n', rpm], capture=True)
+    if nvra.split() != [PACKAGE_NAME, version, '1', 'x86_64']:
+        raise ReleaseError(f'{rpm.name} reports {nvra.strip()!r}, want {PACKAGE_NAME} {version} 1 x86_64')
+    if 'digests OK' not in run(['rpm', '-K', rpm], capture=True):
+        raise ReleaseError(f'rpm -K does not report OK digests for {rpm.name}')
+    listing = run(['rpm', '-qp', '--qf', '[%{FILEMODES:octal} %{FILENAMES}\n]', rpm], capture=True).splitlines()
+    rpm_modes = {path.removeprefix('/'): mode[-3:] for mode, path in (line.split(' ', 1) for line in listing)
+                 if mode.startswith('100')}
+    if rpm_modes != modes:
+        raise ReleaseError(f'{rpm.name} regular file modes differ from the archive: {rpm_modes}')
+    payload = tmp / 'rpm-payload.cpio'
+    with open(payload, 'wb') as f:
+        if subprocess.run(['rpm2cpio', rpm], stdout=f, check=False).returncode != 0:
+            raise ReleaseError(f'rpm2cpio failed on {rpm.name}')
+    rpm_root = tmp / 'rpm'
+    rpm_root.mkdir()
+    run(['cpio', '--extract', '--make-directories', '--quiet', '--file', payload], cwd=rpm_root)
+    check_extracted(rpm_root, wanted)
 
 
 def smoke(args):
@@ -678,6 +981,7 @@ def smoke(args):
         expected = f"vmtier {build_record['version']} (commit {build_record['commit']}, {build_record['go']['GOVERSION']} linux/amd64);"
         if not version_line.startswith(expected):
             raise ReleaseError(f'unexpected version output {version_line!r}; want prefix {expected!r}')
+        check_linux_packages(dist, base, root, build_record, tmp)
         # Exercise the statically linked SQLite catalog without network access.
         catalog = tmp / 'catalog'
         config = {'store': {'type': 'local', 'path': str(tmp / 'objects')}, 'tenants': ['1:2'],
@@ -707,7 +1011,7 @@ def smoke(args):
             target = Path(args.install_to)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(binary, target)
-    print(f'smoke passed: {archives[0]} ({build_record["binary"]["sha256"]})')
+    print(f'smoke passed: {base}.tar.gz, .deb, and .rpm ({build_record["binary"]["sha256"]})')
 
 
 def notes(args):
@@ -744,6 +1048,12 @@ gh attestation verify {base}.tar.gz --repo yuuki/vmtier \\
 Binary SHA-256: `{build_record['binary']['sha256']}`. The archive contains the
 license files of every linked Go module, recorded notices embedded in bundled C
 code, and the Go runtime and musl notices; the build recipe is in `{base}.build.json`.
+
+The `.deb` (Debian, Ubuntu) and `.rpm` (RHEL, Fedora) packages install the same
+binary as `/usr/bin/vmtier`, with the archive's documents under
+`/usr/share/doc/vmtier`. They declare no dependencies and start no service. Verify
+them the same way as the archive, and follow
+[install a Linux package]({docs}/getting-started.md#install-a-linux-package).
 
 ```text
 {checksum_lines}```""")

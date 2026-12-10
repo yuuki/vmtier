@@ -44,8 +44,9 @@ initialize the catalog, and point the query frontend at both Hot and Cold.
 | [SQLite](docs/sqlite-catalog.md) | One `vmtier serve` process owns a durable local catalog. |
 | [PostgreSQL](docs/postgres-catalog.md) | Multiple `vmtier serve` processes share a catalog and S3 storage. One active archiver publishes under a fenced lease. Present the gateways as one logical Cold endpoint. [HA topology](docs/ha-deployment.md) |
 
-**Evaluate a release binary.** Versioned release archives ship static
-`linux/amd64` binaries with checksums, signed provenance, and an SBOM. Match the
+**Evaluate a release binary.** Versioned releases ship static `linux/amd64`
+binaries as archives and as Debian and RPM packages, with checksums, signed
+provenance, and an SBOM. Match the
 VictoriaMetrics version in the release notes to your deployment.
 [Releases](https://github.com/yuuki/vmtier/releases) ·
 [Verify a release archive](docs/releasing.md#verify-a-release-archive)

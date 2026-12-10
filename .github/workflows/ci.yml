@@ -147,7 +147,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15.2'
-      - run: sudo apt-get update && sudo apt-get install -y haproxy postgresql-client
+      - run: sudo apt-get update && sudo apt-get install -y haproxy postgresql-client rpm cpio
       - run: python -m unittest discover -s scripts -p 'test_*.py'
       - run: make bootstrap build ingress-gate test race vet stock
       - name: Exercise workload qualification harness
@@ -190,6 +190,7 @@ jobs:
       - run: python scripts/release.py build --unit-tests --output .cache/release/first
       - run: python scripts/release.py build --output .cache/release/second
       - run: python scripts/release.py compare .cache/release/first .cache/release/second
+      - run: sudo apt-get update && sudo apt-get install -y rpm cpio
       - run: python scripts/release.py smoke .cache/release/first
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

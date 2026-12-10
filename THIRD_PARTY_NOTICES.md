@@ -66,7 +66,7 @@ For a binary distribution, record its actual linked module set with `go version 
 
 ## Release binaries
 
-[Release archives](docs/releasing.md) contain one static `linux/amd64` binary. `scripts/release.py` reads the linked module set from the binary with `go version -m` and copies every license, notice, and patent file of those modules, nested ones included, into `licenses/<module path>/`. For example, `gozstd` links prebuilt zstd code; the zstd distribution is dual-licensed, and its BSD `LICENSE` and GPL-2.0 `COPYING` are both retained. The archive also contains this file, `LICENSE`, `NOTICE`, and the toolchain notices below. Links in this file point into the source repository.
+[Release archives and packages](docs/releasing.md) contain one static `linux/amd64` binary. `scripts/release.py` reads the linked module set from the binary with `go version -m` and copies every license, notice, and patent file of those modules, nested ones included, into `licenses/<module path>/`. For example, `gozstd` links prebuilt zstd code; the zstd distribution is dual-licensed, and its BSD `LICENSE` and GPL-2.0 `COPYING` are both retained. The archive and the packages also contain this file, `LICENSE`, `NOTICE`, and the toolchain notices below. Links in this file point into the source repository.
 
 [`release/licenses.json`](release/licenses.json) records the reviewed SPDX expression and a digest of the license files of every linked module. The build fails when a module is linked or dropped, or its license files change, until the record is updated after review. The same expressions appear in the build record and the CycloneDX SBOM. The version table above is maintained by hand. Each release's build record and SBOM are the authoritative inventory.
 
