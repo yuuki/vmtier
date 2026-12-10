@@ -13,40 +13,38 @@ the index of packs that the archiver and
 [window compaction](serve.md#window-compaction) write
 ([ADR 0022](adr/0022-binary-pack-index.md)):
 
-- `"json"` (default): the original encoding. A query decodes and validates
-  the whole index of each selected pack and evaluates its matchers on every
-  series.
-- `"binary"`: the same directory with a symbol table of label names and
+- `"binary"` (default): the directory with a symbol table of label names and
   values, label postings, and fixed-size block records. A query reads the
   verified bytes in place. The postings narrow the pack to candidate series,
   and the query's matcher then decides each candidate, so the results are the
   results of the JSON index. In the [measured fixture](selective-index-validation.md)
   the binary index has about 27% of the bytes, and a selective query
   spends less than one hundredth of the index decode time.
+- `"json"`: the original encoding. A query decodes and validates the whole
+  index of each selected pack and evaluates its matchers on every series.
+  Set it only to stop writing binary indexes, for example if a defect of the
+  binary encoding is found.
 
 Both encodings describe pack format v1 with the same payload and limits. One
-catalog can hold both, and every command of this release reads both. A reader
+catalog can hold both, and every command reads both. A reader
 recognizes the encoding from the bytes of the object; the key suffix (`.json`
 or `.idx`) is only a name. The catalog records the length and SHA-256 of the
 index object in either encoding, and the reader verifies them before it uses
 or caches the bytes.
 
-A release before this encoding cannot read a binary index and fails queries
-of such a pack. Upgrade every `serve` replica and every host that runs
-`vmtier compact` or `vmtier verify` before you set `"binary"`; see
-[operations](operations.md#upgrade-and-rollback-of-the-index-encoding). The
-setting can change at any restart and applies to packs written afterwards.
+The setting can change at any restart and applies to packs written
+afterwards. A build from before this encoding cannot read a binary index and
+fails queries of such a pack; see
+[operations](operations.md#index-encoding-and-earlier-builds).
 
-With `"binary"`, a pack keeps a JSON index when the binary index would exceed
+With `"binary"`, a pack still gets a JSON index when the binary index would exceed
 the index byte limit (many short labels that are all distinct), or when a native metric name is not in the canonical form of the
 pinned encoder. `vmtier_query_index_reads_total{encoding}` shows which
 encoding queries read. The archiver does not compare the two sizes: a pack
 with very few series gets a binary index that is some bytes larger than its
 JSON index.
 
-No command converts a published binary index back to JSON, so a later
-downgrade to a release before this encoding is not possible while such packs
-are in the catalog.
+No command converts a published binary index back to JSON.
 
 ## Normalized windows
 

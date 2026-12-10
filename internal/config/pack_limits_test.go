@@ -45,7 +45,7 @@ func TestArchiveNormalizationPolicy(t *testing.T) {
 }
 
 func TestArchiveIndexEncodingPolicy(t *testing.T) {
-	for value, want := range map[string]pack.IndexEncoding{"": pack.IndexEncodingJSON, "json": pack.IndexEncodingJSON, "binary": pack.IndexEncodingBinary} {
+	for value, want := range map[string]pack.IndexEncoding{"": pack.IndexEncodingBinary, "json": pack.IndexEncodingJSON, "binary": pack.IndexEncodingBinary} {
 		c := good()
 		c.ArchiveIndexEncoding = value
 		if err := c.Validate(); err != nil {

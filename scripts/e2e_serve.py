@@ -302,7 +302,7 @@ class _ServeE2ERunner:
         self.report['fixture']['max_pack_blocks'] = self.args.pack_max_blocks or 100000
         if self.args.index_encoding:
             self.cfg['archive_index_encoding'] = self.args.index_encoding
-        self.report['fixture']['archive_index_encoding'] = self.args.index_encoding or 'json'
+        self.report['fixture']['archive_index_encoding'] = self.args.index_encoding or 'binary'
         self.config_path = self.work / 'config.json'
         self.config_path.write_text(json.dumps(self.cfg, indent=2))
         self.rpc_port, self.http_port = free_port(), free_port()
@@ -362,7 +362,7 @@ class _ServeE2ERunner:
         else:
             assert len(self.stable['packs']) == 6
         # The key suffix names the encoding of each committed index.
-        suffix = '.idx' if self.args.index_encoding == 'binary' else '.json'
+        suffix = '.json' if self.args.index_encoding == 'json' else '.idx'
         assert all(row['index_key'].endswith(suffix) for row in self.stable['packs']), 'committed index has another encoding'
         assert all(row['end_ms'] == self.boundary for row in self.stable['coverage'])
         assert all(row['end_ms'] <= self.boundary for row in self.stable['windows'])
@@ -493,7 +493,7 @@ class _ServeE2ERunner:
         # The queries of this process read the committed indexes in their
         # encoding and no other.
         reads = {encoding: c.get(f'vmtier_query_index_reads_total{{encoding="{encoding}"}}', 0) for encoding in ('json', 'binary')}
-        used = self.args.index_encoding or 'json'
+        used = self.args.index_encoding or 'binary'
         other = 'json' if used == 'binary' else 'binary'
         assert reads[used] > 0 and reads[other] == 0, f'index reads by encoding: {reads}'
         self.report['cache_measurement']['index_reads'] = reads
@@ -585,7 +585,7 @@ class _ServeE2ERunner:
         self.procs.command_stats([self.binary, 'compact', '-config', self.config_path, '-window', '2h', '-min-age', '0s'],
                                  self.work / 'compact.log', self.env)
         compacted = snapshot(self.database)
-        suffix = '.idx' if self.args.index_encoding == 'binary' else '.json'
+        suffix = '.json' if self.args.index_encoding == 'json' else '.idx'
         assert len(compacted['windows']) == 4, f'expected 4 windows after 2h compaction, got {len(compacted["windows"])}'
         assert compacted['state']['generation'] == self.stable['state']['generation'] + 2
         assert_stream_totals(compacted['coverage'], compacted['windows'], compacted['packs'])
@@ -691,7 +691,7 @@ def main():
     parser.add_argument('--labels-api-duration', choices=['5s', '30s'], default='30s', help='stock tiered vmselect labels API deadline')
     parser.add_argument('--measure-warm-metadata', action='store_true', help='prime and measure repeated metadata calls with the immutable cache enabled')
     parser.add_argument('--pack-max-blocks', type=positive_int, help='Lower the pack block limit to force multi-pack service windows (for example 4)')
-    parser.add_argument('--index-encoding', choices=['json', 'binary'], help='archive_index_encoding of the service (default: omitted, which is json)')
+    parser.add_argument('--index-encoding', choices=['json', 'binary'], help='archive_index_encoding of the service (default: omitted, which is binary)')
     args = parser.parse_args()
     if args.pack_max_blocks and args.pack_max_blocks > 100000:
         parser.error('--pack-max-blocks must be at most 100000')

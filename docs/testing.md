@@ -462,14 +462,15 @@ exactly the results of the JSON index. The checks are:
   `FuzzBuildPacks` (every built index in both encodings) and `FuzzMatcher`
   (the prefilters keep every series that the matcher accepts).
 - The service suite compares stock vmselect over Hot and Cold with a reference
-  cluster. `--index-encoding binary` makes the service write binary indexes,
-  also in its compaction step, and requires that its queries read only binary
-  indexes. Hosted CI uses it for the `ci-serve-s3-binary` run; the
-  `ci-serve-local` and `ci-serve-s3` runs keep the JSON default.
+  cluster. It writes binary indexes by default, also in its compaction step,
+  and requires that its queries read only indexes of that encoding.
+  `--index-encoding json` does the same with JSON indexes. Hosted CI uses it
+  for the `ci-serve-s3-json` run; the `ci-serve-local` and `ci-serve-s3` runs
+  keep the binary default.
 
 ```sh
-python3 scripts/e2e_serve.py --backend local --index-encoding binary \
-  --workdir .cache/serve-binary-index
+python3 scripts/e2e_serve.py --backend local --index-encoding json \
+  --workdir .cache/serve-json-index
 ```
 
 To measure both encodings on the same windows, set the scale as

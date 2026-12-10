@@ -69,7 +69,7 @@ The small Moto fixture showed expensive uncached reads and effective warm cachin
 It does not establish a need for postings lists, a new index format, compaction,
 or a different storage format. Those changes need a measured workload first.
 A later measurement of a pack at the default series limit found that decoding
-its JSON index dominates a selective query; it led to the opt-in binary index
+its JSON index dominates a selective query; it led to the binary index
 ([ADR 0022](adr/0022-binary-pack-index.md)).
 
 ## SQLite deployment and ownership
@@ -350,7 +350,7 @@ entry allowance. Slices are copied into owned allocations to avoid retaining an
 unaccounted combined-response buffer. Parsed indexes are not retained in the cache;
 JSON indexes are parsed and validated per query under index-size and structural bounds.
 Their transient allocation and allocator overhead are outside the cache total.
-With the opt-in [binary index](adr/0022-binary-pack-index.md) the reader uses the
+With the [binary index](adr/0022-binary-pack-index.md), the default for new packs, the reader uses the
 cached index bytes in place: label postings narrow a pack to candidate series, and
 the same matcher decides each candidate.
 Catalog authority and required coverage are checked on every query, even when
@@ -559,7 +559,7 @@ separately from the fast recent-only Hot reconstruction by the opt-in
 - Disk-backed sample verification, arbitrary high cardinality, and unbounded queries.
 - Downsampling and another storage format. Window compaction
   ([ADR 0015](adr/0015-window-compaction.md)) and the binary index with label
-  postings ([ADR 0022](adr/0022-binary-pack-index.md)) are implemented, both opt-in.
+  postings ([ADR 0022](adr/0022-binary-pack-index.md)) are implemented; compaction is opt-in.
 - Automatic backfill and deletion/tombstones. Garbage collection of failed
   attempts' objects ([ADR 0006](adr/0006-orphan-garbage-collection.md)), Cold
   retention ([ADR 0007](adr/0007-cold-retention.md)), window compaction

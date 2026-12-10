@@ -2,10 +2,10 @@
 
 ## Status
 
-Accepted and implemented (#85). The binary encoding is opt-in: the top-level
-configuration key `archive_index_encoding` selects `"json"` (default) or
-`"binary"` for the index of new packs. Every reader of this release accepts
-both encodings in one catalog. Pack format v1, the block payload, both catalog
+Accepted and implemented (#85). The binary encoding is the default: the
+top-level configuration key `archive_index_encoding` selects `"binary"`
+(default) or `"json"` for the index of new packs. Every reader accepts both
+encodings in one catalog. Pack format v1, the block payload, both catalog
 schemas and the publication protocol are unchanged.
 
 ## Context
@@ -197,7 +197,7 @@ that queries read and the time spent to decode and select from them.
 
 ### Indexes that keep the JSON encoding
 
-With `"binary"`, a pack keeps a JSON index when:
+With `"binary"`, a pack still gets a JSON index when:
 
 - a native metric name is not in the canonical form of the pinned encoder
   (for example a name with a raw byte `0x02`, which the pinned decoder
@@ -216,29 +216,36 @@ from the bytes and never from the key.
 
 ### Rollout, fallback and compatibility
 
-- A release before this decision cannot read a binary index: its queries of
-  such a pack fail (they do not return an empty result), and its compaction
-  and `vmtier verify` fail on it. Upgrade every process that reads the
-  catalog first: all `serve` replicas, and hosts that run `vmtier compact`
-  or `vmtier verify`. Only then set `"archive_index_encoding": "binary"`.
-  This is the reason for the JSON default.
+- The binary encoding is the default because vmtier had no release when this
+  decision was made: the first release reads both encodings, so no released
+  version can meet an index that it cannot read. An opt-in default would only
+  have protected fleets that mix versions, and no such fleet exists.
+- The JSON encoding stays for three reasons: packs that the binary encoding
+  cannot store (above), catalogs and fixtures that were written before this
+  decision, and the setting `"json"` as a switch if a defect of the binary
+  encoding is found.
+- A build from before this decision cannot read a binary index: its queries
+  of such a pack fail (they do not return an empty result), and its
+  compaction and `vmtier verify` fail on it. A deployment of such a build
+  must update every process that reads the catalog (all `serve` replicas,
+  and hosts that run `vmtier compact` or `vmtier verify`) before any process
+  writes with the new default, or set `"archive_index_encoding": "json"` on
+  the writers until then.
 - The setting can change at any restart and applies to packs written
   afterwards. Published packs are immutable and keep their index.
   [Window compaction](../serve.md#window-compaction) writes the configured
   encoding and reads sources of either encoding, so it converts the windows
   that it rewrites. It rewrites only a span that holds two or more windows:
   a window that already has the target width is never rewritten.
-- To go back, set `"json"` (or remove the key) and restart. Binary indexes
-  that are already published stay readable by this release.
-- A downgrade to a release without this decision is possible only while no
-  committed pack has a binary index. No command converts a published binary
-  index to JSON. Compaction under the JSON setting converts only the spans
-  that it rewrites, and a wider compaction target cannot be made narrow
-  again. Windows with binary indexes otherwise leave the catalog only through
-  [Cold retention](../serve.md#cold-retention). Treat `"binary"` as a
-  one-way step with regard to older releases, and keep a release that reads
-  both encodings. The older release also rejects the unknown configuration
-  key.
+- To write JSON indexes again, set `"json"` and restart. Binary indexes that
+  are already published stay readable.
+- No command converts a published binary index to JSON. Compaction under the
+  JSON setting converts only the spans that it rewrites, and a wider
+  compaction target cannot be made narrow again. Windows with binary indexes
+  otherwise leave the catalog only through
+  [Cold retention](../serve.md#cold-retention). A catalog with binary
+  indexes therefore cannot go back to a build from before this decision;
+  that build also rejects the unknown configuration key.
 - The catalog has no column for the encoding. The index key that it records
   ends in `.idx` for a binary index; `vmtier plan` prints
   the keys. The metrics above show which encoding queries read.
@@ -295,7 +302,7 @@ left for a later decision.
 
 ## Consequences
 
-- With `"binary"`, new packs have a smaller index that the reader does not
+- New packs have a smaller index that the reader does not
   decode completely. The [measurements](../selective-index-validation.md)
   give the sizes, times and work for selective and broad queries.
 - A broad query still decodes every matching series; its index cost falls

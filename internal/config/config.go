@@ -501,7 +501,7 @@ func (c *Config) validateBudgets() error {
 		return errors.New(`archive_normalization must be "lossless" (default) or "off"`)
 	}
 	if _, ok := archiveIndexEncoding(c.ArchiveIndexEncoding); !ok {
-		return errors.New(`archive_index_encoding must be "json" (default) or "binary"`)
+		return errors.New(`archive_index_encoding must be "binary" (default) or "json"`)
 	}
 	limits := c.GatewayLimits()
 	if c.QueryMemoryBytes < 0 || limits.QueryMemoryBytes < limits.QueryWorkBytes || limits.QueryMemoryBytes > 8<<30 {
@@ -571,15 +571,16 @@ func (c *Config) Archive(start, end int64) archive.Config {
 }
 
 // archiveIndexEncoding maps the archive_index_encoding key to the encoding of
-// the index of new packs (ADR 0022). An omitted key selects JSON.
+// the index of new packs (ADR 0022). An omitted key selects the binary
+// encoding.
 func archiveIndexEncoding(value string) (pack.IndexEncoding, bool) {
 	switch value {
-	case "", "json":
-		return pack.IndexEncodingJSON, true
-	case "binary":
+	case "", "binary":
 		return pack.IndexEncodingBinary, true
+	case "json":
+		return pack.IndexEncodingJSON, true
 	}
-	return pack.IndexEncodingJSON, false
+	return pack.IndexEncodingBinary, false
 }
 
 // archiveNormalization maps the archive_normalization key to the stored form

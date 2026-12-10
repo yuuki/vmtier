@@ -241,7 +241,7 @@ index are listed in [testing](testing.md#pack-index-encodings):
   see [testing](testing.md#pack-index-encodings) for how to run it. It passed
   on the local object store with both encodings
   (`scripts/e2e_serve.py --backend local`, with and without
-  `--index-encoding binary`), including 360 differential checks after a
+  `--index-encoding json`), including 360 differential checks after a
   compaction. That run used stock binaries built from the Go module cache
   copy of the pinned VictoriaMetrics source, not from `scripts/build-vm.sh`,
-  and it did not use S3. CI runs the S3 variant with the binary encoding.
+  and it did not use S3. CI runs the S3 variant with both encodings.
