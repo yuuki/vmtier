@@ -61,6 +61,13 @@ func checkBackfillWindow(t *testing.T, ctx context.Context, c Contract, s backfi
 	}
 	recordBackfillRef(t, s, ref)
 
+	// A backfill never empties a window.
+	empty := b
+	empty.Packs = nil
+	if _, err := backfiller.BackfillWindow(ctx, empty); err == nil || !strings.Contains(err.Error(), "holds no packs") {
+		t.Fatalf("expected a refusal of an empty replacement, got %v", err)
+	}
+
 	// A stale digest, and a range that is not one stored window, conflict.
 	stale := b
 	stale.ExpectedDigest = digests[0]

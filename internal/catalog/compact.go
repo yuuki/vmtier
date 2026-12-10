@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/yuuki/vmtier/internal/pack"
@@ -173,6 +174,10 @@ func checkCompactionMatch(existing []compactedSourceWindow, comp Compaction, new
 // or still has the expected digest. A window that a compaction merged into a
 // wider span, or that retention retired, is a conflict.
 func checkBackfillMatch(existing []compactedSourceWindow, comp Compaction, newDigest string) (bool, error) {
+	if len(comp.Packs) == 0 {
+		// A backfill adds samples, so its result always holds a pack.
+		return false, errors.New("backfill replacement holds no packs")
+	}
 	if len(existing) != 1 || existing[0].start != comp.Start || existing[0].end != comp.End {
 		return false, ErrConflict
 	}

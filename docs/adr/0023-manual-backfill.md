@@ -37,8 +37,8 @@ compaction did not:
   Cold stores, and replaces the window with packs that hold the union.
   - A stored sample is never removed: a sample that the source no longer
     holds stays in Cold.
-  - A stored sample is never changed: a window whose source holds another
-    value for a stored timestamp of a series fails with both values in the
+  - A stored sample is never changed: a window for which the source serves
+    another value for a stored timestamp of a series fails with both values in the
     error, and nothing of that window is uploaded or committed. Correction and
     deletion of samples stay unsupported.
   - A window that gains no sample is left as it is, with no upload and no
@@ -104,9 +104,31 @@ compaction did not:
   Cold does not change at the moment of the replacement. A stock result cache
   that stored an answer before the administrator's write must be
   [reset](../compatibility.md#stock-result-cache).
+- A conflict is defined on the values that the source serves after the
+  deduplicator of the catalog contract, which keeps the greatest value of the
+  rows of one timestamp, as in a first publication. A row that an
+  administrator writes at a stored timestamp with a smaller value or a stale
+  marker loses there against the stored value. The export then serves the
+  stored value, so the command neither fails nor changes anything, and does
+  not report the row. Only a greater value or, for a stored stale marker, any
+  value is a conflict.
+- `archive_timeout` bounds the read of the stored window, the export of each
+  base window, and the upload with its commit separately. A compacted span
+  needs one export for each base window; only the last step holds pending
+  keys, so `orphan_gc_min_age >= archive_timeout` still protects them.
+- The comparison of a stored and an exported value is exact. If Hot returns
+  another value for an unchanged stored sample (for example after a merge that
+  changed the decimal scale of a block and lost digits), the window fails as
+  a conflict. This fails safe, and the stock-VM suites have not shown it.
 - The command cannot see a sample that Hot accepted but does not serve yet.
-  The administrator waits until the written samples are searchable, and can
-  repeat the range.
+  Stock VictoriaMetrics serves a new series to the all-series selector of the
+  export and of the oracle some seconds after it answers a query that names
+  the series ([ADR 0010](0010-lateness-until-searchable.md)); in the service
+  suite the fourth dry run, about four seconds after the flush, was the first
+  to see the written samples. The export and the oracle agree during that
+  time, so the checks pass with fewer samples. The administrator uses
+  `-dry-run` until it reports the written number, and can repeat the range: a
+  run that was too early only adds less.
 - Superseded objects stay billed until garbage collection deletes them;
   without garbage collection they stay for good.
 - `spec/VmtierPublication.tla` gains `StartBackfill`, which commits through

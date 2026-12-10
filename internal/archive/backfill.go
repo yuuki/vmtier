@@ -90,18 +90,11 @@ func (b *Backfiller) Run(ctx context.Context) (BackfillResult, error) {
 	if err != nil {
 		return out, err
 	}
-	timeout := b.WindowTimeout
-	if timeout <= 0 {
-		timeout = defaultCompactionSpanTimeout
-	}
 	for _, w := range windows {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		windowCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := run.backfillWindow(windowCtx, w)
-		cancel()
-		if err != nil {
+		if err := run.backfillWindow(ctx, w); err != nil {
 			return out, fmt.Errorf("backfill tenant %s source %s window [%d,%d): %w", b.Tenant, b.SourceID, w.Start, w.End, err)
 		}
 		out.Windows++
@@ -201,6 +194,21 @@ func (r *backfillRun) storedWindows(ctx context.Context) ([]catalog.Window, erro
 	return plan.Windows, nil
 }
 
+// timed runs one step of a window under the window timeout. The read of the
+// stored window, the export of each base window, and the upload with its
+// commit are separate steps: a compacted span of many base windows needs many
+// exports, and only the last step holds pending keys, which must not outlive
+// the minimum age of garbage collection.
+func (r *backfillRun) timed(ctx context.Context, step func(context.Context) error) error {
+	timeout := r.b.WindowTimeout
+	if timeout <= 0 {
+		timeout = defaultCompactionSpanTimeout
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return step(stepCtx)
+}
+
 func (r *backfillRun) limits() (maxInputBytes int64, maxSamples int) {
 	maxInputBytes, maxSamples = r.b.MaxInputBytes, r.b.MaxSamples
 	if maxInputBytes <= 0 {
@@ -230,7 +238,9 @@ func (r *backfillRun) backfillWindow(ctx context.Context, w catalog.Window) erro
 	}
 	rows := 0
 	stored := map[string]*compactSeriesAcc{}
-	if err := (&Compactor{Store: r.b.Store}).loadSourceWindow(ctx, r.tenant, w, maxSamples, &rows, stored); err != nil {
+	if err := r.timed(ctx, func(ctx context.Context) error {
+		return (&Compactor{Store: r.b.Store}).loadSourceWindow(ctx, r.tenant, w, maxSamples, &rows, stored)
+	}); err != nil {
 		return backfillLimitError(err)
 	}
 	exported, err := r.exportWindow(ctx, w, maxSamples, &rows)
@@ -248,18 +258,21 @@ func (r *backfillRun) backfillWindow(ctx context.Context, w catalog.Window) erro
 		r.count(w, addedSamples, addedSeries, oldBytes, nil)
 		return nil
 	}
-	refs, err := r.stage(ctx, w, union)
-	if err != nil {
+	var refs []catalog.PackRef
+	if err := r.timed(ctx, func(ctx context.Context) error {
+		if refs, err = r.stage(ctx, w, stored, union); err != nil {
+			return err
+		}
+		if err := r.cfg.validateTime(w.Start, w.End, r.b.clock()); err != nil {
+			return err
+		}
+		if err := hook(r.cfg, "verified"); err != nil {
+			return err
+		}
+		_, err := r.repo.BackfillWindow(ctx, catalog.Backfill{
+			Tenant: w.Tenant, SourceID: w.SourceID, Start: w.Start, End: w.End, ExpectedDigest: digest, Packs: refs,
+		})
 		return err
-	}
-	if err := r.cfg.validateTime(w.Start, w.End, r.b.clock()); err != nil {
-		return err
-	}
-	if err := hook(r.cfg, "verified"); err != nil {
-		return err
-	}
-	if _, err := r.repo.BackfillWindow(ctx, catalog.Backfill{
-		Tenant: w.Tenant, SourceID: w.SourceID, Start: w.Start, End: w.End, ExpectedDigest: digest, Packs: refs,
 	}); err != nil {
 		return err
 	}
@@ -296,12 +309,15 @@ func (r *backfillRun) exportWindow(ctx context.Context, w catalog.Window, maxSam
 	for start := w.Start; start < w.End; start += r.contract.WindowMS {
 		var window map[string]*compactSeriesAcc
 		before := *rows
-		_, err := buildVerifiedPacks(ctx, r.cfg, r.source, r.tenant, start, start+r.contract.WindowMS, func() func(*pack.Index, []byte) error {
-			// A window that is not normalizable is exported again.
-			window, *rows = map[string]*compactSeriesAcc{}, before
-			return func(idx *pack.Index, data []byte) error {
-				return appendSourcePackSeries(idx, data, maxSamples, rows, window)
-			}
+		err := r.timed(ctx, func(ctx context.Context) error {
+			_, err := buildVerifiedPacks(ctx, r.cfg, r.source, r.tenant, start, start+r.contract.WindowMS, func() func(*pack.Index, []byte) error {
+				// A window that is not normalizable is exported again.
+				window, *rows = map[string]*compactSeriesAcc{}, before
+				return func(idx *pack.Index, data []byte) error {
+					return appendSourcePackSeries(idx, data, maxSamples, rows, window)
+				}
+			})
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -317,6 +333,11 @@ func (r *backfillRun) exportWindow(ctx context.Context, w catalog.Window, maxSam
 // one window, and how many samples and series the export adds. Both inputs
 // are deduplicated per series. It fails with ErrBackfillConflict when the two
 // hold different values for one timestamp of a series.
+//
+// The exported value of a timestamp is the one that the deduplicator of the
+// catalog contract keeps, as in a first publication. A second row of a stored
+// timestamp that loses against the stored value there (a smaller value or a
+// stale marker) is therefore not a conflict and adds nothing.
 func mergeBackfill(stored, exported map[string]*compactSeriesAcc) ([]pack.CompactedSeries, uint64, int, error) {
 	union := make(map[string]*compactSeriesAcc, len(stored)+len(exported))
 	for key, acc := range stored {
@@ -376,8 +397,9 @@ func addedRows(stored, exported []pack.DecimalSample) ([]pack.DecimalSample, err
 
 // stage builds the packs of the merged window, records, uploads and reads
 // back each of them, and verifies the read-back bytes through the read path's
-// decoder against the merged samples.
-func (r *backfillRun) stage(ctx context.Context, w catalog.Window, union []pack.CompactedSeries) ([]catalog.PackRef, error) {
+// decoder against the merged samples and, apart from the merge, against the
+// stored samples: each of them must be in the new packs with its value.
+func (r *backfillRun) stage(ctx context.Context, w catalog.Window, stored map[string]*compactSeriesAcc, union []pack.CompactedSeries) ([]catalog.PackRef, error) {
 	expected := make(map[string][]sample, len(union))
 	for _, s := range union {
 		key, err := pack.CanonicalSeriesKey(s.Labels)
@@ -416,5 +438,27 @@ func (r *backfillRun) stage(ctx context.Context, w catalog.Window, union []pack.
 	if err := compareSampleMaps(expected, verified.samples, expectedSeriesNames(union), verified.names); err != nil {
 		return nil, fmt.Errorf("backfill independent verification failed: %w", err)
 	}
+	if err := checkStoredKept(stored, verified.samples); err != nil {
+		return nil, fmt.Errorf("backfill independent verification failed: %w", err)
+	}
 	return refs, nil
+}
+
+// checkStoredKept requires every stored sample in the read-back samples of
+// the new packs, with its value. It does not use the result of the merge, so
+// a defect of the merge cannot hide a lost or changed sample.
+func checkStoredKept(stored map[string]*compactSeriesAcc, readBack map[string][]sample) error {
+	for key, acc := range stored {
+		rows := readBack[key]
+		i := 0
+		for _, old := range acc.samples {
+			for i < len(rows) && rows[i].timestamp < old.Timestamp {
+				i++
+			}
+			if i == len(rows) || rows[i].timestamp != old.Timestamp || !sameSampleFloat(rows[i].value, old.Float64()) {
+				return fmt.Errorf("stored sample of series %s at %d is not in the new packs", key, old.Timestamp)
+			}
+		}
+	}
+	return nil
 }

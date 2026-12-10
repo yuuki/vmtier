@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,21 +344,25 @@ func TestBackfillRangeAndRetentionChecks(t *testing.T) {
 	ctx := context.Background()
 	hour := time.Hour.Milliseconds()
 	f.source.set("a", f.start+5, 10)
-	tests := map[string]func(*Backfiller){
-		"unaligned":        func(b *Backfiller) { b.Start++ },
-		"empty":            func(b *Backfiller) { b.End = b.Start },
-		"before coverage":  func(b *Backfiller) { b.Start -= hour },
-		"after coverage":   func(b *Backfiller) { b.End += hour },
-		"unknown tenant":   func(b *Backfiller) { b.Tenant = "9:9" },
-		"unknown source":   func(b *Backfiller) { b.SourceID = "hot-z" },
-		"expired from Hot": func(b *Backfiller) { b.now = func() time.Time { return testNow.Add(30 * time.Hour) } },
+	tests := map[string]struct {
+		mutate func(*Backfiller)
+		reason string
+	}{
+		"unaligned":        {func(b *Backfiller) { b.Start++ }, "whole windows"},
+		"empty":            {func(b *Backfiller) { b.End = b.Start }, "whole windows"},
+		"before coverage":  {func(b *Backfiller) { b.Start -= hour }, "outside the published range"},
+		"after coverage":   {func(b *Backfiller) { b.End += hour }, "outside the published range"},
+		"unknown tenant":   {func(b *Backfiller) { b.Tenant = "9:9" }, "configured tenant and source"},
+		"unknown source":   {func(b *Backfiller) { b.SourceID = "hot-z" }, "configured tenant and source"},
+		"expired from Hot": {func(b *Backfiller) { b.now = func() time.Time { return testNow.Add(30 * time.Hour) } }, "retention"},
 	}
-	for name, mutate := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			b := f.backfiller()
-			mutate(b)
-			if result, err := b.Run(ctx); err == nil || result.ReplacedWindows != 0 {
-				t.Fatalf("expected a refusal: %+v %v", result, err)
+			tc.mutate(b)
+			result, err := b.Run(ctx)
+			if err == nil || result.ReplacedWindows != 0 || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("expected a refusal with %q: %+v %v", tc.reason, result, err)
 			}
 		})
 	}
@@ -401,5 +407,83 @@ func TestBackfillSampleLimit(t *testing.T) {
 	b.MaxSamples = 3
 	if _, err := b.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "sample limit") {
 		t.Fatalf("sample limit: %v", err)
+	}
+}
+
+// A second row of a stored timestamp that the deduplicator of the catalog
+// contract drops (a smaller value) is not served by the source after
+// deduplication. It is not a conflict, and it never changes the stored value.
+func TestBackfillIgnoresARowThatTheDeduplicatorDrops(t *testing.T) {
+	upstream, source := newMutableSource(t)
+	var lower atomic.Bool
+	var lowerTS atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp, err := http.Get(upstream.URL + r.URL.Path + "?" + r.URL.RawQuery)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if strings.HasSuffix(r.URL.Path, "/export/native") && lower.Load() {
+			q := r.URL.Query()
+			start, _ := rawTimestamp([]byte(q.Get("start")))
+			end, _ := rawTimestamp([]byte(q.Get("end")))
+			if ts := lowerTS.Load(); ts >= start && ts <= end {
+				mn := pack.MetricName(pack.Tenant{}, map[string]string{"__name__": "x", "job": "a"})
+				name := mn.MarshalNoAccountIDProjectID(nil)
+				var block storage.Block
+				block.Init(&storage.TSID{}, []int64{ts}, []int64{0}, 0, 64)
+				payload := block.MarshalPortable(nil)
+				body = encoding.MarshalUint32(body, uint32(len(name)))
+				body = append(body, name...)
+				body = encoding.MarshalUint32(body, uint32(len(payload)))
+				body = append(body, payload...)
+			}
+		}
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(proxy.Close)
+	cfg := baseConfig(proxy.URL)
+	f := &backfillFixture{t: t, source: source, cfg: cfg, start: cfg.CoverageStart, end: cfg.CoverageStart + 2*time.Hour.Milliseconds()}
+	for i := int64(0); i < 4; i++ {
+		source.set("a", f.start+i*1800_000, i+1)
+	}
+	f.archiver, _ = newSQLiteArchiver(t, cfg)
+	for pass := 0; pass < 2; pass++ {
+		if result, err := f.archiver.RunPass(context.Background(), testNow); err != nil || result.CommittedWindows != 1 {
+			t.Fatalf("archive pass %d: %+v %v", pass, result, err)
+		}
+	}
+	// The source now holds the rows (start, 1) and (start, 0).
+	lowerTS.Store(f.start)
+	lower.Store(true)
+	if result, err := f.backfiller().Run(context.Background()); err != nil || result.ReplacedWindows != 0 || result.AddedSamples != 0 {
+		t.Fatalf("a dropped row alone: %+v %v", result, err)
+	}
+	// With a new sample in the same window the window is replaced, and the
+	// stored value of the shared timestamp stays.
+	source.set("a", f.start+5, 9)
+	if result, err := f.backfiller().Run(context.Background()); err != nil || result.ReplacedWindows != 1 || result.AddedSamples != 1 {
+		t.Fatalf("a dropped row next to a new sample: %+v %v", result, err)
+	}
+	f.requireColdEqualsSource()
+}
+
+func TestCheckStoredKept(t *testing.T) {
+	stored := map[string]*compactSeriesAcc{"k": {samples: []pack.DecimalSample{{Timestamp: 10, Value: 1}, {Timestamp: 20, Value: 2}}}}
+	kept := map[string][]sample{"k": {{timestamp: 5, value: 7}, {timestamp: 10, value: 1}, {timestamp: 20, value: 2}}}
+	if err := checkStoredKept(stored, kept); err != nil {
+		t.Fatal(err)
+	}
+	for name, readBack := range map[string]map[string][]sample{
+		"lost sample":   {"k": {{timestamp: 10, value: 1}}},
+		"changed value": {"k": {{timestamp: 10, value: 1}, {timestamp: 20, value: 3}}},
+		"lost series":   {},
+	} {
+		if err := checkStoredKept(stored, readBack); err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
 	}
 }
