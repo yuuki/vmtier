@@ -148,43 +148,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archGetData",
    "who": 1,
    "outcome": "ok",
@@ -298,6 +261,43 @@
    }
   },
   {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "lateWrite",
    "lo": 0,
    "hi": 1,
@@ -320,7 +320,54 @@
     "ledger": {},
     "order": [],
     "arch": {
-     "1": "AIdle"
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
     },
     "gc": {
      "pc": "GIdle"
@@ -357,10 +404,18 @@
      "1": "Good",
      "2": "Good"
     },
-    "ledger": {},
-    "order": [],
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
     "arch": {
-     "1": "AIdle"
+     "1": "ARecorded"
     },
     "gc": {
      "pc": "GIdle"
@@ -378,86 +433,6 @@
   },
   {
    "name": "bfSelect",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 1
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 1
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "archRecord",
-   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 1,
@@ -553,6 +528,101 @@
    }
   },
   {
+   "name": "bfGet",
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RSelected",
+     "next": 2
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "bfGet",
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RStaged"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
@@ -594,57 +664,7 @@
      "pc": "RIdle"
     },
     "bf": {
-     "pc": "RSelected",
-     "next": 1
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "bfGet",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 2
+     "pc": "RStaged"
     },
     "late": [
      0
@@ -693,8 +713,7 @@
      "pc": "RIdle"
     },
     "bf": {
-     "pc": "RSelected",
-     "next": 2
+     "pc": "RStaged"
     },
     "late": [
      0
@@ -743,8 +762,7 @@
      "pc": "RIdle"
     },
     "bf": {
-     "pc": "RSelected",
-     "next": 2
+     "pc": "RStaged"
     },
     "late": [
      0
@@ -754,53 +772,6 @@
   {
    "name": "archPublish",
    "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 2
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "bfGet",
    "outcome": "ok",
    "state": {
     "generation": 2,
@@ -939,196 +910,6 @@
    }
   },
   {
-   "name": "compGet",
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 2
-    },
-    "bf": {
-     "pc": "RStaged"
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "compGet",
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 3
-    },
-    "bf": {
-     "pc": "RStaged"
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "compGet",
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 4
-    },
-    "bf": {
-     "pc": "RStaged"
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "lateWrite",
-   "lo": 1,
-   "hi": 2,
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 4
-    },
-    "bf": {
-     "pc": "RStaged"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
    "name": "bfRecord",
    "outcome": "ok",
    "state": {
@@ -1173,14 +954,178 @@
     },
     "comp": {
      "pc": "RSelected",
+     "next": 1
+    },
+    "bf": {
+     "pc": "RRecorded"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "compGet",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RSelected",
+     "next": 2
+    },
+    "bf": {
+     "pc": "RRecorded"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "compGet",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RSelected",
+     "next": 3
+    },
+    "bf": {
+     "pc": "RRecorded"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "compGet",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RSelected",
      "next": 4
     },
     "bf": {
      "pc": "RRecorded"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
@@ -1234,8 +1179,62 @@
      "pc": "RRecorded"
     },
     "late": [
-     0,
-     1
+     0
+    ]
+   }
+  },
+  {
+   "name": "bfPutData",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RStaged"
+    },
+    "bf": {
+     "pc": "RPutData"
+    },
+    "late": [
+     0
     ]
    }
   },
@@ -1264,7 +1263,8 @@
      "1": "Good",
      "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "6": "Good"
     },
     "ledger": {
      "5": "Pending",
@@ -1292,11 +1292,10 @@
      "pc": "RRecorded"
     },
     "bf": {
-     "pc": "RRecorded"
+     "pc": "RPutData"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
@@ -1326,6 +1325,7 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
+     "6": "Good",
      "8": "Good"
     },
     "ledger": {
@@ -1354,11 +1354,10 @@
      "pc": "RPutData"
     },
     "bf": {
-     "pc": "RRecorded"
+     "pc": "RPutData"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
@@ -1388,6 +1387,7 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
+     "6": "Good",
      "7": "Good",
      "8": "Good"
     },
@@ -1417,11 +1417,74 @@
      "pc": "RPutIndex"
     },
     "bf": {
-     "pc": "RRecorded"
+     "pc": "RPutData"
     },
     "late": [
-     0,
-     1
+     0
+    ]
+   }
+  },
+  {
+   "name": "bfPutIndex",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good",
+     "7": "Good",
+     "8": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending",
+     "7": "Pending",
+     "8": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ],
+     [
+      7,
+      8
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RPutIndex"
+    },
+    "bf": {
+     "pc": "RPutIndex"
+    },
+    "late": [
+     0
     ]
    }
   },
@@ -1451,6 +1514,8 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
+     "5": "Good",
+     "6": "Good",
      "7": "Good",
      "8": "Good"
     },
@@ -1480,11 +1545,74 @@
      "pc": "RGotData"
     },
     "bf": {
-     "pc": "RRecorded"
+     "pc": "RPutIndex"
     },
     "late": [
-     0,
-     1
+     0
+    ]
+   }
+  },
+  {
+   "name": "bfGetData",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good",
+     "7": "Good",
+     "8": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending",
+     "7": "Pending",
+     "8": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ],
+     [
+      7,
+      8
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RGotData"
+    },
+    "bf": {
+     "pc": "RGotData"
+    },
+    "late": [
+     0
     ]
    }
   },
@@ -1514,6 +1642,8 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
+     "5": "Good",
+     "6": "Good",
      "7": "Good",
      "8": "Good"
     },
@@ -1543,328 +1673,15 @@
      "pc": "RGotIndex"
     },
     "bf": {
-     "pc": "RRecorded"
+     "pc": "RGotData"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
   {
    "name": "compCommit",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 4,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "7": "Good",
-     "8": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ],
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RRecorded"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
-   "name": "bfPutData",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 4,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "6": "Good",
-     "7": "Good",
-     "8": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ],
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RPutData"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
-   "name": "bfPutIndex",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 4,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good",
-     "7": "Good",
-     "8": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ],
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RPutIndex"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
-   "name": "compLoad",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 4,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good",
-     "7": "Good",
-     "8": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ],
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RLoaded"
-    },
-    "bf": {
-     "pc": "RPutIndex"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
-   "name": "compSelect",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 4,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good",
-     "7": "Good",
-     "8": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ],
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RPutIndex"
-    },
-    "late": [
-     0,
-     1
-    ]
-   }
-  },
-  {
-   "name": "bfGetData",
    "outcome": "ok",
    "state": {
     "generation": 3,
@@ -1921,8 +1738,7 @@
      "pc": "RGotData"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
@@ -1984,14 +1800,76 @@
      "pc": "RGotIndex"
     },
     "late": [
-     0,
-     1
+     0
     ]
    }
   },
   {
    "name": "bfCommit",
    "outcome": "ok",
+   "state": {
+    "generation": 3,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 2,
+      "att": 4,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good",
+     "7": "Good",
+     "8": "Good"
+    },
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ],
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
+   "name": "lateWrite",
+   "lo": 1,
+   "hi": 2,
    "state": {
     "generation": 3,
     "coverage": 2,

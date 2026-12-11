@@ -206,6 +206,26 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_backfill_drops_stored", "property": "ReplacementsKeepSamples", "expect": "violation",
       "note": "No Go mutant: the fixture's source always holds the stored samples; TestBackfillNeverRemovesOrChangesStoredSamples covers a source that lost one" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_replace_uncounted", "property": "GenerationCounts", "expect": "violation",
-      "note": "Go mutant replace-uncounted" }
+      "note": "Go mutant replace-uncounted" },
+
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "Safety", "expect": "pass",
+      "note": "Multipart upload of the index as implemented, against the collector, crashes and Cold retention" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_compact", "property": "Safety", "expect": "pass",
+      "note": "Multipart upload with compaction" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverMultipartPublished", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverClientAborted", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverCollectorAbortedParts", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverUploadRecordRefused", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverUploadRefusedAfterCollectorAbort", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverLostCompletion", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverEmptyUploadLeft", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverBadIndexCaught", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_compact", "property": "NeverMultipartCompacted", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_unrecorded", "property": "MultipartUploadsAccounted", "expect": "violation",
+      "note": "As VmtierPublication_MultipartUnrecorded.cfg" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_record_claimed", "property": "MultipartUploadsAccounted", "expect": "violation",
+      "note": "An upload ID recorded on a claimed key" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_no_abort", "property": "MultipartUploadsAccounted", "expect": "violation",
+      "note": "A collector that deletes without the abort" }
   ]
 }

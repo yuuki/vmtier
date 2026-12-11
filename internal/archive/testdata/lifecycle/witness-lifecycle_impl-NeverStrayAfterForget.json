@@ -109,17 +109,14 @@
    }
   },
   {
-   "name": "archPutData",
-   "who": 1,
+   "name": "gcDelete",
    "outcome": "ok",
    "state": {
     "generation": 0,
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {
-     "2": "Good"
-    },
+    "objects": {},
     "ledger": {
      "1": "Deleting",
      "2": "Deleting"
@@ -131,11 +128,14 @@
      ]
     ],
     "arch": {
-     "1": "APutData"
+     "1": "ARecorded"
     },
     "gc": {
      "pc": "GDeleting",
-     "next": 1
+     "next": 2,
+     "deleted": [
+      1
+     ]
     },
     "comp": {
      "pc": "RIdle"
@@ -147,7 +147,8 @@
    }
   },
   {
-   "name": "gcDelete",
+   "name": "archPutData",
+   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -188,13 +189,15 @@
   },
   {
    "name": "gcDelete",
-   "outcome": "ok",
+   "outcome": "fail",
    "state": {
     "generation": 0,
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {},
+    "objects": {
+     "2": "Good"
+    },
     "ledger": {
      "1": "Deleting",
      "2": "Deleting"
@@ -211,7 +214,9 @@
     "gc": {
      "pc": "GForget",
      "deleted": [
-      1,
+      1
+     ],
+     "failed": [
       2
      ]
     },
@@ -232,16 +237,26 @@
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      2
+     ]
+    ],
     "arch": {
      "1": "APutData"
     },
     "gc": {
      "pc": "GDefer",
      "deleted": [
-      1,
+      1
+     ],
+     "failed": [
       2
      ]
     },
@@ -262,9 +277,17 @@
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      2
+     ]
+    ],
     "arch": {
      "1": "APutData"
     },
@@ -290,10 +313,17 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "1": "Good"
+     "1": "Good",
+     "2": "Good"
     },
-    "ledger": {},
-    "order": [],
+    "ledger": {
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      2
+     ]
+    ],
     "arch": {
      "1": "APutIndex"
     },

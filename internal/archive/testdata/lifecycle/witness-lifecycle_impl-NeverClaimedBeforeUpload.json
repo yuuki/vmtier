@@ -387,7 +387,7 @@
   {
    "name": "gcClaim",
    "outcome": "ok",
-   "upto": 3,
+   "upto": 1,
    "state": {
     "generation": 1,
     "coverage": 1,
@@ -398,17 +398,15 @@
      "2": "Good"
     },
     "ledger": {
-     "1": "Retired",
-     "2": "Retired",
+     "1": "Deleting",
+     "2": "Deleting",
      "3": "Deleting",
      "4": "Deleting"
     },
     "order": [
      [
       1,
-      2
-     ],
-     [
+      2,
       3,
       4
      ]

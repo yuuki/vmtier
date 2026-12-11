@@ -1162,58 +1162,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Retired",
-     "4": "Retired"
-    },
-    "order": [
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RLoaded"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "gcClaim",
    "outcome": "ok",
    "upto": 1,
@@ -1259,7 +1207,7 @@
      "next": 1
     },
     "comp": {
-     "pc": "RLoaded"
+     "pc": "RIdle"
     },
     "bf": {
      "pc": "RIdle"
@@ -1314,7 +1262,7 @@
      ]
     },
     "comp": {
-     "pc": "RLoaded"
+     "pc": "RIdle"
     },
     "bf": {
      "pc": "RIdle"

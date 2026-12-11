@@ -18,10 +18,11 @@
  * (internal/archive/lifecycle_mbt_test.go), and a schedule that the simulation
  * tests run (lifecycle_dst_test.go) is a sequence of these steps that this
  * model must allow. spec/VmtierPublication.tla stays the model of the
- * PostgreSQL lease, the fencing token and multipart uploads; this model has
- * none of them. Compaction and backfill are in both models: there with the
- * lease, here with one step for every call of Compactor.RunPass and
- * Backfiller.Run on the SQLite catalog and the store. specs/coldread.qnt
+ * PostgreSQL lease and the fencing token; this model has neither. Compaction,
+ * backfill and multipart uploads are in both models: there with the lease,
+ * here with one step for every call of Compactor.RunPass and Backfiller.Run
+ * on the SQLite catalog and the store, and for every request of a multipart
+ * upload. specs/coldread.qnt
  * stays the model of readers and of the timing of retired keys; here a key's
  * age is only an order, and the collector may claim a key however young it
  * is, because safety must not depend on the age (internal/catalog/pending.go).
@@ -58,6 +59,14 @@
  *                 uploadPackReadBack for the merged pack
  *   bfCommit      BackfillWindow (one transaction)
  *   bfCrash       the backfiller's process stops
+ *   archMpCreate, archMpRecord, archMpPart, archMpComplete, archMpAbort
+ *                 S3.putMultipart for the index object, in place of
+ *                 archPutIndex when MULTIPART: CreateMultipartUpload,
+ *                 RecordMultipartUpload (the catalog), UploadPart (twice),
+ *                 CompleteMultipartUpload, and AbortMultipartUpload after an
+ *                 error; compMp… and bfMp… are the same for a replacement
+ *   gcAbort       Collector.RunPass: AbortMultipartUpload of the next claimed
+ *                 key, when the claim returned an upload ID for it
  * The export from the source and its verification happen between archLoad and
  * archRecord, and for a backfill between the last bfGet and bfRecord. The
  * merge of a compaction happens between the last compGet and compRecord.
@@ -98,8 +107,22 @@
  * the record's time, then by the key, and the index key sorts first as its
  * name does in the code ("….idx" before "….pack").
  *
+ * Multipart uploads. S3.PutRecorded uploads an object of at least the
+ * configured threshold in parts. The model has it for one object of an
+ * attempt, the index, and with two parts: the tests make the index that
+ * large, and both objects go through the same code (putObject). An upload
+ * that holds parts holds storage that no listing of objects shows, so the
+ * catalog must know its upload ID: putMultipart records the ID in the ledger
+ * record of the key before the first part, the record must be pending, and
+ * the collector aborts the upload of a claimed key before it deletes the
+ * object and forgets the key. A request of an upload that the collector
+ * aborted fails (NoSuchUpload). After an error the client aborts its own
+ * upload; a crash aborts nothing. Not modeled: a part that S3 accepts after
+ * an abort because the two requests overlapped, and the retries of the SDK
+ * (the tests give every request one attempt).
+ *
  * Not modeled: empty windows (no objects), windows of several packs, several
- * streams, multipart uploads, the lease, readers; a compaction pass of several
+ * streams, the lease, readers; a compaction pass of several
  * spans (the tests set MaxSpans to 1) and its subdivision at the sample
  * limit; a backfill of a range of several stored windows, a backfill whose
  * source disagrees with a stored sample, and a dry run. A backfill is asked
@@ -165,10 +188,25 @@ module lifecycle {
   // added ones (mergeBackfill, checkStoredKept).
   const BACKFILL_KEEPS_STORED: bool
 
+  // Multipart uploads of the index object, and the switches of their
+  // accounting that are true in the implementation.
+  const MULTIPART: bool
+  // putMultipart records the upload ID in the ledger before the first part.
+  const RECORD_UPLOAD: bool
+  // RecordMultipartUpload requires the record of the key to be pending.
+  const UPLOAD_NEEDS_PENDING: bool
+  // The collector aborts the recorded upload of a claimed key before it
+  // deletes the object.
+  const GC_ABORTS: bool
+
   type Obj = Absent | Good | Bad
   type Entry = NoRec | Pending | Retired | Deleting
   type APc = AIdle | ALoaded | ARecorded | APutData | APutIndex | AGotData | AGotIndex
   type GPc = GIdle | GDeleting | GForget | GDefer
+  // The state of the multipart upload of an attempt's index, as its process
+  // knows it: after the previous request. MFailed: a request failed and the
+  // client's own abort is next.
+  type MPc = MNo | MCreated | MRecorded | MPart1 | MParts | MFailed
 
   // The pcs of a compactor or a backfiller: the state after the previous call.
   type RPc = RIdle | RLoaded | RSelected | RStaged | RRecorded | RPutData | RPutIndex | RGotData | RGotIndex
@@ -181,10 +219,13 @@ module lifecycle {
   // that the compactor read. [lo, hi): the span to replace. src: the stored
   // windows that the pass selected. n: the source objects read so far. att:
   // the attempt of the new pack. adds: the late samples that a backfill adds.
-  type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int] }
-  type Arch = { pc: APc, att: int, idx: int, gen: int }
-  // retired: the claimed keys that were retired, for the witnesses.
-  type Gc = { pc: GPc, todo: Set[int], rank: int -> int, deleted: Set[int], failed: Set[int], retired: Set[int] }
+  type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int], mp: MPc }
+  type Arch = { pc: APc, att: int, idx: int, gen: int, mp: MPc }
+  // retired: the claimed keys that were retired, for the witnesses. uploads:
+  // the claimed keys for which the claim returned an upload ID. aborted:
+  // those whose upload this pass aborted.
+  type Gc = { pc: GPc, todo: Set[int], rank: int -> int, deleted: Set[int], failed: Set[int], retired: Set[int],
+              uploads: Set[int], aborted: Set[int] }
   // lo, hi: the range of a bfLoad, and the base window of a lateWrite.
   type Last = { name: str, who: int, outcome: str, t: int, lo: int, hi: int }
 
@@ -210,6 +251,9 @@ module lifecycle {
     late: Set[int],           // the base windows for which the source holds a late sample
     replacements: int,        // ghost: the replacements committed
     lost: Set[int],           // ghost: attempts whose replacement committed and lost its reply
+    mpu: int -> int,          // S3: the parts of the key's open multipart upload, -1 without one
+    uploads: Set[int],        // the keys whose ledger record holds an upload ID
+    reclaimed: Set[int],      // ghost: keys whose upload held parts when the collector aborted it
     // History, for the properties about steps (see WindowsAppendOnly).
     appendOnlyBroken: bool,
     samplesLost: bool,
@@ -228,10 +272,11 @@ module lifecycle {
   // The published window that holds base window i, if any.
   def covering(st: State, i: int): Set[Window] = st.windows.filter(w => w.lo <= i and i < w.hi)
 
-  def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0 }
-  def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set() }
+  def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0, mp: MNo }
+  def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set(),
+                     uploads: Set(), aborted: Set() }
 
-  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set() }
+  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set(), mp: MNo }
 
   def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t, lo: 0, hi: 0 }
   def didAt(name: str, lo: int, hi: int, outcome: str): Last = { name: name, who: 0, outcome: outcome, t: 0, lo: lo, hi: hi }
@@ -244,8 +289,11 @@ module lifecycle {
 
   def setArch(st: State, a: int, x: Arch): State = { ...st, arch: st.arch.set(a, x) }
 
+  // The upload ID is a column of the ledger record: a claim keeps it, and it
+  // goes with a record that is consumed, forgotten or written anew.
   def setLedger(st: State, ks: Set[int], rec: Entry): State =
-    { ...st, ledger: st.ledger.keys().mapBy(k => if (ks.contains(k)) rec else st.ledger.get(k)) }
+    { ...st, ledger: st.ledger.keys().mapBy(k => if (ks.contains(k)) rec else st.ledger.get(k)),
+      uploads: if (rec == Deleting) st.uploads else st.uploads.exclude(ks) }
 
   // Gives the records of keys the next time.
   def stamp(st: State, ks: Set[int]): State =
@@ -335,6 +383,9 @@ module lifecycle {
       late: Set(),
       replacements: 0,
       lost: Set(),
+      mpu: KEYS.mapBy(_ => -1),
+      uploads: Set(),
+      reclaimed: Set(),
       appendOnlyBroken: false,
       samplesLost: false,
     }),
@@ -352,7 +403,7 @@ module lifecycle {
     allowed(s, o, Set("ok", "fail")),
     s' = stepTo(if (o == "ok")
            setArch({ ...s, attempts: s.attempts + 1 }, a,
-                   { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation })
+                   { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation, mp: MNo })
          else charge(s, o)),
     last' = did("archLoad", a, o, 0),
   }
@@ -387,6 +438,7 @@ module lifecycle {
   }
 
   action archPutIndex(a: int, o: str): bool = all {
+    not(MULTIPART),
     s.arch.get(a).pc == APutData,
     allowed(s, o, Set("ok", "fail", "lost", "torn", "partial")),
     val x = s.arch.get(a)
@@ -397,6 +449,87 @@ module lifecycle {
     s' = stepTo(setArch(charge(recorded, o), a, if (acked) { ...x, pc: APutIndex } else idleArch)),
     last' = did("archPutIndex", a, o, 0),
   }
+
+  // ---------------------------------------------------------------------------
+  // Multipart upload of the index object (S3.putMultipart)
+  //
+  // `call` names the request: "create", "record", "part", "complete" or
+  // "abort". The process makes them in this order, the part twice, and after
+  // a request that returned an error it makes the abort and ends its attempt.
+  // A create that returned an error gave the client no upload ID, so no
+  // abort follows it.
+
+  def mpAt(mp: MPc, call: str): bool = or {
+    call == "create" and mp == MNo,
+    call == "record" and mp == MCreated,
+    call == "part" and (mp == MRecorded or mp == MPart1),
+    call == "complete" and mp == MParts,
+    call == "abort" and mp == MFailed,
+  }
+
+  def mpOutcomes(call: str): Set[str] =
+    if (call == "complete") Set("ok", "fail", "lost", "torn") else Set("ok", "fail", "lost")
+
+  // Whether the request takes effect when it reaches its server.
+  // RecordMultipartUpload requires a pending record without an upload ID (the
+  // variant: any record). A part and the completion require the upload to
+  // exist; the completion finds both parts, because only this process adds
+  // them.
+  def mpTakes(st: State, k: int, call: str): bool =
+    if (call == "record")
+      (if (UPLOAD_NEEDS_PENDING) st.ledger.get(k) == Pending else st.ledger.get(k) != NoRec) and not(st.uploads.contains(k))
+    else if (call == "part") st.mpu.get(k) >= 0
+    else if (call == "complete") st.mpu.get(k) == 2
+    else true
+
+  def setMpu(st: State, k: int, n: int): State = { ...st, mpu: st.mpu.set(k, n) }
+
+  // The state after the request, the upload state that the process knows
+  // then, and whether its attempt ends (ends) or the upload is done (done).
+  def mpCall(st: State, k: int, mp: MPc, call: str, o: str): { st: State, mp: MPc, ends: bool, done: bool } = {
+    val takes = o != "fail" and mpTakes(st, k, call)
+    val good = o == "ok" and takes
+    if (call == "create")
+      // The variant goes on to the parts without the record.
+      { st: if (takes) setMpu(st, k, 0) else st, mp: if (RECORD_UPLOAD) MCreated else MRecorded, ends: not(good), done: false }
+    else if (call == "record")
+      { st: if (takes) { ...st, uploads: st.uploads.union(Set(k)) } else st, mp: if (good) MRecorded else MFailed, ends: false, done: false }
+    else if (call == "part")
+      { st: if (takes) setMpu(st, k, st.mpu.get(k) + 1) else st,
+        mp: if (not(good)) MFailed else if (mp == MRecorded) MPart1 else MParts, ends: false, done: false }
+    else if (call == "complete") {
+      // The object exists and the upload is gone. torn: the object does not
+      // hold the uploaded bytes, and the request returned success.
+      val acked = takes and (o == "ok" or o == "torn")
+      { st: if (takes) setMpu(afterPut(st, k, o), k, -1) else st, mp: if (acked) MNo else MFailed, ends: false, done: acked }
+    } else
+      // The attempt ends whatever the abort returns.
+      { st: if (takes) setMpu(st, k, -1) else st, mp: MNo, ends: true, done: false }
+  }
+
+  // A lost reply and a damaged object need an effect.
+  def mpAllowed(st: State, k: int, mp: MPc, call: str, o: str): bool = and {
+    MULTIPART,
+    mpAt(mp, call),
+    allowed(st, o, mpOutcomes(call)),
+    (o == "lost" or o == "torn") implies mpTakes(st, k, call),
+  }
+
+  action archMp(a: int, call: str, name: str, o: str): bool = all {
+    s.arch.get(a).pc == APutData,
+    mpAllowed(s, idxKey(s.arch.get(a).att), s.arch.get(a).mp, call, o),
+    val x = s.arch.get(a)
+    val r = mpCall(s, idxKey(x.att), x.mp, call, o)
+    s' = stepTo(setArch(charge(r.st, o), a,
+           if (r.ends) idleArch else if (r.done) { ...x, pc: APutIndex, mp: MNo } else { ...x, mp: r.mp })),
+    last' = did(name, a, o, 0),
+  }
+
+  action archMpCreate(a: int, o: str): bool = archMp(a, "create", "archMpCreate", o)
+  action archMpRecord(a: int, o: str): bool = archMp(a, "record", "archMpRecord", o)
+  action archMpPart(a: int, o: str): bool = archMp(a, "part", "archMpPart", o)
+  action archMpComplete(a: int, o: str): bool = archMp(a, "complete", "archMpComplete", o)
+  action archMpAbort(a: int, o: str): bool = archMp(a, "abort", "archMpAbort", o)
 
   // One read back: the attempt continues only when the object holds the
   // bytes that were uploaded.
@@ -511,18 +644,48 @@ module lifecycle {
       val marked = if (commits and CLAIM_MARKS) stamp(setLedger(s, fresh, Deleting), fresh) else s
       val pass = { pc: if (ks.size() == 0) GForget else GDeleting, todo: ks,
                    rank: KEYS.mapBy(k => if (ks.contains(k)) ks.filter(j => rankOf(s, j) <= rankOf(s, k)).size() else 0),
-                   deleted: Set(), failed: Set(), retired: ks.filter(k => s.ledger.get(k) == Retired) }
+                   deleted: Set(), failed: Set(), retired: ks.filter(k => s.ledger.get(k) == Retired),
+                   uploads: ks.filter(k => s.uploads.contains(k)), aborted: Set() }
       s' = stepTo({ ...charge(marked, o), claims: s.claims + 1, gc: if (o == "ok" and not(refused)) pass else idleGc }),
       last' = did("gcClaim", 0, o, t),
     },
   }
 
+  // The next claimed key, in the order of the claim.
+  def nextKey(g: Gc): Set[int] = g.todo.filter(j => g.todo.forall(i => g.rank.get(j) <= g.rank.get(i)))
+
+  // The key's recorded upload is still to abort (deleteClaimed).
+  def toAbort(g: Gc): Set[int] =
+    if (GC_ABORTS) nextKey(g).filter(k => g.uploads.contains(k) and not(g.aborted.contains(k))) else Set()
+
+  // AbortMultipartUpload of the next key's recorded upload. An upload that
+  // is gone already (completed, or aborted by its client) is no error. After
+  // an error the key waits for the next pass, and its object is not deleted.
+  action gcAbort(o: str): bool = all {
+    s.gc.pc == GDeleting,
+    toAbort(s.gc).size() > 0,
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val g = s.gc
+    val k = toAbort(g)
+    val todo = if (o == "ok") g.todo else g.todo.exclude(k)
+    val held = k.filter(j => s.mpu.get(j) > 0)
+    s' = stepTo({ ...charge(s, o),
+      mpu: s.mpu.keys().mapBy(j => if (k.contains(j) and o != "fail") -1 else s.mpu.get(j)),
+      reclaimed: if (o != "fail") s.reclaimed.union(held) else s.reclaimed,
+      gc: { ...g, todo: todo, pc: if (todo.size() == 0) GForget else GDeleting,
+            aborted: if (o == "ok") g.aborted.union(k) else g.aborted,
+            failed: if (o == "ok") g.failed else g.failed.union(k) },
+    }),
+    last' = did("gcAbort", 0, o, 0),
+  }
+
   // The collector deletes its claimed keys in the order of the claim.
   action gcDelete(o: str): bool = all {
     s.gc.pc == GDeleting,
+    toAbort(s.gc).size() == 0,
     allowed(s, o, Set("ok", "fail", "lost")),
     val g = s.gc
-    val k = g.todo.filter(j => g.todo.forall(i => g.rank.get(j) <= g.rank.get(i)))
+    val k = nextKey(g)
     val todo = g.todo.exclude(k)
     s' = stepTo({ ...charge(s, o),
       objects: s.objects.keys().mapBy(j => if (k.contains(j) and o != "fail") Absent else s.objects.get(j)),
@@ -622,6 +785,7 @@ module lifecycle {
   }
 
   action repPutIndex(c: bool, name: str, o: str): bool = all {
+    not(MULTIPART),
     rep(s, c).pc == RPutData,
     allowed(s, o, Set("ok", "fail", "lost", "torn", "partial")),
     val x = rep(s, c)
@@ -629,6 +793,17 @@ module lifecycle {
     val stored = afterPut(s, idxKey(x.att), o)
     val recorded = if (acked and not(RECORD_BEFORE_PUT)) stamp(setLedger(stored, keysOf(x.att), Pending), keysOf(x.att)) else stored
     s' = stepTo(setRep(charge(recorded, o), c, if (acked) { ...x, pc: RPutIndex } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  // The multipart upload of the new pack's index, as archMp.
+  action repMp(c: bool, call: str, name: str, o: str): bool = all {
+    rep(s, c).pc == RPutData,
+    mpAllowed(s, idxKey(rep(s, c).att), rep(s, c).mp, call, o),
+    val x = rep(s, c)
+    val r = mpCall(s, idxKey(x.att), x.mp, call, o)
+    s' = stepTo(setRep(charge(r.st, o), c,
+           if (r.ends) idleRep else if (r.done) { ...x, pc: RPutIndex, mp: MNo } else { ...x, mp: r.mp })),
     last' = did(name, 0, o, 0),
   }
 
@@ -732,6 +907,11 @@ module lifecycle {
   action compRecord(o: str): bool = repRecord(true, "compRecord", o)
   action compPutData(o: str): bool = repPutData(true, "compPutData", o)
   action compPutIndex(o: str): bool = repPutIndex(true, "compPutIndex", o)
+  action compMpCreate(o: str): bool = repMp(true, "create", "compMpCreate", o)
+  action compMpRecord(o: str): bool = repMp(true, "record", "compMpRecord", o)
+  action compMpPart(o: str): bool = repMp(true, "part", "compMpPart", o)
+  action compMpComplete(o: str): bool = repMp(true, "complete", "compMpComplete", o)
+  action compMpAbort(o: str): bool = repMp(true, "abort", "compMpAbort", o)
   action compGetData(o: str): bool = repGetData(true, "compGetData", o)
   action compGetIndex(o: str): bool = repGetIndex(true, "compGetIndex", o)
   action compCrash: bool = repCrash(true, "compCrash")
@@ -804,6 +984,11 @@ module lifecycle {
   action bfRecord(o: str): bool = repRecord(false, "bfRecord", o)
   action bfPutData(o: str): bool = repPutData(false, "bfPutData", o)
   action bfPutIndex(o: str): bool = repPutIndex(false, "bfPutIndex", o)
+  action bfMpCreate(o: str): bool = repMp(false, "create", "bfMpCreate", o)
+  action bfMpRecord(o: str): bool = repMp(false, "record", "bfMpRecord", o)
+  action bfMpPart(o: str): bool = repMp(false, "part", "bfMpPart", o)
+  action bfMpComplete(o: str): bool = repMp(false, "complete", "bfMpComplete", o)
+  action bfMpAbort(o: str): bool = repMp(false, "abort", "bfMpAbort", o)
   action bfGetData(o: str): bool = repGetData(false, "bfGetData", o)
   action bfGetIndex(o: str): bool = repGetIndex(false, "bfGetIndex", o)
   action bfCrash: bool = repCrash(false, "bfCrash")
@@ -840,6 +1025,7 @@ module lifecycle {
       compRecord(o),
       compPutData(o),
       compPutIndex(o),
+      all { MULTIPART, any { compMpCreate(o), compMpRecord(o), compMpPart(o), compMpComplete(o), compMpAbort(o) } },
       compGetData(o),
       compGetIndex(o),
       compCommit(o),
@@ -859,6 +1045,7 @@ module lifecycle {
       bfRecord(o),
       bfPutData(o),
       bfPutIndex(o),
+      all { MULTIPART, any { bfMpCreate(o), bfMpRecord(o), bfMpPart(o), bfMpComplete(o), bfMpAbort(o) } },
       bfGetData(o),
       bfGetIndex(o),
       bfCommit(o),
@@ -874,6 +1061,7 @@ module lifecycle {
       archRecord(a, o),
       archPutData(a, o),
       archPutIndex(a, o),
+      all { MULTIPART, any { archMpCreate(a, o), archMpRecord(a, o), archMpPart(a, o), archMpComplete(a, o), archMpAbort(a, o) } },
       archGetData(a, o),
       archGetIndex(a, o),
       archPublish(a, o),
@@ -884,6 +1072,7 @@ module lifecycle {
     nondet t = 0.to(s.seq).oneOf()
     any {
       gcClaim(t, o),
+      all { MULTIPART, gcAbort(o) },
       gcDelete(o),
       gcForget(o),
       gcDefer(o),
@@ -913,6 +1102,15 @@ module lifecycle {
     any {
       archLoad(a, "ok"), archRecord(a, "ok"), archPutData(a, "ok"), archPutIndex(a, "ok"),
       archGetData(a, "ok"), archGetIndex(a, "ok"), archPublish(a, "ok"),
+      all { MULTIPART, any {
+        archMpCreate(a, "ok"), archMpRecord(a, "ok"), archMpPart(a, "ok"), archMpComplete(a, "ok"), archMpAbort(a, "ok"),
+        // A part that fails, so that the client aborts its upload; a
+        // completion that damages the object or loses its reply.
+        archMpPart(a, "fail"), archMpComplete(a, "torn"), archMpComplete(a, "lost"),
+        // A creation that loses its reply, and an abort that fails: the
+        // upload stays.
+        archMpCreate(a, "lost"), archMpAbort(a, "fail"),
+      } },
     },
     any {
       // A pass that would find a bucket to merge.
@@ -922,6 +1120,7 @@ module lifecycle {
       // A commit that loses its reply, and the pass that follows it; a
       // record that fails and an upload that is damaged.
       compRecord("fail"), compPutData("torn"),
+      all { MULTIPART, any { compMpCreate("ok"), compMpRecord("ok"), compMpPart("ok"), compMpComplete("ok"), compMpAbort("ok") } },
       compCommit("lost"),
       all { s.lost.size() > 0, compLoad("ok") },
     },
@@ -936,6 +1135,7 @@ module lifecycle {
       },
       bfSelect("ok"), bfGet("ok"), bfRecord("ok"), bfPutData("ok"), bfPutIndex("ok"),
       bfGetData("ok"), bfGetIndex("ok"), bfCommit("ok"),
+      all { MULTIPART, any { bfMpCreate("ok"), bfMpRecord("ok"), bfMpPart("ok"), bfMpComplete("ok"), bfMpAbort("ok") } },
       bfCommit("lost"),
       all { s.lost.size() > 0, bfLoad(lo, hi, "ok") },
     },
@@ -943,6 +1143,13 @@ module lifecycle {
     nondet t = 0.to(s.seq).oneOf()
     any {
       all { KEYS.exists(k => s.ledger.get(k) == Retired), gcClaim(t, "ok") },
+      // A claim of a key whose recorded upload no process works on.
+      all { MULTIPART, s.uploads.size() > 0, s.arch.keys().forall(a => s.arch.get(a).pc == AIdle), gcClaim(t, "ok") },
+      // A claim under an upload in flight, at one such step in four: the
+      // record of the upload ID or a request of the upload is then refused.
+      nondet q = 0.to(3).oneOf()
+      all { MULTIPART, q == 0, s.arch.keys().exists(a => s.arch.get(a).pc == APutData), gcClaim(t, "ok") },
+      all { MULTIPART, gcAbort("ok") },
       gcDelete("ok"), gcForget("ok"), gcDefer("ok"),
     },
     // A retirement under a pass that has selected its sources and read none,
@@ -997,6 +1204,13 @@ module lifecycle {
     KEYS.forall(k => s.objects.get(k) != Absent implies
       (publishedKeys(s).contains(k) or s.ledger.get(k) != NoRec or s.strays.contains(k)))
 
+  // S-OBJ-5. An incomplete multipart upload that holds parts is one that the
+  // collector will abort: its key has a ledger record, and the record holds
+  // the upload ID. (An upload without a part holds no storage; the witness
+  // NeverEmptyUploadLeft shows that one can stay.)
+  val MultipartUploadsAccounted =
+    KEYS.forall(k => s.mpu.get(k) > 0 implies (s.ledger.get(k) != NoRec and s.uploads.contains(k)))
+
   val Safety = and {
     PublishedObjectsDurable,
     PublishedKeysUnrecorded,
@@ -1006,6 +1220,7 @@ module lifecycle {
     StoredObjectsAccounted,
     WindowsAppendOnly,
     ReplacementsKeepSamples,
+    MultipartUploadsAccounted,
   }
 
   // ---------------------------------------------------------------------------
@@ -1136,6 +1351,36 @@ module lifecycle {
   // any upload.
   val NeverCompactionRecordError =
     not(last.name == "compRecord" and last.outcome == "fail" and s.comp.pc == RIdle)
+  // --- Multipart uploads
+
+  // A window whose index went through a multipart upload is published.
+  val NeverMultipartPublished = not(MULTIPART and last.name == "archPublish" and last.outcome == "ok" and s.coverage > 0)
+  // The client aborted its own upload after a part failed.
+  val NeverClientAborted =
+    not(last.name == "archMpAbort" and last.outcome == "ok" and s.crashes == 0 and s.claims == 0 and s.arch.get(last.who).pc == AIdle)
+  // The collector aborted an upload that held parts: its process had stopped,
+  // or its own abort had failed.
+  val NeverCollectorAbortedParts = s.reclaimed.size() == 0
+  // The catalog refused to record an upload ID, with nothing injected: the
+  // collector had claimed the key.
+  val NeverUploadRecordRefused =
+    not(last.name == "archMpRecord" and last.outcome == "ok" and s.arch.get(last.who).mp == MFailed)
+  // S3 refused a part or the completion, with nothing injected: the
+  // collector had aborted the upload.
+  val NeverUploadRefusedAfterCollectorAbort =
+    not((last.name == "archMpPart" or last.name == "archMpComplete") and last.outcome == "ok"
+        and s.arch.get(last.who).mp == MFailed)
+  // A completion that lost its reply: the object is stored, and the attempt
+  // ends with an abort that finds no upload.
+  val NeverLostCompletion = not(last.name == "archMpComplete" and last.outcome == "lost")
+  // An upload without parts that no process works on and that no ledger
+  // record names: the reply of its creation was lost, or its record and its
+  // abort failed. Nothing in vmtier aborts it (docs/verification.md).
+  val NeverEmptyUploadLeft =
+    not(KEYS.exists(k => s.mpu.get(k) == 0 and not(s.uploads.contains(k)))
+        and s.arch.keys().forall(a => s.arch.get(a).pc == AIdle) and s.comp.pc == RIdle and s.bf.pc == RIdle)
+  // A compaction whose index went through a multipart upload committed.
+  val NeverMultipartCompacted = not(MULTIPART and last.name == "compCommit" and last.outcome == "ok")
   val NeverSourceGone =
     not(last.name == "compGet" and last.outcome == "ok" and s.comp.pc == RIdle and s.replacements == 0 and s.start > 0)
 }
@@ -1150,6 +1395,7 @@ module lifecycle_impl {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1163,6 +1409,7 @@ module lifecycle_two_archivers {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1175,6 +1422,7 @@ module lifecycle_batch_one {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1189,6 +1437,7 @@ module lifecycle_no_read_back {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1202,6 +1451,7 @@ module lifecycle_record_after_put {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1215,6 +1465,7 @@ module lifecycle_claim_without_mark {
     CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1229,6 +1480,7 @@ module lifecycle_publish_claimed_keys {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1243,6 +1495,7 @@ module lifecycle_publish_keeps_records {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1255,6 +1508,7 @@ module lifecycle_publish_keeps_records_unchecked {
     CLAIM_MARKS = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1269,6 +1523,7 @@ module lifecycle_no_generation_check {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1282,6 +1537,7 @@ module lifecycle_forget_undeleted {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1295,6 +1551,7 @@ module lifecycle_retire_unrecorded {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1313,6 +1570,7 @@ module lifecycle_compact {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1325,6 +1583,7 @@ module lifecycle_compact_two_faults {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1337,6 +1596,7 @@ module lifecycle_backfill {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1352,6 +1612,7 @@ module lifecycle_replace {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1368,6 +1629,7 @@ module lifecycle_compact_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1381,6 +1643,7 @@ module lifecycle_backfill_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1395,6 +1658,7 @@ module lifecycle_replace_keeps_records {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1409,6 +1673,7 @@ module lifecycle_backfill_changes_bounds {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1423,6 +1688,7 @@ module lifecycle_compact_stale_sources {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1436,6 +1702,7 @@ module lifecycle_replace_uncounted {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1450,6 +1717,7 @@ module lifecycle_compact_three {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1466,6 +1734,7 @@ module lifecycle_backfill_span {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
   ).*
 }
 
@@ -1479,5 +1748,77 @@ module lifecycle_backfill_drops_stored {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+  ).*
+}
+
+// ---------------------------------------------------------------------------
+// Multipart uploads of the index object.
+
+// Multipart upload as implemented, against the collector, crashes and Cold
+// retention (VmtierPublication_Multipart.cfg): one window, two attempts, two
+// faults (a failed request and a failed abort), one crash, two claims.
+module lifecycle_multipart {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 2, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+  ).*
+}
+
+// Multipart upload with compaction (VmtierPublication_MultipartCompact.cfg):
+// two windows and their compaction, three attempts, one fault, one crash, one
+// claim, no retirement.
+module lifecycle_multipart_compact {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+  ).*
+}
+
+// Parts uploaded without the record of the upload ID: after a crash the
+// upload holds parts that no record names (VmtierPublication_MultipartUnrecorded.cfg).
+module lifecycle_multipart_unrecorded {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = false, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+  ).*
+}
+
+// An upload ID recorded on a key that the collector has claimed: the claim
+// returned no upload ID, so the collector deletes and forgets the key without
+// an abort, and the parts that the attempt then uploads stay.
+module lifecycle_multipart_record_claimed {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = false, GC_ABORTS = true,
+  ).*
+}
+
+// A collector that deletes and forgets a claimed key without the abort of
+// its recorded upload: the parts of an attempt that crashed stay.
+module lifecycle_multipart_no_abort {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = false,
   ).*
 }
