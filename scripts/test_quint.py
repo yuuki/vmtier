@@ -40,9 +40,18 @@ class ParseManifestTest(unittest.TestCase):
         for bad in (check(expect="maybe"), check(property=[]), check(property="not a name"),
                     check(expect="violation", property=["A", "B"]), check(backends=["nusmv"]),
                     check(backends=[]), check(expect="violation", backends=["simulate"]),
-                    check(spec="m.tla"), check(steps=0), check(simulateSteps=0), {"checks": []}):
+                    check(spec="m.tla"), check(steps=0), check(simulateSteps=0), {"checks": []},
+                    # A kept trace shows that a situation is reachable, nothing else,
+                    # and only for a model that has kept traces.
+                    check(backends=["trace"]), check(expect="reachable", backends=["trace"]),
+                    check(spec="lifecycle.qnt", expect="violation", backends=["trace"])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_manifest(bad)
+
+
+    def test_a_witness_may_be_checked_by_its_kept_trace(self):
+        got = parse_manifest(check(spec="lifecycle.qnt", expect="reachable", property="NeverStray", backends=["trace"]))[0]
+        self.assertEqual(got.backends, ("trace",))
 
 
 class OutcomeTest(unittest.TestCase):

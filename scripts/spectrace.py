@@ -379,7 +379,16 @@ def attempts_taken(steps: list[dict]) -> int:
     return taken
 
 
-def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
+def instance_constants(spec: pathlib.Path, main: str) -> str:
+    """The constants that module `main` gives the model, as its text."""
+    match = re.search(r"^module\s+" + re.escape(main) + r"\s*\{\s*import\s+\w+\((.*?)\)\.\*", spec.read_text(), re.S | re.M)
+    if match is None:
+        raise TraceError(f"{spec.name} has no instance {main}")
+    return " ".join(match.group(1).split()).rstrip(",")
+
+
+def lifecycle_module(trace: dict, module: str, upto: int | None = None,
+                     constants: str | None = None, reaches: str | None = None) -> str:
     """A Quint module whose run replays the trace and compares the states.
 
     The state that the code observed after a step is a condition of the next
@@ -389,6 +398,10 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
     With `upto`, the run takes the first `upto` steps only and ends with an
     `expect` of the state after the last of them: `rejection` uses it to tell
     a state that differs from a step that the model cannot take.
+
+    With `constants` the run is one of that instance and not of a model whose
+    bounds follow the trace, and with `reaches` its final state must refute
+    that definition: the check of a kept witness trace (`reaches_witness`).
     """
     steps = trace["steps"]
     whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1}
@@ -405,7 +418,7 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
         **{switch: "true" for switch in LIFECYCLE_SWITCHES + PROCESS_SWITCHES},
     }
     lines = [f"module {module} {{",
-             "  import lifecycle(" + ", ".join(f"{k} = {v}" for k, v in consts.items()) + ').* from "./lifecycle"']
+             "  import lifecycle(" + (constants or ", ".join(f"{k} = {v}" for k, v in consts.items())) + ').* from "./lifecycle"']
     taken = steps if upto is None else steps[:upto]
     # One definition for each step: Quint's analysis of one expression that
     # holds the whole run takes time that grows faster than the run.
@@ -417,7 +430,8 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
         run.append(f"    .then(step{i})")
         before = lifecycle_expectation(step["state"]) if "state" in step else None
     if before is not None and upto is None:
-        lines.append(f"  action finalState = all {{ {before}, s' = s, last' = last }}")
+        refuted = f", not({reaches})" if reaches else ""
+        lines.append(f"  action finalState = all {{ {before}{refuted}, s' = s, last' = last }}")
         run.append("    .then(finalState)")
     if before is not None and upto is not None:
         run.append(f"    .expect({before})")
@@ -507,6 +521,32 @@ def run_trace(quint: pathlib.Path, env: dict, text: str, module: str) -> tuple[b
         return False, output
     finally:
         generated.unlink()
+
+
+def reaches_witness(quint: pathlib.Path, env: dict, spec: str, main: str, definition: str, kept: pathlib.Path) -> str | None:
+    """Check a `reachable` claim by its kept trace: the trace must be an
+    execution of the instance `main`, with that instance's bounds, and its
+    final state must refute `definition`. One execution that a tool checked
+    proves that a situation is reachable; no search is needed for it.
+    Return why the claim is not shown, or None."""
+    path = kept / (witness_name(main, definition) + ".json")
+    if not path.exists():
+        return f"{path.name} is missing; run `make lifecycle-witnesses`"
+    trace = json.loads(path.read_text())
+    if trace.get("spec") != spec or trace.get("main") != main:
+        return f"{path.name} is a trace of {trace.get('spec')} {trace.get('main')}"
+    if not trace.get("steps") or "state" not in trace["steps"][-1]:
+        return f"{path.name} has no final state"
+    module = "witness_" + re.sub(r"\W", "_", path.stem)
+    text = lifecycle_module(trace, module, constants=instance_constants(SPECS / spec, main), reaches=definition)
+    passed, output = run_trace(quint, env, text, module)
+    if passed:
+        return None
+    frames = [int(n) for n in re.findall(r"^\[Frame (\d+)\]", output, re.M)]
+    at = failed_step(trace, max(frames) + 1) if frames else 0
+    if at > len(trace["steps"]):
+        return f"{path.name}: the final state is not the kept one, or it does not refute {definition}"
+    return f"{path.name} is not an execution of {main}: the replay stopped at step {at}"
 
 
 def validate_one(quint: pathlib.Path, env: dict, path: pathlib.Path) -> str | None:

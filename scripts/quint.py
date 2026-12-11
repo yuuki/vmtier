@@ -20,6 +20,11 @@ Each check runs on one or more backends, which give different guarantees:
                every execution up to the given number of steps.
     tlc        `quint verify --backend tlc`: explicit-state model checking of
                every reachable state of the finite instance.
+    trace      for `reachable` only: Quint replays the kept trace of the
+               witness as an execution of the instance and requires that its
+               final state is the situation. One checked execution proves
+               that the situation is reachable, at a fraction of the cost of
+               a search.
 
 Quint comes from specs/package-lock.json (npm ci). Apalache, which also
 provides the TLC that Quint runs, is a pinned release whose SHA-256 digest is
@@ -47,7 +52,9 @@ import time
 import urllib.request
 
 APALACHE_URL = "https://github.com/apalache-mc/apalache/releases/download/v{version}/apalache.tgz"
-BACKENDS = ("simulate", "apalache", "tlc")
+BACKENDS = ("simulate", "apalache", "tlc", "trace")
+# Where the kept witness traces of a model are, for the backend `trace`.
+KEPT_TRACES = {"lifecycle.qnt": pathlib.Path(__file__).resolve().parent.parent / "internal" / "archive" / "testdata" / "lifecycle"}
 EXPECTATIONS = ("pass", "violation", "reachable")
 STATES_RE = re.compile(r"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found")
 TRACE_RE = re.compile(r"Trace length statistics: max=(\d+), min=(\d+)")
@@ -90,6 +97,8 @@ def parse_manifest(data: dict) -> list[Check]:
         backends = tuple(item.get("backends", defaults.get("backends", ["tlc"])))
         if not backends or any(b not in BACKENDS for b in backends):
             raise ValueError(f"{where}: backends must be a nonempty subset of {', '.join(BACKENDS)}")
+        if "trace" in backends and (expect != "reachable" or spec not in KEPT_TRACES or len(props) != 1):
+            raise ValueError(f"{where}: the backend trace is for one reachable property of a model with kept traces")
         if expect != "pass" and "simulate" in backends:
             raise ValueError(f"{where}: random simulation cannot be relied on to find a {expect}")
         spec, main = item.get("spec"), item.get("main")
@@ -352,6 +361,17 @@ def main(argv: list[str]) -> int:
     for check in checks:
         for backend in check.backends:
             if args.backend and backend not in args.backend:
+                continue
+            if backend == "trace":
+                import spectrace  # scripts/spectrace.py imports this module
+                start = time.monotonic()
+                problem = spectrace.reaches_witness(quint, env, check.spec, check.main, check.properties[0], KEPT_TRACES[check.spec])
+                ran += 1
+                ok = problem is None
+                result = "situation reached (the kept trace is an execution of the instance and ends in it)" if ok else problem
+                print(f"{'ok  ' if ok else 'FAIL'} {check.label}: expected reachable, {result}, {time.monotonic() - start:.1f}s", flush=True)
+                if not ok:
+                    failed.append(f"{check.label} [trace]")
                 continue
             # The whole file was type-checked above; the check runs on a copy
             # with the modules of this instance only, next to the file so

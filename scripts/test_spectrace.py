@@ -150,6 +150,17 @@ class ValidationTest(unittest.TestCase):
         self.assertIn("s.comp.pc == RIdle", text)
         # Every compared state must also keep the model's invariants.
         self.assertIn("s.late == Set(), Safety }", text)
+        # The check of a kept witness trace: the bounds of the instance, and
+        # a final state that refutes the witness.
+        constants = spectrace.instance_constants(REPO / "specs" / "lifecycle.qnt", "lifecycle_batch_one")
+        self.assertIn("MAX_CLAIMS = 3", constants)
+        self.assertNotIn("\n", constants)
+        kept = dict(self.trace(), steps=self.trace()["steps"][:3])
+        witness = spectrace.lifecycle_module(kept, "w", constants=constants, reaches="NeverStray")
+        self.assertIn("import lifecycle(" + constants + ').* from "./lifecycle"', witness)
+        self.assertIn("s.late == Set(), Safety }, not(NeverStray), s' = s, last' = last }", witness)
+        with self.assertRaises(spectrace.TraceError):
+            spectrace.instance_constants(REPO / "specs" / "lifecycle.qnt", "no_such_instance")
         # The diagnosis of a failure at step 4: the first three steps, then
         # the state after them as an expectation.
         short = spectrace.lifecycle_module(self.trace(), "trace_x", upto=3)
