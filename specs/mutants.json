@@ -16,6 +16,17 @@
         "VMTIER_DST_STEPS": "60"
       },
       "what": "40 fixed seeds of the deterministic simulation, each without and with compaction and backfill"
+    },
+    "s3": {
+      "package": "./internal/archive",
+      "run": "^TestLifecycleSimulationMultipart$",
+      "env": {
+        "VMTIER_DST_SEEDS": "240",
+        "VMTIER_DST_BASE": "1",
+        "VMTIER_DST_STEPS": "60"
+      },
+      "when": "expected",
+      "what": "12 fixed seeds of the deterministic simulation on the S3 endpoint with multipart uploads; it runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -563,6 +574,105 @@
       "expect": {
         "mbt": "S-OBJ-3",
         "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "multipart-parts-before-record",
+      "class": "a persistence step is left out",
+      "description": "putMultipart uploads the parts without the record of the upload ID in the ledger: an upload that holds parts is unknown to the catalog.",
+      "file": "internal/objectstore/multipart.go",
+      "model": "lifecycle_multipart_unrecorded",
+      "edits": [
+        {
+          "find": "\tif onUploadID != nil {\n\t\tif err := onUploadID(ctx, uploadID); err != nil {",
+          "replace": "\tif onUploadID != nil && false {\n\t\tif err := onUploadID(ctx, uploadID); err != nil {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "s3": "S-OBJ-5"
+      }
+    },
+    {
+      "id": "record-upload-on-claimed-key",
+      "class": "a guard is removed",
+      "description": "RecordMultipartUpload accepts a key that the collector has claimed. The claim returned no upload ID for it, so the collector deletes and forgets the key without an abort.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": "lifecycle_multipart_record_claimed",
+      "edits": [
+        {
+          "find": "`UPDATE pending_objects SET upload_id=? WHERE object_key=? AND state=? AND upload_id IS NULL`, uploadID, key, pendingState)",
+          "replace": "`UPDATE pending_objects SET upload_id=? WHERE object_key=? AND state<>? AND upload_id IS NULL`, uploadID, key, retiredState)"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "s3": "S-OBJ-5"
+      }
+    },
+    {
+      "id": "collector-skips-abort",
+      "class": "a step is left out",
+      "description": "The collector deletes the object of a claimed key and forgets the key without the abort of its recorded multipart upload.",
+      "file": "internal/archive/gc.go",
+      "model": "lifecycle_multipart_no_abort",
+      "edits": [
+        {
+          "find": "\t\tif item.UploadID != \"\" {\n",
+          "replace": "\t\tif item.UploadID != \"\" && false {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "s3": "S-OBJ-5"
+      }
+    },
+    {
+      "id": "multipart-no-abort-after-error",
+      "class": "a step is left out",
+      "description": "putMultipart returns the error of a failed request without the abort of its upload: the parts stay until the collector claims the key.",
+      "file": "internal/objectstore/multipart.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tabortOnError := func(cause error) error {\n",
+          "replace": "\tabortOnError := func(cause error) error {\n\t\tif cause != nil {\n\t\t\treturn cause\n\t\t}\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "multipart-swallows-completion-error",
+      "class": "an error is swallowed",
+      "description": "putMultipart ignores the error of CompleteMultipartUpload and reports the upload as stored.",
+      "file": "internal/objectstore/multipart.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif err := s.completeMultipartUpload(ctx, key, uploadID, parts); err != nil {\n\t\treturn abortOnError(err)\n\t}\n",
+          "replace": "\tif err := s.completeMultipartUpload(ctx, key, uploadID, parts); err != nil && false {\n\t\treturn abortOnError(err)\n\t}\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "multipart-repeats-first-part",
+      "class": "data is changed",
+      "description": "putMultipart sends the first bytes of the object as every part: the completed object has the right length and other bytes. Only the read back keeps it from publication. (The simulation on the S3 endpoint also fails, at L-ARCH-1 after the recovery; it is not required here because every attempt of every run then fails, which takes minutes.)",
+      "file": "internal/objectstore/multipart.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\tpart, err := s.uploadPart(ctx, key, uploadID, partNum, data[offset:end])\n",
+          "replace": "\t\tpart, err := s.uploadPart(ctx, key, uploadID, partNum, data[:end-offset])\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
       }
     }
   ]
