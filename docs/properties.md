@@ -90,7 +90,7 @@ A compaction or a backfill never removes a sample that Cold stores: the span or 
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestBackfillNeverRemovesOrChangesStoredSamples`, `TestCheckStoredKept`
 - Code mutants that a suite must detect through it: `compact-ignores-digests` (mbt), `compact-first-window-only` (dst)
 - Assumes: A-CAT-1, A-STORE-1
-- Note: The model has one late sample for each base window and leaves the other samples out: it checks that the replacement transaction refuses a plan whose source windows changed (the expected digests), not the merge of samples. The Go tests compare every sample timestamp of the packs before and after each step. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The TLA+ model has no statement of this property.
+- Note: TLC checks the invariant in every instance, but it constrains something only where a window holds a late sample when it is replaced: a compaction in lifecycle_replace (no fault, no crash, no retirement, one late sample) and a backfill in lifecycle_backfill_span (no fault, no crash, no claim, two late samples). In the instances without a late sample it holds trivially. The model checks that the replacement transaction refuses a plan whose source windows changed and that a backfill keeps what its window held, not the merge of samples. The Go tests compare the series, the timestamp and the value of every sample of the packs before and after each step, and the values with the source's; the fixture has one series. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The variant lifecycle_backfill_drops_stored has no Go mutant. The TLA+ model has no statement of this property.
 
 ### S-LEASE-1 MonotoneFencing
 
@@ -252,7 +252,7 @@ Every stored object is published, recorded in the ledger, or an acknowledged lat
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
 - Code mutants that a suite must detect through it: `swallow-record-error` (dst), `record-after-put` (dst), `forget-undeleted` (dst), `swallow-delete-error` (dst), `retire-unrecorded` (mbt), `retire-unrecorded` (dst), `compact-unrecorded` (mbt), `compact-unrecorded` (dst)
 - Assumes: A-STORE-2, A-CAT-1
-- Note: Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs.
+- Note: Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs. The Go tests also require, at the step that removes a window by a retirement or a replacement, that its keys have a retired record.
 
 ### S-OBJ-5 MultipartUploadsAccounted
 
@@ -374,7 +374,7 @@ Every recorded key that no window references is eventually deleted and forgotten
 
 ### L-REPL-1 ReplacementsComplete
 
-A compaction pass merges every complete bucket that holds several windows, and a backfill adds every late sample that the source holds for a published window, also after a pass crashed or lost the reply to its commit.
+Repeated compaction passes merge every complete bucket that holds several windows, and backfills add every late sample that the source holds for a published window, also after a pass crashed or a call of it failed.
 
 - Status: **tested**
 - Formal statement: none
@@ -383,7 +383,7 @@ A compaction pass merges every complete bucket that holds several windows, and a
 - Tests: `TestLifecycleSimulation`
 - Code mutants that a suite must detect through it: `compact-merges-nothing` (dst)
 - Assumes: A-FAIR-1
-- Note: Not model-checked. After the recovery that ends every simulated run with compaction and backfill, no complete bucket may hold several windows and no published window may lack a late sample of the source. Mutant compact-merges-nothing.
+- Note: Not model-checked. After the recovery that ends every simulated run with compaction and backfill, no complete bucket may hold several windows and no published window may lack a late sample of the source; the recovery writes a late sample for every retained base window first. Whether a run had a crash, a failed call or a lost reply of a commit before its recovery depends on its seed. Mutant compact-merges-nothing; no mutant requires the backfill half.
 
 ### L-READ-1 QueriesEnd
 
@@ -408,7 +408,7 @@ Every call that the archiver, the collector, Cold retention, the compactor and t
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
 - Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt)
 - Assumes: A-SIM-1, A-CAT-1, A-STORE-1
-- Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run.
+- Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates.
 
 ## Assumptions about the environment
 

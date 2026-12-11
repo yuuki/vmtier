@@ -15,7 +15,7 @@
         "VMTIER_DST_BASE": "1",
         "VMTIER_DST_STEPS": "60"
       },
-      "what": "40 fixed seeds of the deterministic simulation"
+      "what": "40 fixed seeds of the deterministic simulation, each without and with compaction and backfill"
     }
   },
   "mutants": [
@@ -388,7 +388,7 @@
     {
       "id": "backfill-changes-bounds",
       "class": "a guard is removed",
-      "description": "BackfillWindow accepts any single stored window that starts in its range, whatever its bounds and its digest: after a compaction merged the window into a span, the backfill replaces the span by a window of the old bounds.",
+      "description": "BackfillWindow accepts any single stored window that starts in its range: it compares neither the bounds nor the digest. After a compaction merged the window into a span, the backfill replaces the span by a window of the old bounds. Both comparisons are removed because the digest covers the bounds: without only one of them every suite passes.",
       "file": "internal/catalog/compact.go",
       "model": "lifecycle_backfill_changes_bounds",
       "edits": [
@@ -402,7 +402,8 @@
         }
       ],
       "expect": {
-        "mbt": "S-COV-3"
+        "mbt": "S-COV-3",
+        "dst": "S-COV-3"
       }
     },
     {
@@ -453,6 +454,115 @@
       "expect": {
         "mbt": "R-LIFE-1",
         "dst": "L-REPL-1"
+      }
+    },
+    {
+      "id": "compact-misaligned-buckets",
+      "class": "a computation is changed",
+      "description": "The compactor aligns its buckets on the retained start of the stream instead of the coverage origin: after a retirement it merges windows of two buckets into one span.",
+      "file": "internal/archive/compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tfirstBucket := contract.CoverageStart + ((stream.Start-contract.CoverageStart)/targetMS)*targetMS\n\tlastCompleteEnd := contract.CoverageStart + ((eligibleEnd-contract.CoverageStart)/targetMS)*targetMS\n",
+          "replace": "\tfirstBucket := stream.Start\n\tlastCompleteEnd := stream.Start + ((eligibleEnd-stream.Start)/targetMS)*targetMS\n"
+        },
+        {
+          "find": "\t\tbucketStart := contract.CoverageStart + ((w.Start-contract.CoverageStart)/targetMS)*targetMS\n",
+          "replace": "\t\tbucketStart := stream.Start + ((w.Start-stream.Start)/targetMS)*targetMS\n"
+        }
+      ],
+      "expect": {
+        "dst": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "compact-changes-values",
+      "class": "data is changed",
+      "description": "The compactor changes the value of every sample that it merges. Its own verification compares the new pack with what it loaded and changed, so it passes.",
+      "file": "internal/archive/compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\treturn finalizeCompactedSpan(byKey)\n}\n\nfunc (c *Compactor) loadSourceWindow",
+          "replace": "\tfor _, acc := range byKey {\n\t\tfor i := range acc.samples {\n\t\t\tacc.samples[i].Value += 100\n\t\t}\n\t}\n\treturn finalizeCompactedSpan(byKey)\n}\n\nfunc (c *Compactor) loadSourceWindow"
+        }
+      ],
+      "expect": {
+        "mbt": "S-COV-4",
+        "dst": "S-COV-4"
+      }
+    },
+    {
+      "id": "compact-swallows-commit-error",
+      "class": "an error is swallowed",
+      "description": "The compactor ignores the error of CompactWindows and reports the span as compacted.",
+      "file": "internal/archive/compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif _, err := repoCompactor.CompactWindows(ctx, comp); err != nil {\n\t\treturn err\n\t}\n",
+          "replace": "\t_, _ = repoCompactor.CompactWindows(ctx, comp)\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "backfill-changes-stored-values",
+      "class": "data is changed",
+      "description": "A backfill changes the value of every stored sample of its window, and does not check that the stored samples are in the new packs.",
+      "file": "internal/archive/backfill.go",
+      "model": "lifecycle_backfill_drops_stored",
+      "edits": [
+        {
+          "find": "\t\tunion[key] = &compactSeriesAcc{labels: acc.labels, nativeName: acc.nativeName, samples: append([]pack.DecimalSample(nil), deduped...)}\n",
+          "replace": "\t\tunion[key] = &compactSeriesAcc{labels: acc.labels, nativeName: acc.nativeName, samples: append([]pack.DecimalSample(nil), deduped...)}\n\t\tfor i := range union[key].samples {\n\t\t\tunion[key].samples[i].Value += 5\n\t\t}\n"
+        },
+        {
+          "find": "\tif err := checkStoredKept(stored, verified.samples); err != nil {\n",
+          "replace": "\tif err := checkStoredKept(stored, verified.samples); err != nil && false {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "S-COV-4",
+        "dst": "S-COV-4"
+      }
+    },
+    {
+      "id": "backfill-exports-first-base-window",
+      "class": "a loop ends early",
+      "description": "A backfill of a compacted span exports only its first base window from the source: the late samples of the other base windows are never added.",
+      "file": "internal/archive/backfill.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\tif err := appendDeduplicatedWindow(exported, window); err != nil {\n\t\t\treturn nil, err\n\t\t}\n",
+          "replace": "\t\tif err := appendDeduplicatedWindow(exported, window); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tbreak\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-REPL-1"
+      }
+    },
+    {
+      "id": "replace-records-superseded-pending",
+      "class": "a persistence step is changed",
+      "description": "A compaction or a backfill records the superseded keys as pending instead of retired, so that a claim may take them without the age that a retired key must reach.",
+      "file": "internal/catalog/sqlite_compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\ttotals, err := s.retireWindow(ctx, tx, w.id, now)\n",
+          "replace": "\t\ttotals, err := s.retireWindow(ctx, tx, w.id, now)\n\t\tif _, e := tx.ExecContext(ctx, `UPDATE pending_objects SET state=? WHERE state=? AND created_ms=?`, pendingState, retiredState, now); e != nil {\n\t\t\treturn e\n\t\t}\n"
+        }
+      ],
+      "expect": {
+        "mbt": "S-OBJ-3",
+        "dst": "S-OBJ-3"
       }
     }
   ]
