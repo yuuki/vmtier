@@ -22,11 +22,11 @@
       "run": "^TestLifecycleSimulationMultipart$",
       "env": {
         "VMTIER_DST_SEEDS": "240",
-        "VMTIER_DST_BASE": "1",
+        "VMTIER_DST_BASE": "23",
         "VMTIER_DST_STEPS": "60"
       },
       "when": "expected",
-      "what": "12 fixed seeds of the deterministic simulation on the S3 endpoint with multipart uploads; it runs only on the mutants that expect a detection of it"
+      "what": "12 fixed seeds (23 to 34) of the deterministic simulation on the S3 endpoint with multipart uploads; it runs only on the mutants that expect a detection of it. The seeds are the first twelve in a row in which a collector's abort fails and a completion lands between a collector's two calls"
     }
   },
   "mutants": [
@@ -673,6 +673,60 @@
       ],
       "expect": {
         "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "collector-deletes-before-abort",
+      "class": "an order is reversed",
+      "description": "The collector deletes the object of a claimed key before it aborts the recorded multipart upload: a completion between the two calls stores the object again, and the collector forgets the key.",
+      "file": "internal/archive/gc.go",
+      "model": "lifecycle_multipart_delete_first",
+      "edits": [
+        {
+          "find": "\t\tif item.UploadID != \"\" {\n",
+          "replace": "\t\tif item.UploadID != \"\" {\n\t\t\tif err := c.Store.Delete(ctx, item.Key); err != nil {\n\t\t\t\tfailed = append(failed, item.Key)\n\t\t\t\tp.recordFailure(item.Key, err)\n\t\t\t\tcontinue\n\t\t\t}\n"
+        },
+        {
+          "find": "\t\tif err := c.Store.Delete(ctx, item.Key); err != nil {\n\t\t\tfailed = append(failed, item.Key)\n\t\t\tp.recordFailure(item.Key, fmt.Errorf(\"delete unpublished",
+          "replace": "\t\tvar second error\n\t\tif item.UploadID == \"\" {\n\t\t\tsecond = c.Store.Delete(ctx, item.Key)\n\t\t}\n\t\tif err := second; err != nil {\n\t\t\tfailed = append(failed, item.Key)\n\t\t\tp.recordFailure(item.Key, fmt.Errorf(\"delete unpublished"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "s3": "S-OBJ-6"
+      }
+    },
+    {
+      "id": "collector-ignores-abort-error",
+      "class": "an error is swallowed",
+      "description": "The collector treats a failed abort of a recorded multipart upload as done: it deletes the object and forgets the key, and the parts stay.",
+      "file": "internal/archive/gc.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\t\tabortedNow, err := aborter.AbortMultipartUpload(ctx, item.Key, item.UploadID)\n\t\t\tif err != nil {\n",
+          "replace": "\t\t\tabortedNow, err := aborter.AbortMultipartUpload(ctx, item.Key, item.UploadID)\n\t\t\tif err != nil && false {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "s3": "S-OBJ-5"
+      }
+    },
+    {
+      "id": "defer-clears-upload-id",
+      "class": "a persistence step is changed",
+      "description": "DeferClaimedObjects clears the upload ID of a key whose abort or deletion failed: the next pass claims the key without an upload ID and forgets it without an abort.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "`UPDATE pending_objects SET created_ms=max(created_ms,?) WHERE object_key=? AND state=?`",
+          "replace": "`UPDATE pending_objects SET created_ms=max(created_ms,?), upload_id=NULL WHERE object_key=? AND state=?`"
+        }
+      ],
+      "expect": {
+        "s3": "S-OBJ-5"
       }
     }
   ]
