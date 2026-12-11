@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yuuki/vmtier/internal/pack"
@@ -326,6 +328,11 @@ func scanCoverageRows(rows *sql.Rows, contract Contract, hasStart bool) ([]Strea
 	if len(expected) != 0 {
 		return nil, errors.New("missing configured stream coverage")
 	}
+	// Byte order, whatever the collation of the database that sorted the rows:
+	// the PostgreSQL import compares this list with the SQLite source's.
+	slices.SortFunc(out, func(a, b StreamCoverage) int {
+		return cmp.Or(strings.Compare(a.Tenant, b.Tenant), strings.Compare(a.SourceID, b.SourceID))
+	})
 	return out, nil
 }
 

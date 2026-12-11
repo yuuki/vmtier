@@ -245,7 +245,7 @@ func (s *rawSeries) decodeMetric() error {
 	if labels == nil {
 		return errors.New("raw verification missing metric labels")
 	}
-	encoded, err := json.Marshal(labels)
+	encoded, err := json.Marshal(oracleLabels(labels))
 	if err != nil {
 		return err
 	}

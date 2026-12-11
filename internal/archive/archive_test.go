@@ -665,3 +665,49 @@ func TestSourceClientFollowsNoRedirectAndNoProxy(t *testing.T) {
 		t.Fatal("source client can use an environment proxy")
 	}
 }
+
+// A series without a metric name is exported and verified like any other: the
+// selector names it, and the oracle's labels, which omit the name, match.
+func TestSeriesWithoutMetricNameIsArchived(t *testing.T) {
+	cfg := baseConfig("")
+	labels := map[string]string{"job": "test"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if selector := q.Get("match[]") + q.Get("query"); !strings.Contains(selector, `__name__=""`) {
+			t.Errorf("selector %q leaves out series without a metric name", selector)
+		}
+		if strings.HasSuffix(r.URL.Path, "/export/native") {
+			w.Header().Set("Content-Type", "VictoriaMetrics/native")
+			name := pack.MetricName(pack.Tenant{}, labels).MarshalNoAccountIDProjectID(nil)
+			var block storage.Block
+			block.Init(&storage.TSID{}, []int64{cfg.StartMS, cfg.StartMS + 10, cfg.EndMS - 1}, []int64{1, 3, 4}, 0, 64)
+			p := block.MarshalPortable(nil)
+			b := encoding.MarshalInt64(encoding.MarshalInt64(nil, cfg.StartMS), cfg.EndMS-1)
+			b = append(encoding.MarshalUint32(b, uint32(len(name))), name...)
+			w.Write(append(encoding.MarshalUint32(b, uint32(len(p))), p...))
+			return
+		}
+		if strings.HasPrefix(q.Get("query"), "{") {
+			values := []any{[]any{float64(cfg.StartMS) / 1000, "1"}, []any{float64(cfg.StartMS+10) / 1000, "3"}, []any{float64(cfg.EndMS-1) / 1000, "4"}}
+			result := []any{map[string]any{"metric": labels, "values": values}}
+			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
+			return
+		}
+		value := "3"
+		if strings.HasPrefix(q.Get("query"), "stale_") {
+			value = "0"
+		}
+		result := []any{map[string]any{"metric": labels, "value": []any{float64(cfg.EndMS-1) / 1000, value}}}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
+	}))
+	defer server.Close()
+	cfg.Sources[0].URL = server.URL
+	a, _ := newSQLiteArchiver(t, cfg)
+	r, err := a.RunPass(context.Background(), oneWindowNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CommittedWindows != 1 || r.Samples != 3 || r.Entries != 1 {
+		t.Fatalf("unexpected result %+v", r)
+	}
+}

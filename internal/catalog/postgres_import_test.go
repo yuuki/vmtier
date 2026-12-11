@@ -230,3 +230,32 @@ func assertNoPostgresImportTables(t *testing.T, ctx context.Context, db *sql.DB)
 		t.Fatalf("failed import exposed partial destination tables: count=%d err=%v", count, err)
 	}
 }
+
+// A database whose collation orders text unlike SQLite's byte order (most
+// locales put "1:0" before "10:0") must still import an equal catalog.
+func TestPostgresImportSQLiteIgnoresDatabaseCollation(t *testing.T) {
+	ctx, dsn, _ := postgresTestDatabase(t)
+	c := contract()
+	c.Tenants = []string{"10:0", "1:0"}
+	source := sqliteTestStore(t, c)
+	for i, publication := range []Publication{
+		sqlitePublication("1:0", "a", 100, 1),
+		sqlitePublication("10:0", "a", 100, 1),
+		sqlitePublication("1:0", "a", 200, 1),
+	} {
+		recordPublication(t, source, publication)
+		if _, err := source.PublishWindow(ctx, uint64(i), publication); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := sqliteStatus(t, source)
+	destination, err := ImportSQLiteToPostgres(ctx, source, dsn, "collation-cutover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	want.ID, want.SchemaVersion = "collation-cutover", PostgreSQLSchemaVersion
+	if got := postgresStatus(t, ctx, destination); !reflect.DeepEqual(got, want) {
+		t.Fatalf("import changed catalog metadata: got=%+v want=%+v", got, want)
+	}
+}

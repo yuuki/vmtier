@@ -50,7 +50,9 @@ The importer checks the source catalog's contiguous streams, publication digests
 pack descriptors, and generations while holding the source lock. It streams
 windows from a SQLite snapshot into one PostgreSQL transaction. The destination
 is read back to compare identity/contract/coverage, row counts, and a digest over
-all ordered window references before commit. Memory is bounded to one publication.
+all ordered window references before commit. Both sides order tenants and sources
+by bytes, so the comparison does not depend on the collation of the PostgreSQL
+database. Memory is bounded to one publication.
 The lease starts unowned, ready for the new service to acquire a fresh token.
 
 A validation or transaction failure leaves no initialized partial destination.
