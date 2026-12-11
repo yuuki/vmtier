@@ -65,7 +65,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [lossless normalization of archived windows](adr/0021-lossless-window-normalization.md),
   [binary pack index with label postings](adr/0022-binary-pack-index.md),
   [manual backfill of published windows](adr/0023-manual-backfill.md),
-  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md).
+  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md),
+  [compaction and backfill in the life-cycle model](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
