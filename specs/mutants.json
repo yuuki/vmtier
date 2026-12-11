@@ -1,5 +1,5 @@
 {
-  "description": "Semantic mutants of the Go code. scripts/mutate.py applies each one with a build overlay (the working tree is not changed), runs the suites, and requires a failure that names a property. See docs/verification.md.",
+  "description": "Semantic mutants of the Go code. scripts/mutate.py applies each one with a build overlay (the working tree is not changed), runs the suites, and requires that each suite named under 'expect' fails with a report that names exactly that property. A suite that is not named may pass or fail. See docs/verification.md.",
   "suites": {
     "mbt": {
       "package": "./internal/archive",
@@ -20,29 +20,75 @@
   },
   "mutants": [
     {
-      "id": "no-read-back",
+      "id": "no-read-back-payload",
       "class": "a persistence check is left out",
-      "description": "uploadPack does not compare the bytes that it reads back.",
+      "description": "uploadPack does not compare the payload that it reads back.",
       "file": "internal/archive/pipeline.go",
       "model": "lifecycle_no_read_back",
       "edits": [
         {
           "find": "if !bytes.Equal(gotData, data) {",
           "replace": "if false && !bytes.Equal(gotData, data) {"
-        },
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "no-read-back-index",
+      "class": "a persistence check is left out",
+      "description": "uploadPack does not compare the index that it reads back.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_no_read_back",
+      "edits": [
         {
           "find": "if !bytes.Equal(gotIndex, indexData) {",
           "replace": "if false && !bytes.Equal(gotIndex, indexData) {"
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-1",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-1"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "read-back-length-only",
+      "class": "a persistence check is weakened",
+      "description": "uploadPack compares only the lengths of the objects that it reads back.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_no_read_back",
+      "edits": [
+        {
+          "find": "if !bytes.Equal(gotData, data) {",
+          "replace": "if len(gotData) != len(data) || (false && bytes.Equal(gotData, data)) {"
+        },
+        {
+          "find": "if !bytes.Equal(gotIndex, indexData) {",
+          "replace": "if len(gotIndex) != len(indexData) {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "swallow-record-error",
+      "class": "an error is swallowed",
+      "description": "uploadPack ignores a failure to record the keys in the ledger and uploads anyway.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_record_after_put",
+      "edits": [
+        {
+          "find": "{Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {",
+          "replace": "{Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil && false {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
       }
     },
     {
@@ -62,13 +108,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-3",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-3"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
       }
     },
     {
@@ -84,9 +125,7 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "R-LIFE-1"
-        ]
+        "mbt": "R-LIFE-1"
       }
     },
     {
@@ -102,9 +141,7 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "R-LIFE-1"
-        ]
+        "mbt": "R-LIFE-1"
       }
     },
     {
@@ -120,15 +157,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-1",
-          "S-GC-1",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-1",
-          "S-GC-1"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-GC-1"
       }
     },
     {
@@ -144,15 +174,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-1",
-          "S-GC-1",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-1",
-          "S-GC-1"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-GC-1"
       }
     },
     {
@@ -168,12 +191,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-2"
-        ],
-        "dst": [
-          "S-OBJ-2"
-        ]
+        "mbt": "S-OBJ-2",
+        "dst": "S-OBJ-2"
       }
     },
     {
@@ -189,11 +208,7 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-COV-1",
-          "S-COV-2",
-          "R-LIFE-1"
-        ]
+        "mbt": "S-COV-1"
       }
     },
     {
@@ -209,13 +224,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-3",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-3"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
       }
     },
     {
@@ -231,13 +241,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-3",
-          "R-LIFE-1"
-        ],
-        "dst": [
-          "S-OBJ-3"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
       }
     },
     {
@@ -253,12 +258,8 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "S-OBJ-3"
-        ],
-        "dst": [
-          "S-OBJ-3"
-        ]
+        "mbt": "S-OBJ-3",
+        "dst": "S-OBJ-3"
       }
     },
     {
@@ -274,9 +275,59 @@
         }
       ],
       "expect": {
-        "mbt": [
-          "R-LIFE-1"
-        ]
+        "mbt": "R-LIFE-1",
+        "dst": "L-GC-1"
+      }
+    },
+    {
+      "id": "publish-always-fails",
+      "class": "progress is lost",
+      "description": "PublishWindow refuses every publication.",
+      "file": "internal/catalog/sqlite.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif expected > math.MaxInt64 {\n\t\treturn 0, errors.New(\"expected generation exceeds SQLite integer range\")",
+          "replace": "\tif expected <= math.MaxInt64 {\n\t\treturn 0, errors.New(\"expected generation exceeds SQLite integer range\")"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-ARCH-1"
+      }
+    },
+    {
+      "id": "claim-skips-pending",
+      "class": "progress is lost",
+      "description": "A claim never takes a pending key, so the objects of failed attempts are never deleted.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR",
+          "replace": "FROM pending_objects WHERE state=? OR (state=? AND created_ms<=? AND 1=0) OR"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-GC-1"
+      }
+    },
+    {
+      "id": "retire-does-nothing",
+      "class": "a state transition is left out",
+      "description": "A retirement reports success without retiring a window.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tbefore, ok := retirementBound(state.Contract, now, retention)\n\tif !ok {",
+          "replace": "\tbefore, ok := retirementBound(state.Contract, now, retention)\n\tif _ = before; ok || !ok {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "R-LIFE-1"
       }
     }
   ]

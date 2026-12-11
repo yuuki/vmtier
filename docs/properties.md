@@ -10,7 +10,8 @@ methods.
 
 Status: **checked** means that a tool checks a formal statement of the
 property; **tested** means that only tests of sampled or chosen executions
-check it; **unverified** means that nothing checks it. A checked property is
+check it, and no tool checks a formal statement; **unverified** means that
+nothing checks it. A checked property is
 checked for its model, under the assumptions listed, not for every execution
 of the code.
 
@@ -37,8 +38,9 @@ Every object that a published window references exists and holds the bytes that 
 - Code: `uploadPackReadBack` (`internal/archive/pipeline.go`), `publishStream` (`internal/archive/sqlite.go`), `useSQLiteObjectKey` (`internal/catalog/sqlite.go`), `ClaimUnpublishedObjectsWithUploads` (`internal/catalog/sqlite_pending.go`), `deleteClaimed` (`internal/archive/gc.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`, `TestSQLiteUploadFaultsNeverPublishPartialWindows`, `TestCollectorClaimBeforePublicationFailsTheAttempt`
-- Code mutants that must be detected through it: `no-read-back`, `claim-without-mark`, `publish-claimed-keys`
+- Code mutants that a suite must detect through it: `no-read-back-payload` (dst), `no-read-back-index` (dst), `read-back-length-only` (dst)
 - Assumes: A-STORE-1, A-STORE-2, A-CAT-1, A-KEY-1
+- Note: The tests check that each referenced object exists, has the recorded checksum and length, decodes, and holds the fixture's number of samples. That a window holds the right samples is the subject of the archive tests against the source, not of this path.
 
 ### S-OBJ-4 ReferencedObjectsImmutable
 
@@ -57,11 +59,11 @@ An object never changes once the catalog references it.
 Garbage collection never holds a published key for deletion and never deletes a published object.
 
 - Status: **checked**
-- Formal statement: `CollectorSparesPublished` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `GcSparesPublished` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint); `ReferencedObjectsVerified` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla); `collector_spares_published` in [`spec/veil/VmtierLifecycle.lean`](../spec/veil/VmtierLifecycle.lean) (veil)
+- Formal statement: `CollectorSparesPublished` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `GcSparesPublished` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint); `collector_spares_published` in [`spec/veil/VmtierLifecycle.lean`](../spec/veil/VmtierLifecycle.lean) (veil)
 - Code: `ClaimUnpublishedObjectsWithUploads` (`internal/catalog/sqlite_pending.go`), `deleteClaimed` (`internal/archive/gc.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
-- Code mutants that must be detected through it: `claim-without-mark`, `publish-claimed-keys`
+- Code mutants that a suite must detect through it: `claim-without-mark` (dst), `publish-claimed-keys` (dst)
 - Assumes: A-CAT-1
 
 ### S-COV-3 WindowsAppendOnly
@@ -220,7 +222,7 @@ A published key has no ledger record, so no claim of garbage collection can retu
 - Code: `useSQLiteObjectKey` (`internal/catalog/sqlite.go`), `consumePending` (`internal/catalog/postgres.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
-- Code mutants that must be detected through it: `publish-keeps-records`
+- Code mutants that a suite must detect through it: `publish-keeps-records` (mbt), `publish-keeps-records` (dst)
 - Assumes: A-CAT-1
 
 ### S-OBJ-3 StoredObjectsAccounted
@@ -232,7 +234,7 @@ Every stored object is published, recorded in the ledger, or an acknowledged lat
 - Code: `uploadPackReadBack` (`internal/archive/pipeline.go`), `retireWindow` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/gc.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
-- Code mutants that must be detected through it: `record-after-put`, `forget-undeleted`, `swallow-delete-error`, `retire-unrecorded`
+- Code mutants that a suite must detect through it: `swallow-record-error` (dst), `record-after-put` (dst), `forget-undeleted` (dst), `swallow-delete-error` (dst), `retire-unrecorded` (mbt), `retire-unrecorded` (dst)
 - Assumes: A-STORE-2, A-CAT-1
 - Note: Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs.
 
@@ -257,7 +259,7 @@ The published windows of a stream are exactly the windows from its retained star
 - Code: `checkSQLitePublishPreconditions` (`internal/catalog/sqlite.go`), `checkSQLitePublished` (`internal/catalog/sqlite.go`)
 - Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`, `TestFailureNeverAdvancesCoverage`
-- Code mutants that must be detected through it: `no-generation-check`
+- Code mutants that a suite must detect through it: `no-generation-check` (mbt)
 - Assumes: A-CAT-1
 
 ### S-COV-2 GenerationCounts
@@ -267,10 +269,10 @@ The catalog generation counts the committed publications and compactions.
 - Status: **checked**
 - Formal statement: `GenerationCounts` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `GenerationCounts` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
 - Code: `PublishWindow` (`internal/catalog/sqlite.go`)
-- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
-- Code mutants that must be detected through it: `no-generation-check`
 - Assumes: A-CAT-1
+- Note: With one stream and no compaction, as in the life-cycle model, this follows from S-COV-1 and the generation check; no mutant is required to be detected through it.
 
 ### S-LEASE-2 TokensUnique
 
@@ -331,25 +333,27 @@ The S3 budget's in-flight counter counts exactly the permits held, within the bo
 
 When the source, the catalog and the store eventually answer, every eligible window is eventually published.
 
-- Status: **unverified**
+- Status: **tested**
 - Formal statement: none
 - Code: `RunPass` (`internal/archive/sqlite.go`)
-- Checked by: `crash-test`, `unit-test`
-- Tests: `TestLifecycleProcessCrash`, `TestCrashRecovery`
+- Checked by: `dst`, `crash-test`, `mutation`, `unit-test`
+- Tests: `TestLifecycleSimulation`, `TestLifecycleProcessCrash`, `TestCrashRecovery`
+- Code mutants that a suite must detect through it: `publish-always-fails` (dst)
 - Assumes: A-FAIR-1
-- Note: No model states fairness and no tool checks this property. Tests show progress only on the executions that they run.
+- Note: No model states fairness and no tool checks this property. Every simulated run ends with a recovery without faults, after which every window must be published; the crash tests require the same. These are tests of the runs that they make.
 
 ### L-GC-1 OrphansAreCollected
 
 Every recorded key that no window references is eventually deleted and forgotten, also after a collector crashed.
 
-- Status: **unverified**
+- Status: **tested**
 - Formal statement: none
 - Code: `RunPass` (`internal/archive/gc.go`)
-- Checked by: `crash-test`, `mutation`
-- Tests: `TestLifecycleProcessCrash`
+- Checked by: `dst`, `crash-test`, `mutation`
+- Tests: `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
+- Code mutants that a suite must detect through it: `claim-skips-claimed` (dst), `claim-skips-pending` (dst)
 - Assumes: A-FAIR-1
-- Note: The mutant claim-skips-claimed breaks it and is detected through R-LIFE-1; the property itself is not model-checked.
+- Note: Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans.
 
 ### L-READ-1 QueriesEnd
 
@@ -358,7 +362,6 @@ Every query ends within the request cap with a complete result or an error.
 - Status: **unverified**
 - Formal statement: none
 - Code: `search` (`internal/gateway/gateway.go`)
-- Checked by: `unit-test`
 - Assumes: A-FAIR-1
 
 
@@ -373,7 +376,7 @@ Every call that the archiver, the collector and Cold retention make on the catal
 - Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`)
 - Checked by: `mbt`, `trace-validation`, `mutation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
-- Code mutants that must be detected through it: `no-read-back`, `record-after-put`, `swallow-put-error`, `reuse-attempt-keys`, `claim-without-mark`, `publish-claimed-keys`, `no-generation-check`, `forget-undeleted`, `swallow-delete-error`, `claim-skips-claimed`
+- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst)
 - Assumes: A-SIM-1, A-CAT-1, A-STORE-1
 - Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3, multipart uploads, compaction or backfill.
 

@@ -42,6 +42,13 @@ METHODS = {
     "crash-test": "a real process killed with SIGKILL, then recovery",
     "unit-test": "Go test of chosen executions",
 }
+# The test that applies each method of the life-cycle path.
+METHOD_TESTS = {
+    "mbt": "TestLifecycleTraces",
+    "dst": "TestLifecycleSimulation",
+    "trace-validation": "TestLifecycleSimulation",
+    "crash-test": "TestLifecycleProcessCrash",
+}
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
 
@@ -57,10 +64,13 @@ def quint_conjuncts(text: str, name: str) -> set[str]:
 
 
 def quint_checked(checks: list[dict], spec: str, text: str, name: str) -> bool:
-    """A `pass` check of specs/checks.json covers the definition, directly
-    or as a conjunct of a definition that it checks."""
+    """A `pass` check of an implementation instance covers the definition,
+    directly or as a conjunct of a definition that it checks. A module that
+    also has a `violation` check is a variant with a mechanism removed; what
+    passes there says nothing about the implementation."""
+    variants = {c["main"] for c in checks if c["expect"] == "violation"}
     for check in checks:
-        if check["spec"] != spec or check["expect"] != "pass":
+        if check["spec"] != spec or check["expect"] != "pass" or check["main"] in variants:
             continue
         props = check["property"] if isinstance(check["property"], list) else [check["property"]]
         if name in props or any(name in quint_conjuncts(text, p) for p in props):
@@ -92,6 +102,12 @@ def problems(repo: pathlib.Path) -> list[str]:
     registry = json.loads((repo / "specs" / "properties.json").read_text())
     checks = json.loads((repo / "specs" / "checks.json").read_text())["checks"]
     assumptions = {a["id"] for a in registry["assumptions"]}
+    mutants_file = repo / "specs" / "mutants.json"
+    required_by_mutants = set()
+    if mutants_file.exists():
+        for mutant in json.loads(mutants_file.read_text())["mutants"]:
+            for expected in mutant["expect"].values():
+                required_by_mutants.add(expected)
     ids: dict[str, str] = {}
     for prop in registry["properties"]:
         pid = prop.get("id", "?")
@@ -132,18 +148,30 @@ def problems(repo: pathlib.Path) -> list[str]:
                 if not re.search(r"^theorem\s+" + re.escape(name) + r"\b", text, re.M):
                     out.append(f"{where}: {ref['spec']} has no theorem {name}")
             elif ref["tool"] == "veil":
-                if not re.search(r"\b" + re.escape(name) + r"\b", text):
-                    out.append(f"{where}: {ref['spec']} does not name {name}")
+                # A clause of the invariant, not any word of the file.
+                if not re.search(r"^\s*(invariant|safety)\s*\[" + re.escape(name) + r"\]", text, re.M):
+                    out.append(f"{where}: {ref['spec']} has no invariant clause {name}")
             else:
                 out.append(f"{where}: unknown tool {ref['tool']}")
         if prop.get("status") == "checked" and not prop.get("formal"):
             out.append(f"{where}: is 'checked' without a formal statement")
-        if prop.get("status") == "unverified" and prop.get("formal"):
-            out.append(f"{where}: is 'unverified' but names a formal statement")
         for ref in prop.get("code", []):
             path, _, symbol = ref.partition(":")
             if not (repo / path).exists() or not symbol or not symbol_exists(repo / path, symbol):
                 out.append(f"{where}: {path} has no function {symbol}")
+        # A method needs its evidence: the test that applies it.
+        named = {ref.partition(":")[2] for ref in prop.get("tests", [])}
+        for method, test in METHOD_TESTS.items():
+            if method in prop.get("methods", []) and test not in named:
+                out.append(f"{where}: lists the method {method} without the test {test}")
+        if "unit-test" in prop.get("methods", []) and not named - set(METHOD_TESTS.values()):
+            out.append(f"{where}: lists the method unit-test without a test")
+        if "mutation" in prop.get("methods", []) and pid not in required_by_mutants:
+            out.append(f"{where}: lists the method mutation, but no mutant of specs/mutants.json requires it")
+        if (prop.get("status") == "unverified") != (not prop.get("methods")):
+            out.append(f"{where}: 'unverified' means no method, and a property with a method is not 'unverified'")
+        if prop.get("status") != "checked" and any(m in prop.get("methods", []) for m in ("model-checking", "proof", "inductive")):
+            out.append(f"{where}: is not 'checked' but lists a method that checks a formal statement")
         for ref in prop.get("tests", []):
             package, _, name = ref.partition(":")
             if not (repo / package).is_dir() or not test_exists(repo / package, name):
@@ -157,10 +185,9 @@ def problems(repo: pathlib.Path) -> list[str]:
     if mutants_path.exists():
         violation_mains = {c["main"] for c in checks if c["expect"] == "violation"}
         for mutant in json.loads(mutants_path.read_text())["mutants"]:
-            for expected in mutant["expect"].values():
-                for pid in expected:
-                    if pid not in ids:
-                        out.append(f"mutant {mutant['id']}: expects the unknown property {pid}")
+            for pid in mutant["expect"].values():
+                if pid not in ids:
+                    out.append(f"mutant {mutant['id']}: expects the unknown property {pid}")
             if mutant.get("model") and mutant["model"] not in violation_mains:
                 out.append(f"mutant {mutant['id']}: {mutant['model']} is no violation check of specs/checks.json")
             if not (repo / mutant["file"]).exists():
@@ -187,7 +214,8 @@ def render(registry: dict, repo: pathlib.Path) -> str:
         "",
         "Status: **checked** means that a tool checks a formal statement of the",
         "property; **tested** means that only tests of sampled or chosen executions",
-        "check it; **unverified** means that nothing checks it. A checked property is",
+        "check it, and no tool checks a formal statement; **unverified** means that",
+        "nothing checks it. A checked property is",
         "checked for its model, under the assumptions listed, not for every execution",
         "of the code.",
         "",
@@ -215,9 +243,9 @@ def render(registry: dict, repo: pathlib.Path) -> str:
                 lines.append("- Checked by: " + ", ".join(f"`{m}`" for m in prop["methods"]))
             if prop.get("tests"):
                 lines.append("- Tests: " + ", ".join(f"`{ref.split(':')[1]}`" for ref in prop["tests"]))
-            killers = [m["id"] for m in mutants if any(prop["id"] in ids for ids in m["expect"].values())]
+            killers = [f"`{m['id']}` ({suite})" for m in mutants for suite, pid in m["expect"].items() if pid == prop["id"]]
             if killers:
-                lines.append("- Code mutants that must be detected through it: " + ", ".join(f"`{k}`" for k in killers))
+                lines.append("- Code mutants that a suite must detect through it: " + ", ".join(killers))
             if prop.get("assumes"):
                 lines.append("- Assumes: " + ", ".join(prop["assumes"]))
             if prop.get("note"):

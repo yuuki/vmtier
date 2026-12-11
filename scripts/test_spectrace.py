@@ -114,12 +114,32 @@ class ValidationTest(unittest.TestCase):
 
     def test_rejection_names_the_step(self):
         trace = self.trace()
-        # Three states reached and a failed expectation: the state after step 2... is step 3's.
+        # Quint prints a frame for the initial state and for each step that
+        # it tried, the failed one included: four frames are step 3.
         self.assertIn("step 3 of 6: after", spectrace.rejection(trace, "Error [QNT508]: Expect condition", 4))
-        # Three steps taken, then an action that is not enabled: step 4.
-        self.assertIn("step 4 of 6: the model cannot take", spectrace.rejection(trace, "Error [QNT511]", 4))
+        self.assertIn("step 3 of 6: the model cannot take", spectrace.rejection(trace, "Error [QNT511]", 4))
         with self.assertRaises(spectrace.TraceError):
-            spectrace.rejection(trace, "some crash", 0)
+            spectrace.rejection(trace, "some crash", 1)
+
+    def test_a_trace_that_cannot_be_compared_is_refused(self):
+        state = self.trace()["steps"][2]["state"]
+        base = {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 2, "BATCH": 4}}
+        path = pathlib.Path("t.json")
+        good = dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": state}])
+        spectrace.check_recorded(path, good)
+        without_order = dict(state, order=[])
+        without_arch = {k: v for k, v in state.items() if k != "arch"}
+        deleting = dict(state, gc={"pc": "GDeleting"})
+        for bad in (dict(base, steps=[]),
+                    {"spec": "lifecycle.qnt", "steps": good["steps"]},
+                    dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok"}]),
+                    dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": without_order}]),
+                    dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": without_arch}]),
+                    dict(base, steps=[{"name": "gcClaim", "outcome": "ok", "state": deleting}])):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(path, bad)
+        # Calls that one timeout failed share the state after the last.
+        spectrace.check_recorded(path, dict(base, steps=[{"name": "archRecord", "who": 1, "outcome": "fail"}] + good["steps"]))
 
     def test_every_witness_of_the_model_has_a_kept_trace(self):
         kept = REPO / "internal" / "archive" / "testdata" / "lifecycle"

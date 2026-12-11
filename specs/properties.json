@@ -57,7 +57,8 @@
     "A-CAT-1",
     "A-KEY-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "The tests check that each referenced object exists, has the recorded checksum and length, decodes, and holds the fixture's number of samples. That a window holds the right samples is the subject of the archive tests against the source, not of this path."
   },
   {
    "id": "S-OBJ-2",
@@ -225,11 +226,6 @@
      "name": "GcSparesPublished"
     },
     {
-     "tool": "tla",
-     "spec": "spec/VmtierPublication.tla",
-     "name": "ReferencedObjectsVerified"
-    },
-    {
      "tool": "veil",
      "spec": "spec/veil/VmtierLifecycle.lean",
      "name": "collector_spares_published"
@@ -325,8 +321,7 @@
     "model-checking",
     "mbt",
     "dst",
-    "trace-validation",
-    "mutation"
+    "trace-validation"
    ],
    "tests": [
     "internal/archive:TestLifecycleTraces",
@@ -335,7 +330,8 @@
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "With one stream and no compaction, as in the life-cycle model, this follows from S-COV-1 and the generation check; no mutant is required to be detected through it."
   },
   {
    "id": "S-COV-3",
@@ -982,18 +978,21 @@
     "internal/archive/sqlite.go:RunPass"
    ],
    "methods": [
+    "dst",
     "crash-test",
+    "mutation",
     "unit-test"
    ],
    "tests": [
+    "internal/archive:TestLifecycleSimulation",
     "internal/archive:TestLifecycleProcessCrash",
     "internal/archive:TestCrashRecovery"
    ],
    "assumes": [
     "A-FAIR-1"
    ],
-   "status": "unverified",
-   "note": "No model states fairness and no tool checks this property. Tests show progress only on the executions that they run."
+   "status": "tested",
+   "note": "No model states fairness and no tool checks this property. Every simulated run ends with a recovery without faults, after which every window must be published; the crash tests require the same. These are tests of the runs that they make."
   },
   {
    "id": "L-GC-1",
@@ -1005,17 +1004,19 @@
     "internal/archive/gc.go:RunPass"
    ],
    "methods": [
+    "dst",
     "crash-test",
     "mutation"
    ],
    "tests": [
+    "internal/archive:TestLifecycleSimulation",
     "internal/archive:TestLifecycleProcessCrash"
    ],
    "assumes": [
     "A-FAIR-1"
    ],
-   "status": "unverified",
-   "note": "The mutant claim-skips-claimed breaks it and is detected through R-LIFE-1; the property itself is not model-checked."
+   "status": "tested",
+   "note": "Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans."
   },
   {
    "id": "L-READ-1",
@@ -1026,9 +1027,7 @@
    "code": [
     "internal/gateway/gateway.go:search"
    ],
-   "methods": [
-    "unit-test"
-   ],
+   "methods": [],
    "tests": [],
    "assumes": [
     "A-FAIR-1"

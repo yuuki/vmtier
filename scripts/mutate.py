@@ -7,8 +7,10 @@ removed. This script applies one mutant at a time with a Go build overlay
 (the working tree is never changed), runs the suites, and requires that a
 suite fails and names a property of specs/properties.json.
 
-A mutant counts as detected only when a test fails with a verification
-report that names one of the properties the manifest expects. A mutant that
+A mutant counts as detected only when a suite fails with a verification
+report that names the property which the manifest expects of that suite. One
+property for each suite: a failure for another reason is not accepted in its
+place. A mutant that
 does not compile, a test binary that panics, a timeout or any other failure
 is an error of the mutation run, never a detection.
 
@@ -62,12 +64,12 @@ def mutate(source: str, mutant: dict) -> str:
     return source
 
 
-def classify(returncode: int | None, output: str, expected: list[str]) -> tuple[str, str]:
+def classify(returncode: int | None, output: str, expected: str | None) -> tuple[str, str]:
     """Say how a suite ended on a mutant: (verdict, property or reason).
 
     Verdicts: "detected" (a verification report names an expected property),
-    "survived" (the suite passed), "unexpected" (a report names another
-    property) and "invalid" (anything else: no evidence either way).
+    "survived" (the suite passed), "unexpected" (the reports name only other
+    properties) and "invalid" (anything else: no evidence either way).
     """
     if returncode is None:
         return "invalid", "timeout"
@@ -80,11 +82,12 @@ def classify(returncode: int | None, output: str, expected: list[str]) -> tuple[
     reports = REPORT_RE.findall(output)
     if not reports:
         return "invalid", "the suite failed without a verification report"
-    named = [prop for _, prop in reports]
-    for prop in named:
-        if prop in expected:
-            return "detected", prop
-    return "unexpected", named[0]
+    # The first report of the run decides: a suite must fail for the property
+    # that the manifest names, not for any difference.
+    named = sorted({prop for _, prop in reports})
+    if expected in named:
+        return "detected", expected
+    return "unexpected", ", ".join(named)
 
 
 def go_test(suite: dict, overlay: pathlib.Path | None, go: str, timeout: float) -> tuple[int | None, str]:
@@ -97,6 +100,9 @@ def go_test(suite: dict, overlay: pathlib.Path | None, go: str, timeout: float) 
     for name in ("VMTIER_MBT_TRACES", "VMTIER_DST_SEED", "VMTIER_VERIFY_ARTIFACTS", "VMTIER_DST_TRACES"):
         env.pop(name, None)
     env.update(suite.get("env", {}))
+    # Go resolves overlay paths against $PWD; a checkout reached through a
+    # symbolic link must not make the overlay miss its file.
+    env["PWD"] = str(REPO)
     try:
         proc = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as err:
@@ -139,18 +145,18 @@ def main(argv: list[str]) -> int:
                     expected = mutant["expect"].get(name)
                     start = time.monotonic()
                     code, output = go_test(suite, overlay, args.go, args.timeout)
-                    verdict, detail = classify(code, output, expected or [])
-                    if verdict == "unexpected" and expected is None:
-                        # Not required of this suite, but a real detection.
-                        verdict = "detected"
+                    verdict, detail = classify(code, output, expected)
                     row["suites"][name] = {"verdict": verdict, "detail": detail, "required": expected is not None,
                                            "seconds": round(time.monotonic() - start, 1)}
-                    ok = verdict == "detected" or (verdict == "survived" and expected is None)
+                    # A suite of which nothing is required may pass or fail.
+                    ok = verdict == "detected" or (expected is None and verdict in ("survived", "unexpected"))
                     detected = detected or verdict == "detected"
                     if not ok:
                         failed = True
                     label = {"detected": f"detected, names {detail}", "survived": "survived" + ("" if expected else " (not required of this suite)"),
-                             "unexpected": f"failed, but names {detail}; expected one of {expected}", "invalid": f"INVALID: {detail}"}[verdict]
+                             "unexpected": (f"fails and names {detail} (not required of this suite)" if expected is None
+                                            else f"failed, but names {detail}; expected {expected}"),
+                             "invalid": f"INVALID: {detail}"}[verdict]
                     print(f"{'ok  ' if ok else 'FAIL'} {mutant['id']} / {name}: {label}, {row['suites'][name]['seconds']}s", flush=True)
                     if verdict == "invalid":
                         print(output[-3000:], file=sys.stderr)
@@ -162,7 +168,7 @@ def main(argv: list[str]) -> int:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps({"mutants": results}, indent=1) + "\n")
         killed = sum(1 for r in results if any(s["verdict"] == "detected" for s in r["suites"].values()))
-        print(f"{killed} of {len(results)} mutants detected by a named property")
+        print(f"{killed} of {len(results)} mutants detected through the property that the manifest names")
         return 1 if failed else 0
     except MutationError as err:
         print(err, file=sys.stderr)

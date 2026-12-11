@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import quint as quint_checks  # noqa: E402  (scripts/quint.py)
@@ -235,11 +236,16 @@ def witness_name(main: str, definition: str) -> str:
 def witnesses(args) -> int:
     """Write, for every witness of the model in specs/checks.json, the trace
     that reaches it: the kept traces that the Go tests replay."""
+    wanted = {witness_name(main, definition) + ".json" for main, definition in witness_checks(args.spec)}
     for stale in args.out.glob("witness-*.json"):
-        stale.unlink()
+        if stale.name not in wanted:
+            stale.unlink()
     for main, definition in witness_checks(args.spec):
-        one = argparse.Namespace(**vars(args), main=main, witness=definition, name=witness_name(main, definition),
-                                 traces=1, invariant="Safety")
+        # A seed of its own for each witness, so that the kept traces are
+        # different executions and not prefixes of one.
+        seed = hex(int(args.seed, 0) + zlib.crc32(witness_name(main, definition).encode()))
+        one = argparse.Namespace(**{**vars(args), "seed": seed}, main=main, witness=definition,
+                                 name=witness_name(main, definition), traces=1, invariant="Safety")
         if (status := generate(one)) != 0:
             return status
     return 0
@@ -326,17 +332,18 @@ def lifecycle_module(trace: dict, module: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def rejection(trace: dict, output: str, states: int) -> str:
+def rejection(trace: dict, output: str, frames: int) -> str:
     """Say which step of the trace the model rejected.
 
-    `states` counts the states that Quint reached: the initial one and one
-    for each step that the model took. Quint reports a state that differs
-    from the observed one as a failed `expect` (QNT508), after the step; any
-    other failure is a step that the model cannot take.
+    `frames` counts the frames that Quint printed: one for the initial state
+    and one for each step that it tried, the failed one included. A state
+    that differs from the observed one is a failed `expect` (QNT508) after
+    its step; any other failure is a step that the model cannot take. In both
+    cases the last frame is the step.
     """
     total = len(trace["steps"])
     differs = "QNT508" in output
-    i = states - 1 if differs else states
+    i = frames - 1
     if not 1 <= i <= total:
         raise TraceError(f"quint did not run the trace:\n{output[:4000]}")
     step = trace["steps"][i - 1]
@@ -347,11 +354,37 @@ def rejection(trace: dict, output: str, states: int) -> str:
     return f"step {i} of {total}: the model cannot take {shown} here"
 
 
+STATE_FIELDS = ("generation", "coverage", "start", "windows", "objects", "ledger", "order", "arch", "gc")
+
+
+def check_recorded(path: pathlib.Path, trace: dict) -> None:
+    """Refuse a trace that could pass without being compared: no step, a
+    step without the observed state, or a state with a part left out."""
+    if not trace.get("steps") or not all(p in trace.get("params", {}) for p in CODE_PARAMS):
+        raise TraceError(f"{path}: a recorded trace needs steps and the parameters {', '.join(CODE_PARAMS)}")
+    for i, step in enumerate(trace["steps"], start=1):
+        state = step.get("state")
+        if state is None:
+            # Several calls that one timeout failed share the state after the last.
+            if i < len(trace["steps"]) and step.get("outcome") == "fail":
+                continue
+            raise TraceError(f"{path}: step {i} has no observed state")
+        missing = [f for f in STATE_FIELDS if f not in state]
+        if missing or "pc" not in state["gc"]:
+            raise TraceError(f"{path}: the state of step {i} lacks {', '.join(missing) or 'gc.pc'}")
+        ordered = sorted(k for group in state["order"] for k in group)
+        if ordered != sorted(int(k) for k in state["ledger"]):
+            raise TraceError(f"{path}: step {i} orders the keys {ordered}, but the ledger holds {sorted(state['ledger'])}")
+        if state["gc"]["pc"] == "GDeleting" and not state["gc"].get("next"):
+            raise TraceError(f"{path}: step {i}: the collector deletes, but the state names no next key")
+
+
 def validate_one(quint: pathlib.Path, env: dict, path: pathlib.Path) -> str | None:
     """Return why the model rejects the trace, or None when it allows it."""
     trace = json.loads(path.read_text())
     if trace.get("spec") != "lifecycle.qnt":
         raise TraceError(f"{path}: no validator for {trace.get('spec')}")
+    check_recorded(path, trace)
     module = "trace_" + re.sub(r"\W", "_", path.stem)
     # Next to the model, so that the import resolves.
     with tempfile.NamedTemporaryFile("w", dir=SPECS, prefix=".trace-", suffix=".qnt", delete=False) as f:
