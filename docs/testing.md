@@ -21,7 +21,7 @@ The target is **VictoriaMetrics OSS v1.156.0-cluster**, commit
 `02bcbd7e56a1d341b31dfb74d96d631e8df323f7`. No VM patches are applied.
 `build-vm.sh` verifies the SHA-256 of a pinned source archive and builds
 vmstorage, vminsert, and vmselect using upstream vendored dependencies.
-The pinned toolchains are Go 1.27.4 and Python 3.15.2. Bootstrap verifies the
+The pinned toolchains are Go 1.27.5 and Python 3.15.2. Bootstrap verifies the
 committed Go modules and regenerates vmtier's vendor tree independently of the
 stock VM vendor tree. Historical result files retain their original toolchains
 and VM revisions; they do not establish validation of an upgraded dependency set.

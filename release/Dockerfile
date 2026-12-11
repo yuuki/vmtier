@@ -4,7 +4,7 @@
 # versions are resolved when this image is built; release/build.sh records them
 # in BUILD.json, and the release workflow compares two independent builds.
 # Keep the Go version equal to the `go` directive in go.mod.
-FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968
 
 RUN apk add --no-cache gcc musl-dev
 

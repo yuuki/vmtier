@@ -20,7 +20,7 @@ and PostgreSQL failover fixtures. Real Sakura Object Storage remains unqualified
 
 ## Get started
 
-**Try it locally.** From the repository root on Linux amd64, use Go 1.27.4,
+**Try it locally.** From the repository root on Linux amd64, use Go 1.27.5,
 Python 3.15.2, a C compiler with CGO enabled, make, curl, tar, and sha256sum.
 The demo runs against a disposable SQLite catalog and local objects.
 
