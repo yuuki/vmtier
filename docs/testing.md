@@ -13,6 +13,7 @@ current checkout.
 | Opt-in natural Hot retention transition (`-retentionPeriod=24h`) | [Natural Hot retention transition](#natural-hot-retention-transition) |
 | Externally enforced bounded-lateness ingress and read-only query boundary | [Bounded-lateness ingress boundary](#bounded-lateness-ingress-boundary) |
 | Workload and SQLite catalog smoke fixtures | [Workload and catalog qualification](#workload-and-catalog-qualification) |
+| Formal models, model-based tests, deterministic simulation, crash tests and mutants | [Verification](verification.md) |
 | Recorded results and limitations | [Evidence index](evidence.md) |
 
 ## Pinned environment

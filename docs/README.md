@@ -33,6 +33,8 @@ tests; older VM revisions do not qualify the current dependency set.
 | Archive format and bounds | [Archive packing](archive-packs.md) |
 | Work budgets, memory lifetimes, and metrics | [Memory accounting](query-memory.md) |
 | Build checks, differential suites, and CI artifacts | [Testing](testing.md) |
+| Formal models, model-based tests, simulation, mutants and what each establishes | [Verification](verification.md) |
+| Every property that vmtier must keep, with its model, code and tests | [Property registry](properties.md) |
 | Release artifacts, verification, and maintainer procedure | [Releases](releasing.md) |
 | Contribution and documentation conventions | [Contributing](../CONTRIBUTING.md) |
 
@@ -53,6 +55,7 @@ tests; older VM revisions do not qualify the current dependency set.
   [object sizes in the ledger](adr/0011-object-sizes-in-the-ledger.md),
   [stream totals](adr/0012-stream-totals.md),
   [Quint models](adr/0013-quint-models.md),
+  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md),
   [retired keys age from the commit](adr/0014-retired-keys-age-from-commit.md),
   [window compaction](adr/0015-window-compaction.md),
   [two-level commands](adr/0016-two-level-commands.md),

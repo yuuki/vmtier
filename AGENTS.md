@@ -13,6 +13,18 @@
 - Query work is reserved before backend work and released with the iterator.
 - Never patch stock VictoriaMetrics: vmtier serves through an unmodified stock vmselect.
 - Record material format, protocol or operational decisions in an ADR (`docs/adr/`).
+- Every property that vmtier must keep is listed once, in `specs/properties.json`; `docs/verification.md` says how each is checked and what is not.
+
+## Verification rules
+- Before changing code, find the properties it must keep in `docs/properties.md` (source: `specs/properties.json`) and read their models.
+- For new behavior, state the requirement and the model change first, check the model, then write the code.
+- The model and the code are checked separately: never edit a model only to match the code. When they differ, decide from the requirement, the ADRs and the invariants which one is wrong, and record the decision.
+- When a check fails, find the cause from its counterexample, seed or trace before changing anything.
+- Never make a check pass by weakening it: no weaker invariant or assertion, no `sorry`, new axiom or unproved assumption, no skipped test, no smaller bound, fewer seeds or removed mutant, no changed expectation in `specs/checks.json`, `specs/mutants.json` or a `.cfg`.
+- A change to a verification condition (model, invariant, expectation, bound, seed set, mutant, registry entry) goes in its own commit with the reason; never mix it into a code change.
+- Keep every defect found as a reproducible regression: copy the failing trace from `.cache/verify/failures/` to `internal/archive/testdata/lifecycle/`, or add the seed or a test.
+- Claim "verified" only for what a tool checked, and say which tool, model, bound and assumptions; sampled tests and simulations are "tested".
+- The checks are the acceptance condition, and they run outside the agent: do not edit workflows, required checks or branch protection to get a change accepted.
 
 ## Compatibility contracts
 - VM pin `v1.156.0-cluster`: `go.mod`, `pack.VMVersion`/`pack.VMRevision`, `scripts/vm-source.sh` change together; upgrade as `docs/compatibility.md` says.
@@ -26,6 +38,8 @@
 - Archive contents, publication, query results, RPC or S3 → `make build stock`, then the stock-VM differential, recovery or migration suites (`scripts/e2e*.py`).
 - Decoders, key handling or matchers → `make test-fuzz`; commands, defaults or metrics → `docs/`, `examples/`, the smoke test in `scripts/release.py`.
 - Leases, the upload, the publication, compaction or backfill transaction, garbage collection or retention → update `spec/VmtierPublication.tla` and `make test-tla` (Java 11+); the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check) → `spec/lean` and `make test-lean`; the read path against retention and garbage collection, shared reads and the cache, query admission and iterators, or the S3 budget → `specs/*.qnt`, `specs/checks.json` and `make test-quint` (Node.js 20+, Java 17+).
+- The object life cycle (ledger records, upload and read back, publication, retirement, the collector) → update `specs/lifecycle.qnt` first, then `make verify` (the registry, model-based tests, trace validation, mutants; Node.js 20+) and `make test-dst`; a new safety mechanism needs a model variant in `specs/checks.json` and a mutant in `specs/mutants.json` that the checks detect; the inductive invariant in `spec/veil` → `make test-veil`.
+- Properties, tests or code symbols renamed → `make test-properties`; `make properties` renders `docs/properties.md`.
 - Release tooling or new linked modules → `make test-scripts`, the CI `release-check` job, `release/licenses.json`, `THIRD_PARTY_NOTICES.md`.
 
 ## Git conventions

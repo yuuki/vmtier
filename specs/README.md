@@ -1,7 +1,8 @@
-# Quint models of the read path and shared resources
+# Quint models of the read path, shared resources and the object life cycle
 
-The models in this directory make the safety rules of the Cold read path and
-of the per-process shared resources checkable by machine. They do not copy the
+The models in this directory make the safety rules of the Cold read path, of
+the per-process shared resources and of the life cycle of archive objects
+checkable by machine. They do not copy the
 implementation: each keeps only the state and the steps that decide a safety
 property, and states which steps it treats as atomic and why. `make
 test-quint` checks them; CI runs the same target.
@@ -12,7 +13,14 @@ They complement the models in [`spec/`](../spec/README.md):
 |---|---|---|
 | [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) | TLA+, TLC | The archiver lease and fencing token, the upload, the publication transaction, the object ledger, garbage collection and retirement of unpublished and retired keys |
 | [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract: `validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check |
-| `specs/*.qnt` (here) | Quint, Apalache, TLC | Readers against publication, retirement and garbage collection; the S3 request budget; shared reads and the immutable cache; query admission and result iterators |
+| `specs/*.qnt` (here) | Quint, Apalache, TLC | Readers against publication, retirement and garbage collection; the S3 request budget; shared reads and the immutable cache; query admission and result iterators; the life cycle of an archive object, call by call |
+| [`spec/veil`](../spec/veil/README.md) | Veil (Lean, SMT) | An inductive invariant of the object life cycle for any number of keys |
+
+[`properties.json`](properties.json) lists every property of all of these once,
+with its code and tests ([rendered](../docs/properties.md)).
+[Verification](../docs/verification.md) describes how `lifecycle.qnt` is
+connected to the code: its traces are replayed against the code, and recorded
+runs of the code are checked against it.
 
 The TLA+ model lists "Readers" among the things it does not model, and ADR 0007
 argues their safety in prose. The rules in `AGENTS.md` about the cache, the S3
@@ -27,6 +35,7 @@ as they are and `make test-tla` still checks them.
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
+| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows` (`internal/catalog`); `Collector.RunPass` | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
 ### State, steps and concurrency
@@ -58,6 +67,17 @@ the blocks delivered and whether the `AfterFunc` is armed. Steps: reserve, the
 backend returning, the `AfterFunc` callback, `NextBlock`, the server's answer
 after the last `NextBlock`, a failed write, `MustClose`, the request deadline,
 the end of the RPC context and the next request.
+
+**lifecycle.** State: the catalog (generation, coverage, retained start,
+published windows), the object of every key (absent, good, bad), the ledger
+record of every key (none, pending, retired, deleting) with the order of the
+record times, each archiver's program counter and attempt, the collector's
+claimed keys, and the counters that bound attempts, claims, faults and
+crashes. Steps: one per call of the code on the catalog or the store (the
+header of the model lists them), each with an outcome (success, failure, a
+lost reply, a damaged upload), and a crash of each process. Unlike the other
+models, this one is also a test model: `scripts/spectrace.py` turns its traces
+into schedules that `TestLifecycleTraces` replays against the code.
 
 **s3budget.** State: per attempt its program counter (idle, waiting on a
 generation of `b.changed` and possibly a pacing timer, holding a permit, body
@@ -153,6 +173,10 @@ future edit of the model, not of the code.
 | admission | `FinishedReleased` | A refused, failed or closed request holds no reservation. |
 | admission | `NoTruncatedSuccess` | Every response the client accepts as complete carries every block. |
 | admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
+| lifecycle | `PublishedObjectsDurable` | Every key of a published window names an object that holds the verified bytes. |
+| lifecycle | `PublishedKeysUnrecorded`, `CollectorSparesPublished` | A published key has no ledger record, and the collector never holds one for deletion. |
+| lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows are exactly those from the retained start to the coverage end; the generation counts the publications. |
+| lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
 | s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
@@ -330,9 +354,17 @@ show that the **code** behaves like the model. The link between them is:
 - the switches in each model: the implementation configuration turns on
   exactly the mechanisms the code has.
 
-Nothing generates the models from the code or the code from the models, and no
-trace of the code is checked against a model at run time. A change to the code
-listed above needs a matching change to the model.
+For `coldread`, `sharedread`, `admission` and `s3budget`, nothing generates
+the models from the code or the code from the models, and no trace of the code
+is checked against a model. A change to the code listed above needs a matching
+change to the model.
+
+For `lifecycle` the link is tested in both directions
+([Verification](../docs/verification.md)): sampled traces of the model are
+replayed against the code and the states compared after every step, and
+recorded simulated runs of the code are checked to be executions of the model.
+Both are tests of sampled executions on the SQLite catalog and the directory
+store, not a proof that the code refines the model.
 
 ## Assumptions and what is not verified
 
@@ -382,6 +414,10 @@ Not verified:
   copies of a PostgreSQL catalog sharing a bucket (ADR 0006's incarnations),
   PostgreSQL failover, and the SQLite directory lock.
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
+- **In `lifecycle`:** empty windows, windows of several packs, several streams,
+  multipart uploads, compaction, backfill, the PostgreSQL lease (the TLA+ model
+  has the last four) and readers (`coldread`). The age that a key must reach
+  before a claim is only an order here: `coldread` checks the timing.
 
 ## Running
 
