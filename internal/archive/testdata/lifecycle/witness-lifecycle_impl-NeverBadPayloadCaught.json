@@ -6,9 +6,37 @@
  "note": "reaches the situation that NeverBadPayloadCaught denies",
  "params": {
   "NUM_WINDOWS": 2,
-  "BATCH": 4
+  "BATCH": 4,
+  "TARGET": 2
  },
  "steps": [
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
   {
    "name": "gcClaim",
    "outcome": "ok",
@@ -16,27 +44,7 @@
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GForget"
-    }
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {},
     "ledger": {},
     "order": [],
@@ -45,37 +53,24 @@
     },
     "gc": {
      "pc": "GForget"
-    }
-   }
-  },
-  {
-   "name": "archCrash",
-   "who": 1,
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
     },
-    "gc": {
-     "pc": "GForget"
-    }
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
    }
   },
   {
-   "name": "archLoad",
-   "who": 1,
+   "name": "gcForget",
    "outcome": "ok",
    "state": {
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {},
     "ledger": {},
     "order": [],
@@ -83,8 +78,67 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GForget"
-    }
+     "pc": "GDefer"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "gcDefer",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "fail",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
    }
   },
   {
@@ -95,13 +149,166 @@
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {},
     "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archPutData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archCrash",
+   "who": 1,
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
     "order": [
+     [
+      1,
+      2
+     ],
      [
       3,
       4
@@ -111,8 +318,15 @@
      "1": "ARecorded"
     },
     "gc": {
-     "pc": "GForget"
-    }
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
    }
   },
   {
@@ -123,44 +337,22 @@
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {
+     "2": "Good",
      "4": "Bad"
     },
     "ledger": {
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
     "order": [
      [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GForget"
-    }
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
+      1,
+      2
+     ],
      [
       3,
       4
@@ -171,7 +363,14 @@
     },
     "gc": {
      "pc": "GIdle"
-    }
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
    }
   },
   {
@@ -182,16 +381,23 @@
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {
+     "2": "Good",
      "3": "Good",
      "4": "Bad"
     },
     "ledger": {
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
     "order": [
+     [
+      1,
+      2
+     ],
      [
       3,
       4
@@ -202,37 +408,14 @@
     },
     "gc": {
      "pc": "GIdle"
-    }
-   }
-  },
-  {
-   "name": "gcClaim",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "3": "Good",
-     "4": "Bad"
     },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+    "comp": {
+     "pc": "RIdle"
     },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex"
+    "bf": {
+     "pc": "RIdle"
     },
-    "gc": {
-     "pc": "GForget"
-    }
+    "late": []
    }
   },
   {
@@ -243,16 +426,23 @@
     "generation": 0,
     "coverage": 0,
     "start": 0,
-    "windows": {},
+    "windows": [],
     "objects": {
+     "2": "Good",
      "3": "Good",
      "4": "Bad"
     },
     "ledger": {
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
     "order": [
+     [
+      1,
+      2
+     ],
      [
       3,
       4
@@ -262,8 +452,15 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GForget"
-    }
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
    }
   }
  ]
