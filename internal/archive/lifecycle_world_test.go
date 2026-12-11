@@ -29,9 +29,10 @@ import (
 )
 
 // The tests in this file and in lifecycle_mbt_test.go, lifecycle_dst_test.go
-// run the archiver, the collector and Cold retention of this package against
-// a real SQLite catalog and a real directory store, one call at a time, in
-// the vocabulary of specs/lifecycle.qnt. docs/verification.md describes them.
+// run the archiver, the collector, Cold retention, the compactor and the
+// backfiller of this package against a real SQLite catalog and a real
+// directory store, one call at a time, in the vocabulary of
+// specs/lifecycle.qnt. docs/verification.md describes them.
 
 // Property identifiers of specs/properties.json. A failure names the
 // property that it violates.
