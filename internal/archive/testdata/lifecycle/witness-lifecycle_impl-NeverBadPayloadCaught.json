@@ -1,0 +1,270 @@
+{
+ "spec": "lifecycle.qnt",
+ "main": "lifecycle_impl",
+ "source": "quint",
+ "seed": "0xf59a78d1",
+ "note": "reaches the situation that NeverBadPayloadCaught denies",
+ "params": {
+  "NUM_WINDOWS": 2,
+  "BATCH": 4
+ },
+ "steps": [
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archCrash",
+   "who": 1,
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archPutData",
+   "who": 1,
+   "outcome": "torn",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "4": "Bad"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "fail",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "4": "Bad"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archPutIndex",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Bad"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Bad"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "archGetData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Bad"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  }
+ ]
+}

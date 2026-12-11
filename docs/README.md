@@ -33,6 +33,8 @@ tests; older VM revisions do not qualify the current dependency set.
 | Archive format and bounds | [Archive packing](archive-packs.md) |
 | Work budgets, memory lifetimes, and metrics | [Memory accounting](query-memory.md) |
 | Build checks, differential suites, and CI artifacts | [Testing](testing.md) |
+| Formal models, model-based tests, simulation, mutants and what each establishes | [Verification](verification.md) |
+| Every property that vmtier must keep, with its model, code and tests | [Property registry](properties.md) |
 | Release artifacts, verification, and maintainer procedure | [Releases](releasing.md) |
 | Contribution and documentation conventions | [Contributing](../CONTRIBUTING.md) |
 
@@ -62,7 +64,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [shared HTTP checks and direct source requests](adr/0020-http-checks-and-source-requests.md),
   [lossless normalization of archived windows](adr/0021-lossless-window-normalization.md),
   [binary pack index with label postings](adr/0022-binary-pack-index.md),
-  [manual backfill of published windows](adr/0023-manual-backfill.md).
+  [manual backfill of published windows](adr/0023-manual-backfill.md),
+  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 

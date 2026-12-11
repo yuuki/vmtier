@@ -204,6 +204,7 @@ python3 scripts/release.py compare /path/to/downloaded /tmp/vmtier-rebuild
    | `build (first)`, `build (second)` | Check that the tagged commit is on `main`, then build the archive and packages in the pinned builder on separate runners; the first also runs `go test` with release tags and static musl linking; both smoke-test them, with `dpkg` and `rpm` installed on the runner |
    | `reproducibility` | Hashes both builds, requires identical `SHA256SUMS`, and outputs the SHA-256 of that list before any later job runs test dependencies or the binary |
    | `qualify` | Installs the packaged binary as `.bin/vmtier`, scans it with `govulncheck -mode=binary`, and runs the workload smoke, `serve`, recovery, PostgreSQL HA, and SQLite-to-PostgreSQL migration suites against stock VM |
+   | `verification` | After `reproducibility`: on the tagged commit, replays the kept traces of the object life-cycle model, runs the crash tests, 300 fresh traces per model instance, trace validation, the mutants, 2,000 simulation seeds and the model's checks ([Verification](verification.md)) |
    | `publish` | Runs in the `release` environment: accepts only files whose `SHA256SUMS` has the recorded SHA-256, without executing them, then attests provenance and the SBOM of the archive and of each package, and creates the draft release with generated notes |
 
 6. Review the draft: notes and support scope, the six assets (the archive, the `.deb`, the `.rpm`,
@@ -212,7 +213,7 @@ python3 scripts/release.py compare /path/to/downloaded /tmp/vmtier-rebuild
    publish the draft. If a gate fails before publication, delete the draft and
    the tag, fix the cause on `main`, and tag a new version.
 
-`workflow_dispatch` runs the same build, reproducibility, and qualification gates
+`workflow_dispatch` runs the same build, reproducibility, qualification and verification gates
 on any ref without attesting or creating a release.
 
 ### First release

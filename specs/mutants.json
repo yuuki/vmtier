@@ -1,0 +1,334 @@
+{
+  "description": "Semantic mutants of the Go code. scripts/mutate.py applies each one with a build overlay (the working tree is not changed), runs the suites, and requires that each suite named under 'expect' fails with a report that names exactly that property. A suite that is not named may pass or fail. See docs/verification.md.",
+  "suites": {
+    "mbt": {
+      "package": "./internal/archive",
+      "run": "^TestLifecycleTraces$",
+      "env": {},
+      "what": "the kept traces of specs/lifecycle.qnt replayed against the code"
+    },
+    "dst": {
+      "package": "./internal/archive",
+      "run": "^TestLifecycleSimulation$",
+      "env": {
+        "VMTIER_DST_SEEDS": "40",
+        "VMTIER_DST_BASE": "1",
+        "VMTIER_DST_STEPS": "60"
+      },
+      "what": "40 fixed seeds of the deterministic simulation"
+    }
+  },
+  "mutants": [
+    {
+      "id": "no-read-back-payload",
+      "class": "a persistence check is left out",
+      "description": "uploadPack does not compare the payload that it reads back.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_no_read_back",
+      "edits": [
+        {
+          "find": "if !bytes.Equal(gotData, data) {",
+          "replace": "if false && !bytes.Equal(gotData, data) {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "no-read-back-index",
+      "class": "a persistence check is left out",
+      "description": "uploadPack does not compare the index that it reads back.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_no_read_back",
+      "edits": [
+        {
+          "find": "if !bytes.Equal(gotIndex, indexData) {",
+          "replace": "if false && !bytes.Equal(gotIndex, indexData) {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "read-back-length-only",
+      "class": "a persistence check is weakened",
+      "description": "uploadPack compares only the lengths of the objects that it reads back.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_no_read_back",
+      "edits": [
+        {
+          "find": "if !bytes.Equal(gotData, data) {",
+          "replace": "if len(gotData) != len(data) || (false && bytes.Equal(gotData, data)) {"
+        },
+        {
+          "find": "if !bytes.Equal(gotIndex, indexData) {",
+          "replace": "if len(gotIndex) != len(indexData) {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-1"
+      }
+    },
+    {
+      "id": "swallow-record-error",
+      "class": "an error is swallowed",
+      "description": "uploadPack ignores a failure to record the keys in the ledger and uploads anyway.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_record_after_put",
+      "edits": [
+        {
+          "find": "{Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {",
+          "replace": "{Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil && false {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "record-after-put",
+      "class": "the order of recording and upload is reversed",
+      "description": "uploadPack records the keys in the ledger after both PUTs instead of before the first.",
+      "file": "internal/archive/pipeline.go",
+      "model": "lifecycle_record_after_put",
+      "edits": [
+        {
+          "find": "\tif err = hooks.recordPending(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {\n\t\treturn ref, nil, nil, fmt.Errorf(\"record pending objects: %w\", err)\n\t}\n\tif err = putObject(ctx, blobs, hooks.recordUpload, ref.DataKey, data); err != nil {\n",
+          "replace": "\tif err = putObject(ctx, blobs, hooks.recordUpload, ref.DataKey, data); err != nil {\n"
+        },
+        {
+          "find": "\tif err = hook(cfg, \"uploaded\"); err != nil {\n",
+          "replace": "\tif err = hooks.recordPending(ctx, []catalog.PendingObject{{Key: ref.DataKey, Bytes: ref.DataBytes}, {Key: ref.IndexKey, Bytes: ref.IndexBytes}}); err != nil {\n\t\treturn ref, nil, nil, fmt.Errorf(\"record pending objects: %w\", err)\n\t}\n\tif err = hook(cfg, \"uploaded\"); err != nil {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "swallow-put-error",
+      "class": "an error is swallowed",
+      "description": "uploadPack ignores the error of the payload PUT. The read back still stops the attempt, so no safety property fails; only the comparison with the model sees the extra calls.",
+      "file": "internal/archive/pipeline.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif err = putObject(ctx, blobs, hooks.recordUpload, ref.DataKey, data); err != nil {\n",
+          "replace": "\tif err = putObject(ctx, blobs, hooks.recordUpload, ref.DataKey, data); err != nil && false {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "reuse-attempt-keys",
+      "class": "a retry is not idempotent",
+      "description": "Every attempt of a window uses the same object keys instead of fresh ones.",
+      "file": "internal/archive/pipeline.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "if _, err = rand.Read(nonce[:]); err != nil {",
+          "replace": "if _, err = rand.Read(nonce[:0]); err != nil {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "claim-without-mark",
+      "class": "mutual exclusion is missing",
+      "description": "A claim returns keys without moving them to deleting, so a claimed key can still be published.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": "lifecycle_claim_without_mark",
+      "edits": [
+        {
+          "find": "`UPDATE pending_objects SET state=?, created_ms=? WHERE object_key=? AND state IN (?,?)`",
+          "replace": "`UPDATE pending_objects SET state=?, created_ms=? WHERE object_key=? AND state IN (?,?) AND 1=0`"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-GC-1"
+      }
+    },
+    {
+      "id": "publish-claimed-keys",
+      "class": "a guard of a state transition is removed",
+      "description": "Publication consumes a ledger record in any state, so it publishes keys that the collector has claimed.",
+      "file": "internal/catalog/sqlite.go",
+      "model": "lifecycle_publish_claimed_keys",
+      "edits": [
+        {
+          "find": "`DELETE FROM pending_objects WHERE object_key=? AND state=?`, key, pendingState)",
+          "replace": "`DELETE FROM pending_objects WHERE object_key=? AND state<>?`, key, \"\")"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-GC-1"
+      }
+    },
+    {
+      "id": "publish-keeps-records",
+      "class": "a guard of a state transition is removed",
+      "description": "Publication leaves the ledger records of the keys that it publishes.",
+      "file": "internal/catalog/sqlite.go",
+      "model": "lifecycle_publish_keeps_records",
+      "edits": [
+        {
+          "find": "`DELETE FROM pending_objects WHERE object_key=? AND state=?`, key, pendingState)",
+          "replace": "`UPDATE pending_objects SET state=state WHERE object_key=? AND state=?`, key, pendingState)"
+        }
+      ],
+      "expect": {
+        "mbt": "S-OBJ-2",
+        "dst": "S-OBJ-2"
+      }
+    },
+    {
+      "id": "no-generation-check",
+      "class": "a guard of a state transition is removed",
+      "description": "PublishWindow does not compare the expected generation and the coverage end.",
+      "file": "internal/catalog/sqlite.go",
+      "model": "lifecycle_no_generation_check",
+      "edits": [
+        {
+          "find": "if err = checkSQLitePublishPreconditions(ctx, tx, state, expected, p); err != nil {",
+          "replace": "if err = error(nil); err != nil {"
+        }
+      ],
+      "expect": {
+        "mbt": "S-COV-1"
+      }
+    },
+    {
+      "id": "forget-undeleted",
+      "class": "the safety check of garbage collection is disabled",
+      "description": "The collector forgets every claimed key, also those whose deletion failed.",
+      "file": "internal/archive/gc.go",
+      "model": "lifecycle_forget_undeleted",
+      "edits": [
+        {
+          "find": "c.Catalog.ForgetDeletedObjects(ctx, deleted)",
+          "replace": "c.Catalog.ForgetDeletedObjects(ctx, append(append([]string{}, deleted...), failed...))"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "swallow-delete-error",
+      "class": "an error is swallowed",
+      "description": "The collector treats a failed deletion as done.",
+      "file": "internal/archive/gc.go",
+      "model": "lifecycle_forget_undeleted",
+      "edits": [
+        {
+          "find": "if err := c.Store.Delete(ctx, item.Key); err != nil {",
+          "replace": "if err := c.Store.Delete(ctx, item.Key); err != nil && false {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "retire-unrecorded",
+      "class": "a persistence step is left out",
+      "description": "A retirement removes the window without recording its keys as retired.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": "lifecycle_retire_unrecorded",
+      "edits": [
+        {
+          "find": "UNION ALL SELECT index_key,?,?,index_bytes FROM packs WHERE window_id=?`, created, retiredState, id, created, retiredState, id)",
+          "replace": "UNION ALL SELECT index_key,?,?,index_bytes FROM packs WHERE window_id=? AND 1=0`, created, retiredState, int64(-1), created, retiredState, id)"
+        }
+      ],
+      "expect": {
+        "mbt": "S-OBJ-3",
+        "dst": "S-OBJ-3"
+      }
+    },
+    {
+      "id": "claim-skips-claimed",
+      "class": "a part of crash recovery is left out",
+      "description": "A claim does not return the keys that an earlier pass claimed and did not forget, so the objects of a collector that crashed are never deleted.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?)",
+          "replace": "FROM pending_objects WHERE (state=? AND 1=0) OR (state=? AND created_ms<=?)"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-GC-1"
+      }
+    },
+    {
+      "id": "publish-always-fails",
+      "class": "progress is lost",
+      "description": "PublishWindow refuses every publication.",
+      "file": "internal/catalog/sqlite.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif expected > math.MaxInt64 {\n\t\treturn 0, errors.New(\"expected generation exceeds SQLite integer range\")",
+          "replace": "\tif expected <= math.MaxInt64 {\n\t\treturn 0, errors.New(\"expected generation exceeds SQLite integer range\")"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-ARCH-1"
+      }
+    },
+    {
+      "id": "claim-skips-pending",
+      "class": "progress is lost",
+      "description": "A claim never takes a pending key, so the objects of failed attempts are never deleted.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "FROM pending_objects WHERE state=? OR (state=? AND created_ms<=?) OR",
+          "replace": "FROM pending_objects WHERE state=? OR (state=? AND created_ms<=? AND 1=0) OR"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-GC-1"
+      }
+    },
+    {
+      "id": "retire-does-nothing",
+      "class": "a state transition is left out",
+      "description": "A retirement reports success without retiring a window.",
+      "file": "internal/catalog/sqlite_pending.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tbefore, ok := retirementBound(state.Contract, now, retention)\n\tif !ok {",
+          "replace": "\tbefore, ok := retirementBound(state.Contract, now, retention)\n\tif _ = before; ok || !ok {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "R-LIFE-1"
+      }
+    }
+  ]
+}

@@ -35,7 +35,7 @@ For runtime changes, run relevant unit tests and, after `make bootstrap`, the
 local pre-PR gate and the remaining repository checks:
 
 ```sh
-make check            # golangci-lint, go mod tidy -diff, actionlint and zizmor, race tests, script tests
+make check            # golangci-lint, go mod tidy -diff, actionlint and zizmor, race tests, script tests, property registry
 make build vet vuln
 ```
 
@@ -43,6 +43,15 @@ make build vet vuln
 `make bench` cover the PostgreSQL repositories, the decoders and the hot paths.
 [AGENTS.md](AGENTS.md) lists the compatibility contracts whose changes must be
 called out.
+
+A change to the ledger, the upload, the publication, the retirement or the
+collector must keep the properties of the [property registry](docs/properties.md).
+`make verify` (Node.js 20 or later) replays traces of the life-cycle model
+against the code, checks simulated runs of the code against the model and runs
+the mutants; `make test-dst` simulates faults and crashes.
+[Verification](docs/verification.md) says what each check establishes and how to
+reproduce a failure. Never weaken a check to make a change pass; change a
+verification condition in its own commit, with the reason.
 
 Use `make GO=/path/to/go ...` when Go is outside `PATH`.
 

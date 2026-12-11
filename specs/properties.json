@@ -1,0 +1,1092 @@
+{
+ "description": "The properties that vmtier must satisfy, with their formal statements, the code they constrain and how each is checked. scripts/properties.py checks every reference and renders docs/properties.md. A property is 'checked' when a tool checks a formal statement of it, 'tested' when only tests of sampled executions check it, and 'unverified' when nothing does.",
+ "properties": [
+  {
+   "id": "S-OBJ-1",
+   "name": "PublishedObjectsDurable",
+   "class": "safety",
+   "statement": "Every object that a published window references exists and holds the bytes that were verified. No attempt publishes a missing or damaged object, and no retry, crash, lost reply or garbage collection deletes or damages a published object.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "PublishedObjectsDurable"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "ReferencedObjectsVerified"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "PublishedObjectsExist"
+    },
+    {
+     "tool": "veil",
+     "spec": "spec/veil/VmtierLifecycle.lean",
+     "name": "published_objects_durable"
+    }
+   ],
+   "code": [
+    "internal/archive/pipeline.go:uploadPackReadBack",
+    "internal/archive/sqlite.go:publishStream",
+    "internal/catalog/sqlite.go:useSQLiteObjectKey",
+    "internal/catalog/sqlite_pending.go:ClaimUnpublishedObjectsWithUploads",
+    "internal/archive/gc.go:deleteClaimed"
+   ],
+   "methods": [
+    "model-checking",
+    "inductive",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation",
+    "crash-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash",
+    "internal/archive:TestSQLiteUploadFaultsNeverPublishPartialWindows",
+    "internal/archive:TestCollectorClaimBeforePublicationFailsTheAttempt"
+   ],
+   "assumes": [
+    "A-STORE-1",
+    "A-STORE-2",
+    "A-CAT-1",
+    "A-KEY-1"
+   ],
+   "status": "checked",
+   "note": "The tests check that each referenced object exists, has the recorded checksum and length, decodes, and holds the fixture's number of samples. That a window holds the right samples is the subject of the archive tests against the source, not of this path."
+  },
+  {
+   "id": "S-OBJ-2",
+   "name": "PublishedKeysUnrecorded",
+   "class": "invariant",
+   "statement": "A published key has no ledger record, so no claim of garbage collection can return it.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "PublishedKeysUnrecorded"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "PublishedKeysUnrecorded"
+    },
+    {
+     "tool": "veil",
+     "spec": "spec/veil/VmtierLifecycle.lean",
+     "name": "published_keys_unrecorded"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite.go:useSQLiteObjectKey",
+    "internal/catalog/postgres.go:consumePending"
+   ],
+   "methods": [
+    "model-checking",
+    "inductive",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation",
+    "crash-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-OBJ-3",
+   "name": "StoredObjectsAccounted",
+   "class": "invariant",
+   "statement": "Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement and a collector pass leave nothing else behind.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "StoredObjectsAccounted"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "StoredObjectsAccounted"
+    },
+    {
+     "tool": "veil",
+     "spec": "spec/veil/VmtierLifecycle.lean",
+     "name": "stored_objects_accounted"
+    }
+   ],
+   "code": [
+    "internal/archive/pipeline.go:uploadPackReadBack",
+    "internal/catalog/sqlite_pending.go:retireWindow",
+    "internal/archive/gc.go:RunPass"
+   ],
+   "methods": [
+    "model-checking",
+    "inductive",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation",
+    "crash-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash"
+   ],
+   "assumes": [
+    "A-STORE-2",
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs."
+  },
+  {
+   "id": "S-OBJ-4",
+   "name": "ReferencedObjectsImmutable",
+   "class": "safety",
+   "statement": "An object never changes once the catalog references it.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "ReferencedObjectsImmutable"
+    }
+   ],
+   "code": [
+    "internal/archive/pipeline.go:uploadPackReadBack"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [
+    "internal/archive:TestRunPassCommitAndIdempotentRestart"
+   ],
+   "assumes": [
+    "A-KEY-1",
+    "A-STORE-2"
+   ],
+   "status": "checked",
+   "note": "The Quint life-cycle model gives every attempt fresh keys by construction; the Go mutant reuse-attempt-keys is detected through R-LIFE-1."
+  },
+  {
+   "id": "S-OBJ-5",
+   "name": "MultipartUploadsAccounted",
+   "class": "invariant",
+   "statement": "Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "MultipartUploadsAccounted"
+    }
+   ],
+   "code": [
+    "internal/objectstore/multipart.go:PutRecorded",
+    "internal/catalog/postgres_pending.go:RecordMultipartUpload"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [
+    "internal/archive:TestCollectorClaimBeforeRecordMultipartUploadAbortsAttempt"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "Not in the Quint life-cycle model or the simulation: the simulated store has no multipart upload."
+  },
+  {
+   "id": "S-GC-1",
+   "name": "CollectorSparesPublished",
+   "class": "safety",
+   "statement": "Garbage collection never holds a published key for deletion and never deletes a published object.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "CollectorSparesPublished"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "GcSparesPublished"
+    },
+    {
+     "tool": "veil",
+     "spec": "spec/veil/VmtierLifecycle.lean",
+     "name": "collector_spares_published"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite_pending.go:ClaimUnpublishedObjectsWithUploads",
+    "internal/archive/gc.go:deleteClaimed"
+   ],
+   "methods": [
+    "model-checking",
+    "inductive",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-COV-1",
+   "name": "CoverageContiguous",
+   "class": "invariant",
+   "statement": "The published windows of a stream are exactly the windows from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "CoverageContiguous"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "CoverageContiguous"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "CatalogContiguous"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite.go:checkSQLitePublishPreconditions",
+    "internal/catalog/sqlite.go:checkSQLitePublished"
+   ],
+   "methods": [
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation",
+    "crash-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash",
+    "internal/archive:TestFailureNeverAdvancesCoverage"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-COV-2",
+   "name": "GenerationCounts",
+   "class": "invariant",
+   "statement": "The catalog generation counts the committed publications and compactions.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "GenerationCounts"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "GenerationCounts"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite.go:PublishWindow"
+   ],
+   "methods": [
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "With one stream and no compaction, as in the life-cycle model, this follows from S-COV-1 and the generation check; no mutant is required to be detected through it."
+  },
+  {
+   "id": "S-COV-3",
+   "name": "WindowsAppendOnly",
+   "class": "safety",
+   "statement": "A published span leaves the catalog only by an atomic compaction replacement, by a backfill's replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past it and never back.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "WindowsAppendOnly"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite_compact.go:CompactWindows",
+    "internal/catalog/sqlite_pending.go:RetireWindowBatch"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [
+    "internal/catalog:TestRetireWindows"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-LEASE-1",
+   "name": "MonotoneFencing",
+   "class": "safety",
+   "statement": "No publication or compaction commits after one that was made with a newer fencing token.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "MonotoneFencing"
+    }
+   ],
+   "code": [
+    "internal/catalog/postgres_lease.go:validateLease"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [
+    "internal/catalog:TestPostgresLeaseOwnershipAndFencing"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "PostgreSQL only. The Go test needs VMTIER_TEST_POSTGRES_DSN; the simulation runs on SQLite and has no lease."
+  },
+  {
+   "id": "S-LEASE-2",
+   "name": "TokensUnique",
+   "class": "invariant",
+   "statement": "A fencing token is handed to one owner only.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "TokensUnique"
+    }
+   ],
+   "code": [
+    "internal/catalog/postgres_lease.go:AcquireLease"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "R-LIFE-1",
+   "name": "LifecycleRefinement",
+   "class": "refinement",
+   "statement": "Every call that the archiver, the collector and Cold retention make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "Safety"
+    }
+   ],
+   "code": [
+    "internal/archive/sqlite.go:RunPass",
+    "internal/archive/gc.go:RunPass",
+    "internal/catalog/sqlite.go:PublishWindow",
+    "internal/catalog/sqlite_pending.go:RecordPendingObjects"
+   ],
+   "methods": [
+    "mbt",
+    "trace-validation",
+    "mutation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation"
+   ],
+   "assumes": [
+    "A-SIM-1",
+    "A-CAT-1",
+    "A-STORE-1"
+   ],
+   "status": "tested",
+   "note": "Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3, multipart uploads, compaction or backfill."
+  },
+  {
+   "id": "S-READ-1",
+   "name": "SuccessMatchesPlan",
+   "class": "safety",
+   "statement": "A successful query returned the verified content of every window in its plan and nothing else: missing, corrupt or timed-out Cold data is an error, never an empty or shorter result.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "SuccessMatchesPlan"
+    }
+   ],
+   "code": [
+    "internal/cold/reader.go:Search"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestReaderCorruptionAndAbsentObjectsFailClosed"
+   ],
+   "assumes": [
+    "A-STORE-1",
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-READ-2",
+   "name": "PlanComplete",
+   "class": "safety",
+   "statement": "A plan holds every window of its range between the start and the coverage end that it reports.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "PlanComplete"
+    }
+   ],
+   "code": [
+    "internal/catalog/sqlite.go:Select"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-READ-3",
+   "name": "SuccessFresh",
+   "class": "safety",
+   "statement": "A successful query includes every window of its range that was published when it began and is still published.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "SuccessFresh"
+    }
+   ],
+   "code": [
+    "internal/cold/reader.go:Search"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-READ-4",
+   "name": "SuccessPlannedFromCatalog",
+   "class": "safety",
+   "statement": "A successful query planned from the available catalog during the query, never from an earlier plan, even with a warm cache.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "SuccessPlannedFromCatalog"
+    }
+   ],
+   "code": [
+    "internal/cold/reader.go:Search"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestSQLiteReaderWarmCacheStillRequiresAuthority"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-READ-5",
+   "name": "PlanObjectsReadable",
+   "class": "safety",
+   "statement": "While a query may still read, every object of its plan that no outside fault touched still exists: garbage collection does not delete a retired or superseded object that a reader within its request cap still needs.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "PlanObjectsReadable"
+    }
+   ],
+   "code": [
+    "internal/catalog/pending.go:retiredAge",
+    "internal/catalog/sqlite_pending.go:ClaimUnpublishedObjectsWithUploads"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/catalog:TestRetirementTraceCatalogClockJump",
+    "internal/catalog:TestRetiredKeysAgeFromAfterTheCommit"
+   ],
+   "assumes": [
+    "A-CLOCK-1",
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "The race of garbage collection against readers. The simulation does not run readers yet (roadmap)."
+  },
+  {
+   "id": "S-CACHE-1",
+   "name": "CacheVerified",
+   "class": "invariant",
+   "statement": "The cache holds only immutable, checksum-verified bytes, and every byte string returned to a caller is verified.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "CacheVerified"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "CacheVerified"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "ReturnedDataVerified"
+    }
+   ],
+   "code": [
+    "internal/cold/cache.go:cachePut",
+    "internal/cold/reader.go:cached"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestCacheChecksumIdentityAndCorruption"
+   ],
+   "assumes": [],
+   "status": "checked"
+  },
+  {
+   "id": "S-SHARE-1",
+   "name": "SharedReadsIsolated",
+   "class": "safety",
+   "statement": "One caller's timeout or cancellation never fails another caller's read, and a caller whose context ended starts no backend read.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "LiveWaitersNotCanceled"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "NoSpuriousCancellation"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "NoReadForCanceledCaller"
+    }
+   ],
+   "code": [
+    "internal/cold/cache.go:sharedRead"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestSharedReadTraceAbandonedFlightIsNotJoined",
+    "internal/cold:TestSharedReadTraceCanceledWaiterStartsNoRead"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-SHARE-2",
+   "name": "SharedReadsCounted",
+   "class": "invariant",
+   "statement": "The waiter count of a shared read is exact, misses of one key share one read, and backend reads stay within the configured number.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "WaitersCounted"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "OneFlightPerKey"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "FlightsBounded"
+    }
+   ],
+   "code": [
+    "internal/cold/cache.go:sharedRead"
+   ],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-ADM-1",
+   "name": "QueryMemoryBounded",
+   "class": "invariant",
+   "statement": "The query memory pool counts exactly the reservations held and never exceeds its limit; a refused, failed or closed request holds no reservation.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "UsedMatchesReservations"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "UsedWithinLimit"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "FinishedReleased"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "BackendReserved"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "NoBlockAfterRelease"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "ReleaseOnce"
+    }
+   ],
+   "code": [
+    "internal/gateway/admission.go:reserve",
+    "internal/gateway/gateway.go:search"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/gateway:TestAdmissionTraceConcurrentReservationsStayWithinLimit"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-ADM-2",
+   "name": "NoTruncatedSuccess",
+   "class": "safety",
+   "statement": "Every response that the client accepts as complete carries every block: a deadline or cancellation during streaming never reaches the client as a shorter success.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/admission.qnt",
+     "name": "NoTruncatedSuccess"
+    }
+   ],
+   "code": [
+    "internal/gateway/gateway.go:search"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/gateway:TestAdmissionErrorAndCancellationRelease"
+   ],
+   "assumes": [
+    "A-VM-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-BUD-1",
+   "name": "BudgetCountsPermits",
+   "class": "invariant",
+   "statement": "The S3 budget's in-flight counter counts exactly the permits held, within the bound, each released once; requests in flight plus open response bodies never exceed the bound.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "InFlightMatchesPermits"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "InFlightBounded"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "ReleaseOnce"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "ConnectionsBounded"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "QueueConsistent"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "PermitsBelongToLiveAttempts"
+    }
+   ],
+   "code": [
+    "internal/objectstore/budget.go:acquire"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/objectstore:TestBudgetTransportHoldsPermitUntilBodyClose"
+   ],
+   "assumes": [
+    "A-SDK-1",
+    "A-GO-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "S-BUD-2",
+   "name": "BudgetOrderAndPacing",
+   "class": "safety",
+   "statement": "The S3 budget admits attempts in arrival order, never two less than the pacing interval apart, and never leaves the queue head asleep while a permit is free.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "NoOvertaking"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "PacingRespected"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "NoLostWakeup"
+    }
+   ],
+   "code": [
+    "internal/objectstore/budget.go:acquire"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/objectstore:TestBudgetTraceCanceledHeadWakesNextWaiter",
+    "internal/objectstore:TestBudgetTraceQueuedAdmissionWakesNextWaiter"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "T-TIME-1",
+   "name": "ExportComplete",
+   "class": "safety",
+   "statement": "A window is exported only while Hot still holds every sample of it and no later sample can arrive: data leaves Hot (by Hot retention) only after the archive of its window can no longer miss it.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "export_complete"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "timeValid_iff"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "archivable_interval_nonempty"
+    }
+   ],
+   "code": [
+    "internal/archive/archive.go:validateTime"
+   ],
+   "methods": [
+    "proof",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestAgeAndSafetyValidation",
+    "internal/archive:TestSQLiteArchiverRechecksRetentionBeforeCommit"
+   ],
+   "assumes": [
+    "A-HOT-1",
+    "A-CLOCK-2"
+   ],
+   "status": "checked",
+   "note": "vmtier never deletes Hot data. This is the property that stands for 'local data is not removed before it is persisted': it relies on the operator's Hot retention and lateness contract (A-HOT-1)."
+  },
+  {
+   "id": "T-TIME-2",
+   "name": "QueryComplete",
+   "class": "safety",
+   "statement": "A query that the gateway's coverage check lets pass to Cold alone is answered completely by Cold; otherwise Hot is still required.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "query_complete"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "requiredEnd_gt"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "requiredEnd_le"
+    }
+   ],
+   "code": [
+    "internal/gateway/gateway.go:search"
+   ],
+   "methods": [
+    "proof",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/gateway:TestFailClosed"
+   ],
+   "assumes": [
+    "A-CLOCK-2"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "T-TIME-3",
+   "name": "RetentionComplete",
+   "class": "safety",
+   "statement": "Cold retention retires only windows that are older than the retention period for every gateway whose clock lags the catalog's by less than a window.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "retention_complete"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "retentionBoundary_le"
+    }
+   ],
+   "code": [
+    "internal/catalog/retention.go:RetentionBoundary"
+   ],
+   "methods": [
+    "proof",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/catalog:TestRetireWindows"
+   ],
+   "assumes": [
+    "A-CLOCK-2"
+   ],
+   "status": "checked"
+  },
+  {
+   "id": "L-ARCH-1",
+   "name": "EligibleWindowsArePublished",
+   "class": "liveness",
+   "statement": "When the source, the catalog and the store eventually answer, every eligible window is eventually published.",
+   "formal": [],
+   "code": [
+    "internal/archive/sqlite.go:RunPass"
+   ],
+   "methods": [
+    "dst",
+    "crash-test",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash",
+    "internal/archive:TestCrashRecovery"
+   ],
+   "assumes": [
+    "A-FAIR-1"
+   ],
+   "status": "tested",
+   "note": "No model states fairness and no tool checks this property. Every simulated run ends with a recovery without faults, after which every window must be published; the crash tests require the same. These are tests of the runs that they make."
+  },
+  {
+   "id": "L-GC-1",
+   "name": "OrphansAreCollected",
+   "class": "liveness",
+   "statement": "Every recorded key that no window references is eventually deleted and forgotten, also after a collector crashed.",
+   "formal": [],
+   "code": [
+    "internal/archive/gc.go:RunPass"
+   ],
+   "methods": [
+    "dst",
+    "crash-test",
+    "mutation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleProcessCrash"
+   ],
+   "assumes": [
+    "A-FAIR-1"
+   ],
+   "status": "tested",
+   "note": "Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans."
+  },
+  {
+   "id": "L-READ-1",
+   "name": "QueriesEnd",
+   "class": "liveness",
+   "statement": "Every query ends within the request cap with a complete result or an error.",
+   "formal": [],
+   "code": [
+    "internal/gateway/gateway.go:search"
+   ],
+   "methods": [],
+   "tests": [],
+   "assumes": [
+    "A-FAIR-1"
+   ],
+   "status": "unverified"
+  }
+ ],
+ "assumptions": [
+  {
+   "id": "A-STORE-1",
+   "statement": "The object store returns, for a key, the bytes of the last acknowledged PUT, or an error. It does not return other bytes as a success. An object lost or changed outside vmtier is a fault: reads then fail (checksum or not found)."
+  },
+  {
+   "id": "A-STORE-2",
+   "statement": "A PUT or DELETE of one key changes no other key."
+  },
+  {
+   "id": "A-CAT-1",
+   "statement": "A catalog transaction is atomic, isolated and durable once it returns success: SQLite with one owner process, WAL and synchronous=FULL; PostgreSQL with synchronous commit. A reply may be lost after a commit."
+  },
+  {
+   "id": "A-CAT-2",
+   "statement": "A SQLite catalog directory has one owner process (the directory flock)."
+  },
+  {
+   "id": "A-KEY-1",
+   "statement": "The 16 random bytes of an attempt's key prefix never repeat."
+  },
+  {
+   "id": "A-CLOCK-1",
+   "statement": "Between a retirement and the end of a query that selected the window before it, the catalog's clock does not step ahead of the gateway's by more than MinRetiredObjectAge minus the request cap (9.5 minutes). Outside it a query fails; it never returns a shorter result."
+  },
+  {
+   "id": "A-CLOCK-2",
+   "statement": "The clocks of the archiver, the gateways and the catalog differ by less than the configured safety margin and one window."
+  },
+  {
+   "id": "A-HOT-1",
+   "statement": "Every write path into Hot enforces the configured lateness, Hot keeps data for its configured retention, and deduplication is 1 ms: the operator's contract (LatenessEnforced)."
+  },
+  {
+   "id": "A-VM-1",
+   "statement": "The stock vmselect server and client behave as in VictoriaMetrics v1.156.0-cluster: the client checks its own context after the end marker."
+  },
+  {
+   "id": "A-SDK-1",
+   "statement": "Every HTTP attempt of the AWS SDK, retries included, goes through the one budget transport, and the SDK closes an attempt's response body before the next attempt."
+  },
+  {
+   "id": "A-GO-1",
+   "statement": "Go's mutex critical sections are atomic, context cancellation is monotone, and sync.Once runs at most once."
+  },
+  {
+   "id": "A-FAIR-1",
+   "statement": "Every process that is ready eventually runs, and the source, the catalog and the store eventually answer."
+  },
+  {
+   "id": "A-SIM-1",
+   "statement": "In the simulation a process is interrupted only at its calls on the catalog and the object store; a crash discards memory but never tears a file write; the Go runtime's own scheduling inside one call is not controlled (internal/simtest)."
+  }
+ ]
+}

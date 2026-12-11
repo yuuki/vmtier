@@ -28,7 +28,15 @@ type sqliteSource struct {
 func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource) {
 	t.Helper()
 	f := &sqliteSource{mode: mode, failTenant: "7:3", exports: map[string]int{}}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewServer(f.handler(t))
+	t.Cleanup(s.Close)
+	return s, f
+}
+
+// handler serves the fixture source: the native export and the queries of
+// the independent checks.
+func (f *sqliteSource) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(r.URL.Path, "/")
 		if len(parts) < 7 || parts[1] != "select" {
 			t.Errorf("unexpected source path %q", r.URL.Path)
@@ -130,9 +138,7 @@ func newSQLiteSource(t *testing.T, mode string) (*httptest.Server, *sqliteSource
 			result = nil
 		}
 		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
-	}))
-	t.Cleanup(s.Close)
-	return s, f
+	})
 }
 
 // jobs returns the job label of each series that the source exports: three

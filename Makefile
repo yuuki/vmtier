@@ -19,6 +19,20 @@ JAVA ?= java
 APALACHE_VERSION ?= 0.62.4
 APALACHE_SHA256 ?= 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
 QUINT_HOME ?= $(CURDIR)/.cache/quint
+# Model-based tests, the simulation and trace validation of the object life
+# cycle (specs/lifecycle.qnt, docs/verification.md). A failed run keeps its
+# trace under VERIFY_ARTIFACTS.
+MBT_SEED ?= 0x5eed
+MBT_TRACES ?= 60
+MBT_STEPS ?= 40
+DST_SEEDS ?= 400
+DST_BASE ?= 1
+DST_STEPS ?= 60
+DST_TIMEOUT ?= 120m
+TV_SEEDS ?= 3
+# An absolute path: go test runs in the package directory.
+VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
+override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
 BENCHTIME ?= 1s
 BENCH_COUNT ?= 6
 # Build go-run tools with this module's toolchain (go.mod), not the one of the
@@ -30,6 +44,7 @@ ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),
 export GOMAXPROCS GOCACHE
 .PHONY: bootstrap build ingress-gate test race vet stock vulncheck release-snapshot
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
+.PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-veil verify verify-deep
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
 build:
@@ -53,7 +68,7 @@ release-snapshot:
 	$(PYTHON) scripts/release.py smoke dist
 # Local pre-PR gate after bootstrap: the checks of the required CI path that
 # need no database, Docker, stock VM binaries or network services.
-check: lint lint-actions test-race test-scripts
+check: lint lint-actions test-race test-scripts test-properties
 # golangci-lint (.golangci.yml, reads vendor/) and go.mod/go.sum tidiness.
 lint:
 	$(GOLANGCI_LINT) run
@@ -89,6 +104,60 @@ test-quint:
 	$(PYTHON) scripts/quint.py specs/checks.json --java $(JAVA) --quint-home $(QUINT_HOME) \
 		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) \
 		$(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
+# The property registry: every formal statement, code symbol, test and
+# mutant that specs/properties.json names exists, and docs/properties.md is
+# its rendering. `make properties` writes that page.
+test-properties:
+	$(PYTHON) scripts/properties.py check
+properties:
+	$(PYTHON) scripts/properties.py render
+# Model-based test: sample MBT_TRACES executions of each instance of
+# specs/lifecycle.qnt with MBT_SEED and replay them, and the kept traces in
+# testdata, against the code. Needs Node.js 20+.
+test-mbt:
+	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
+	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
+		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
+	done
+	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
+		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
+# Rewrite the kept traces of testdata: one for every witness of
+# specs/lifecycle.qnt in specs/checks.json. Run it after the model changed.
+lifecycle-witnesses:
+	$(PYTHON) scripts/spectrace.py witnesses
+# Deterministic simulation: DST_SEEDS seeds from DST_BASE, DST_STEPS steps
+# each, and the check that a seed gives the same run twice. One seed:
+# VMTIER_DST_SEED=n go test ./internal/archive -run 'TestLifecycleSimulation$'.
+test-dst:
+	VMTIER_DST_SEEDS=$(DST_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) \
+		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
+		$(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
+# Trace validation: record TV_SEEDS simulated runs of the code and ask Quint
+# whether specs/lifecycle.qnt allows each. Needs Node.js 20+.
+test-trace-validation:
+	rm -rf "$(VERIFY_ARTIFACTS)/dst-traces"
+	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/dst-traces" \
+		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
+		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation$$' ./internal/archive
+	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
+# Mutation testing: every defect in specs/mutants.json must make a suite
+# fail with a report that names the expected property.
+test-mutation:
+	$(PYTHON) scripts/mutate.py --go $(GO) --report "$(VERIFY_ARTIFACTS)/mutation.json"
+# Veil: the inductive invariant of the object life cycle for any number of
+# keys (spec/veil). Needs elan on PATH; the first run builds Veil.
+test-veil:
+	./spec/veil/check.sh
+# The verification of the object life cycle that a pull request must pass,
+# beyond `make check`: the registry, fresh model traces, trace validation and
+# the mutants. `verify-deep` is the scheduled run with many seeds.
+verify: test-properties test-mbt test-trace-validation test-mutation
+verify-deep:
+	$(MAKE) test-mbt MBT_TRACES=1000
+	$(MAKE) test-dst DST_SEEDS=5000 DST_STEPS=120
+	$(MAKE) test-trace-validation TV_SEEDS=20
+	$(MAKE) test-mutation
 # Lean proofs of the timing contract in spec/lean. Needs elan on PATH, which
 # installs the toolchain that spec/lean/lean-toolchain pins.
 test-lean:

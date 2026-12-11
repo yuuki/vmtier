@@ -19,6 +19,14 @@ interleaving of two archivers over a few windows while:
   unpublished attempt at any time, racing every archiver step;
 - Cold retention retires the oldest window of a stream at any time.
 
+[`specs/lifecycle.qnt`](../specs/lifecycle.qnt) restates five of the
+invariants below for a single catalog owner, with one step for every call of
+the Go code, so that its traces can drive the code
+([ADR 0024](../docs/adr/0024-lifecycle-verification-path.md)). This model stays
+the one for the lease, the fencing token, multipart uploads, compaction and
+backfill. The [property registry](../docs/properties.md) names both statements
+of a property under one identifier.
+
 ## What corresponds to what
 
 | Model | Code |
