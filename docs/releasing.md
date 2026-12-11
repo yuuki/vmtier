@@ -38,7 +38,10 @@ pre-releases (`v0.1.0-rc.1`) and do not describe them as production-supported.
 and [Cold retention](serve.md#cold-retention) are opt-in and off by default.
 `catalog add-streams` [adds tenants or sources](serve.md#add-tenants-or-sources) to
 a catalog. Unit, integration, TLA+, and Lean checks cover these three features,
-but no stock-VM differential suite exercises them yet. HA, backfill, other VM
+but no stock-VM differential suite exercises them yet. The manual
+[backfill](operations.md#manual-backfill) command is new after `v0.1.0-rc.4`.
+Unit, integration, and TLA+ checks cover it, but no stock-VM differential suite
+exercises it. HA, backfill, other VM
 versions, and other platforms are outside the first-release scope. PostgreSQL
 database HA and old-primary fencing remain operator responsibilities.
 
@@ -60,8 +63,8 @@ Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster`.
 `v0.1.0-rc.4` uses SQLite catalog schema 3 and PostgreSQL catalog schema 4,
 which record object sizes in the object ledger
 ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md)) and committed totals per
-stream ([ADR 0012](adr/0012-stream-totals.md)); later releases use schemas 4
-and 5.
+stream ([ADR 0012](adr/0012-stream-totals.md)). `v0.1.0-rc.5` and later releases
+use SQLite catalog schema 5 and PostgreSQL catalog schema 6.
 `v0.1.0-rc.3` pinned `v1.155.0-cluster` and used SQLite schema 2 and PostgreSQL
 schema 3. A later release refuses the catalogs, backups, and packs that
 `v0.1.0-rc.3` or an earlier release created, and `catalog upgrade` cannot convert
