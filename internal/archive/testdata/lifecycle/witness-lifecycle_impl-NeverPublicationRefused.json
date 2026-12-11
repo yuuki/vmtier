@@ -2,13 +2,32 @@
  "spec": "lifecycle.qnt",
  "main": "lifecycle_impl",
  "source": "quint",
- "seed": "0x5eed",
+ "seed": "0x8591f21d",
  "note": "reaches the situation that NeverPublicationRefused denies",
  "params": {
   "NUM_WINDOWS": 2,
   "BATCH": 4
  },
  "steps": [
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
   {
    "name": "archLoad",
    "who": 1,
@@ -25,7 +44,7 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -44,7 +63,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -64,7 +83,7 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -92,62 +111,7 @@
      "1": "ARecorded"
     },
     "gc": {
-     "pc": "GIdle"
-    }
-   }
-  },
-  {
-   "name": "gcClaim",
-   "outcome": "lost",
-   "upto": 3,
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    }
-   }
-  },
-  {
-   "name": "gcClaim",
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -164,8 +128,37 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Deleting",
-     "4": "Deleting"
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "fail",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
@@ -185,6 +178,37 @@
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "lost",
+   "upto": 3,
    "state": {
     "generation": 0,
     "coverage": 0,

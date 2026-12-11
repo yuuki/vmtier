@@ -7,6 +7,8 @@
   which a `reachable` check of `specs/checks.json` names. `make
   lifecycle-witnesses` rewrites all of them from the model; run it after the
   model changed. `scripts/test_spectrace.py` fails when one is missing.
-- Any other file is a kept failure: the trace that a failed model-based test
-  or simulation wrote to `.cache/verify/failures/`, copied here under a name
-  that says what it shows. Do not delete one to make a test pass.
+- Any other file is a kept failure of a model-based test: the trace of the
+  model that the code did not follow, copied here under a name that says what
+  it shows. Do not delete one to make a test pass. A failed simulation is
+  kept as its seed (`lifecycleRegressionSeeds`), not as a file here: its
+  saved trace holds the steps of the defective code.

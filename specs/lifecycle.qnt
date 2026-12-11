@@ -98,7 +98,8 @@ module lifecycle {
 
   type Window = { idx: int, att: int }
   type Arch = { pc: APc, att: int, idx: int, gen: int }
-  type Gc = { pc: GPc, todo: Set[int], rank: int -> int, deleted: Set[int], failed: Set[int] }
+  // retired: the claimed keys that were retired, for the witnesses.
+  type Gc = { pc: GPc, todo: Set[int], rank: int -> int, deleted: Set[int], failed: Set[int], retired: Set[int] }
   type Last = { name: str, who: int, outcome: str, t: int }
 
   type State = {
@@ -132,7 +133,7 @@ module lifecycle {
   def publishedKeys(st: State): Set[int] = st.windows.map(w => keysOf(w.att)).flatten()
 
   def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0 }
-  def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set() }
+  def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set() }
 
   def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t }
 
@@ -351,7 +352,7 @@ module lifecycle {
       val marked = if (commits and CLAIM_MARKS) stamp(setLedger(s, fresh, Deleting), fresh) else s
       val pass = { pc: if (ks.size() == 0) GForget else GDeleting, todo: ks,
                    rank: KEYS.mapBy(k => if (ks.contains(k)) ks.filter(j => rankOf(s, j) <= rankOf(s, k)).size() else 0),
-                   deleted: Set(), failed: Set() }
+                   deleted: Set(), failed: Set(), retired: ks.filter(k => s.ledger.get(k) == Retired) }
       s' = dense({ ...charge(marked, o), claims: s.claims + 1, gc: if (o == "ok" and not(refused)) pass else idleGc }),
       last' = did("gcClaim", 0, o, t),
     },
@@ -477,8 +478,13 @@ module lifecycle {
 
   val NeverFullyPublished = s.coverage < NUM_WINDOWS
   val NeverRetired = s.start == 0
-  val NeverCollectedRetired = not(last.name == "gcDelete" and last.outcome == "ok" and s.start > 0)
+  // The collector deleted the object of a key that a retirement recorded.
+  val NeverCollectedRetired =
+    not(last.name == "gcDelete" and last.outcome == "ok" and s.gc.retired.exists(k => s.gc.deleted.contains(k)))
   val NeverStray = s.strays.size() == 0
+  // An upload that landed after the collector forgot its key: an object that
+  // no record names any more. Only the age that a claim asks for prevents it.
+  val NeverStrayAfterForget = s.strays.forall(k => not(s.forgotten.contains(k) and s.objects.get(k) != Absent))
   val NeverLostCommit = not(last.name == "archPublish" and last.outcome == "lost")
   // A publication refused although nothing was injected: a claimed key or a
   // stale generation.
@@ -486,15 +492,24 @@ module lifecycle {
     not(last.name == "archPublish" and last.outcome == "ok" and s.generation == 0 and s.attempts > 0
         and s.ledger.keys().exists(k => s.ledger.get(k) == Deleting))
   val NeverBadObject = KEYS.forall(k => s.objects.get(k) != Bad)
-  val NeverClaimedBeforeUpload = not(s.gc.pc == GDeleting and s.arch.keys().exists(a => s.arch.get(a).pc == ARecorded))
-  val NeverDeferred = not(last.name == "gcDefer" and s.gc.pc == GIdle and s.ledger.keys().exists(k => s.ledger.get(k) == Deleting))
+  // The collector claimed the keys of an attempt that has not uploaded yet.
+  val NeverClaimedBeforeUpload =
+    not(s.gc.pc == GDeleting and s.arch.keys().exists(a =>
+      s.arch.get(a).pc == ARecorded and keysOf(s.arch.get(a).att).exists(k => s.gc.todo.contains(k))))
+  // A defer that took effect: a claimed key whose deletion failed now has
+  // the newest record time.
+  val NeverDeferred =
+    not(last.name == "gcDefer" and last.outcome != "fail" and s.seq > 0
+        and KEYS.exists(k => s.ledger.get(k) == Deleting and s.at.get(k) == s.seq and s.objects.get(k) != Absent))
   val NeverForgotten = s.forgotten.size() == 0
   // A read back that ends the attempt although no failure was injected: it
-  // found a damaged object.
-  val NeverBadObjectCaught =
-    not((last.name == "archGetData" or last.name == "archGetIndex") and last.outcome == "ok"
-        and s.arch.get(last.who).pc == AIdle
-        and KEYS.exists(k => s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  // found a damaged payload, or a damaged index.
+  val NeverBadPayloadCaught =
+    not(last.name == "archGetData" and last.outcome == "ok" and s.arch.get(last.who).pc == AIdle
+        and KEYS.exists(k => k % 2 == 0 and s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  val NeverBadIndexCaught =
+    not(last.name == "archGetIndex" and last.outcome == "ok" and s.arch.get(last.who).pc == AIdle
+        and KEYS.exists(k => k % 2 == 1 and s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
   // A claim that asks for no pending or retired key and still returns keys:
   // the ones that an earlier pass claimed and did not forget.
   val NeverReclaimed = not(last.name == "gcClaim" and last.outcome == "ok" and last.t == 0 and s.gc.todo.size() > 0)

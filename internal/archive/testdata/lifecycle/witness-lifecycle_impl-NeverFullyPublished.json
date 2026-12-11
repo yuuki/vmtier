@@ -2,7 +2,7 @@
  "spec": "lifecycle.qnt",
  "main": "lifecycle_impl",
  "source": "quint",
- "seed": "0x5eed",
+ "seed": "0x3e442520",
  "note": "reaches the situation that NeverFullyPublished denies",
  "params": {
   "NUM_WINDOWS": 2,
@@ -10,46 +10,8 @@
  },
  "steps": [
   {
-   "name": "gcClaim",
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    }
-   }
-  },
-  {
    "name": "archLoad",
    "who": 1,
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    }
-   }
-  },
-  {
-   "name": "gcClaim",
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -60,16 +22,15 @@
     "ledger": {},
     "order": [],
     "arch": {
-     "1": "AIdle"
+     "1": "ALoaded"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     }
    }
   },
   {
-   "name": "archLoad",
-   "who": 1,
+   "name": "gcClaim",
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -88,7 +49,85 @@
    }
   },
   {
-   "name": "gcCrash",
+   "name": "archCrash",
+   "who": 1,
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "lost",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "lost",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -116,13 +155,13 @@
     "windows": {},
     "objects": {},
     "ledger": {
-     "1": "Pending",
-     "2": "Pending"
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -143,16 +182,16 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "2": "Good"
+     "4": "Good"
     },
     "ledger": {
-     "1": "Pending",
-     "2": "Pending"
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -173,17 +212,17 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "1": "Pending",
-     "2": "Pending"
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -204,17 +243,17 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "1": "Pending",
-     "2": "Pending"
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -235,17 +274,17 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "1": "Pending",
-     "2": "Pending"
+     "3": "Pending",
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -265,11 +304,11 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 1
+     "0": 2
     },
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {},
     "order": [],
@@ -290,11 +329,11 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 1
+     "0": 2
     },
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {},
     "order": [],
@@ -315,20 +354,20 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 1
+     "0": 2
     },
     "objects": {
-     "1": "Good",
-     "2": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ]
     ],
     "arch": {
@@ -348,21 +387,21 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 1
+     "0": 2
     },
     "objects": {
-     "1": "Good",
-     "2": "Good",
-     "4": "Good"
+     "3": "Good",
+     "4": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ]
     ],
     "arch": {
@@ -382,22 +421,22 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 1
+     "0": 2
     },
     "objects": {
-     "1": "Good",
-     "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ]
     ],
     "arch": {
@@ -416,25 +455,25 @@
     "start": 1,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Retired",
+     "4": "Retired",
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ],
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -455,25 +494,25 @@
     "start": 1,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Retired",
+     "4": "Retired",
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ],
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -494,25 +533,25 @@
     "start": 1,
     "windows": {},
     "objects": {
-     "1": "Good",
-     "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Retired",
+     "4": "Retired",
+     "5": "Pending",
+     "6": "Pending"
     },
     "order": [
      [
-      3,
-      4
+      5,
+      6
      ],
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {
@@ -532,22 +571,22 @@
     "coverage": 2,
     "start": 1,
     "windows": {
-     "1": 2
+     "1": 3
     },
     "objects": {
-     "1": "Good",
-     "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
     "ledger": {
-     "1": "Retired",
-     "2": "Retired"
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
      [
-      1,
-      2
+      3,
+      4
      ]
     ],
     "arch": {

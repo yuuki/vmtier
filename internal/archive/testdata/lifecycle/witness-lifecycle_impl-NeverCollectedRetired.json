@@ -2,13 +2,72 @@
  "spec": "lifecycle.qnt",
  "main": "lifecycle_impl",
  "source": "quint",
- "seed": "0x5eed",
+ "seed": "0xa48f0ffd",
  "note": "reaches the situation that NeverCollectedRetired denies",
  "params": {
   "NUM_WINDOWS": 2,
   "BATCH": 4
  },
  "steps": [
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "fail",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "fail",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    }
+   }
+  },
   {
    "name": "archLoad",
    "who": 1,
@@ -25,35 +84,7 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GIdle"
-    }
-   }
-  },
-  {
-   "name": "archRecord",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -66,50 +97,32 @@
     "start": 0,
     "windows": {},
     "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
   {
-   "name": "gcClaim",
+   "name": "gcForget",
    "outcome": "ok",
-   "upto": 1,
    "state": {
     "generation": 0,
     "coverage": 0,
     "start": 0,
     "windows": {},
     "objects": {},
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
+     "pc": "GDefer"
     }
    }
   },
@@ -123,22 +136,13 @@
     "start": 0,
     "windows": {},
     "objects": {},
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
+     "pc": "GDefer"
     }
    }
   },
@@ -153,16 +157,10 @@
     "windows": {},
     "objects": {},
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
      "3": "Pending",
      "4": "Pending"
     },
     "order": [
-     [
-      1,
-      2
-     ],
      [
       3,
       4
@@ -172,214 +170,7 @@
      "1": "ARecorded"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    }
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {},
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    }
-   }
-  },
-  {
-   "name": "archPutData",
-   "who": 1,
-   "outcome": "partial",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    }
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    }
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "lost",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
-    }
-   }
-  },
-  {
-   "name": "archRecord",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ],
-     [
-      5,
-      6
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
+     "pc": "GDefer"
     }
    }
   },
@@ -393,42 +184,23 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "6": "Good"
+     "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
      "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
-     ],
-     [
       3,
       4
-     ],
-     [
-      5,
-      6
      ]
     ],
     "arch": {
      "1": "APutData"
     },
     "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
+     "pc": "GDefer"
     }
    }
   },
@@ -442,43 +214,24 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
      "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
-     ],
-     [
       3,
       4
-     ],
-     [
-      5,
-      6
      ]
     ],
     "arch": {
      "1": "APutIndex"
     },
     "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
+     "pc": "GDefer"
     }
    }
   },
@@ -492,90 +245,24 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
      "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
+     "4": "Pending"
     },
     "order": [
      [
-      1,
-      2
-     ],
-     [
       3,
       4
-     ],
-     [
-      5,
-      6
      ]
     ],
     "arch": {
      "1": "AGotData"
     },
     "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
-    }
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": {},
-    "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      2
-     ],
-     [
-      3,
-      4
-     ],
-     [
-      5,
-      6
-     ]
-    ],
-    "arch": {
-     "1": "AGotData"
-    },
-    "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
+     "pc": "GDefer"
     }
    }
   },
@@ -589,41 +276,54 @@
     "start": 0,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "2": "Deleting",
      "3": "Pending",
-     "4": "Pending",
-     "5": "Pending",
-     "6": "Pending"
+     "4": "Pending"
     },
     "order": [
      [
-      2
-     ],
-     [
       3,
       4
-     ],
-     [
-      5,
-      6
      ]
     ],
     "arch": {
      "1": "AGotIndex"
     },
     "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
+     "pc": "GDefer"
+    }
+   }
+  },
+  {
+   "name": "gcDefer",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
      ]
+    ],
+    "arch": {
+     "1": "AGotIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
     }
    }
   },
@@ -636,70 +336,14 @@
     "coverage": 1,
     "start": 0,
     "windows": {
-     "0": 3
+     "0": 2
     },
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
-    "ledger": {
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1
-     ],
-     "failed": [
-      2
-     ]
-    }
-   }
-  },
-  {
-   "name": "gcDefer",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": {
-     "0": 3
-    },
-    "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ],
-     [
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle"
     },
@@ -716,28 +360,17 @@
     "start": 1,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending",
-     "5": "Retired",
-     "6": "Retired"
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
      [
       3,
       4
-     ],
-     [
-      2
-     ],
-     [
-      5,
-      6
      ]
     ],
     "arch": {
@@ -749,41 +382,102 @@
    }
   },
   {
-   "name": "gcClaim",
+   "name": "archLoad",
+   "who": 1,
    "outcome": "ok",
-   "upto": 3,
    "state": {
     "generation": 1,
     "coverage": 1,
     "start": 1,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "3": "Good",
+     "4": "Good"
     },
     "ledger": {
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting",
-     "5": "Retired",
-     "6": "Retired"
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
-     [
-      2
-     ],
-     [
-      5,
-      6
-     ],
      [
       3,
       4
      ]
     ],
     "arch": {
-     "1": "AIdle"
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 1,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Retired",
+     "4": "Retired",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "upto": 5,
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 1,
+    "windows": {},
+    "objects": {
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Deleting",
+     "6": "Deleting"
+    },
+    "order": [
+     [
+      3,
+      4,
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
     },
     "gc": {
      "pc": "GDeleting",
@@ -800,32 +494,24 @@
     "start": 1,
     "windows": {},
     "objects": {
-     "4": "Bad",
-     "5": "Good",
-     "6": "Good"
+     "4": "Good"
     },
     "ledger": {
-     "2": "Deleting",
      "3": "Deleting",
      "4": "Deleting",
-     "5": "Retired",
-     "6": "Retired"
+     "5": "Deleting",
+     "6": "Deleting"
     },
     "order": [
      [
-      2
-     ],
-     [
+      3,
+      4,
       5,
       6
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
-     "1": "AIdle"
+     "1": "ARecorded"
     },
     "gc": {
      "pc": "GDeleting",

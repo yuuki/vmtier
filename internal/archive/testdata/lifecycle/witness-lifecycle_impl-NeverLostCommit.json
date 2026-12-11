@@ -2,7 +2,7 @@
  "spec": "lifecycle.qnt",
  "main": "lifecycle_impl",
  "source": "quint",
- "seed": "0x5eed",
+ "seed": "0xabe4aa62",
  "note": "reaches the situation that NeverLostCommit denies",
  "params": {
   "NUM_WINDOWS": 2,
@@ -11,7 +11,7 @@
  "steps": [
   {
    "name": "gcClaim",
-   "outcome": "ok",
+   "outcome": "fail",
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -24,7 +24,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     }
    }
   },
@@ -44,12 +44,13 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     }
    }
   },
   {
-   "name": "gcCrash",
+   "name": "gcClaim",
+   "outcome": "ok",
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -62,7 +63,7 @@
      "1": "ALoaded"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -90,7 +91,7 @@
      "1": "ARecorded"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -120,7 +121,7 @@
      "1": "APutData"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
@@ -151,13 +152,14 @@
      "1": "APutIndex"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
   {
-   "name": "gcClaim",
-   "outcome": "lost",
+   "name": "archGetData",
+   "who": 1,
+   "outcome": "ok",
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -178,17 +180,15 @@
      ]
     ],
     "arch": {
-     "1": "APutIndex"
+     "1": "AGotData"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GForget"
     }
    }
   },
   {
-   "name": "archGetData",
-   "who": 1,
-   "outcome": "ok",
+   "name": "gcCrash",
    "state": {
     "generation": 0,
     "coverage": 0,
