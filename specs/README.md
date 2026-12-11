@@ -35,7 +35,7 @@ as they are and `make test-tla` still checks them.
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
-| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow` (`internal/catalog`); `Collector.RunPass` | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
+| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
 ### State, steps and concurrency
@@ -78,7 +78,13 @@ that the pass selected, the late samples of the source, and the counters that
 bound attempts, claims, faults and crashes. Steps: one per call of the code
 on the catalog or the store (the header of the model lists them), each with an
 outcome (success, failure, a lost reply, a damaged upload), a crash of each
-process, and an administrator's late write to the source. Compaction and
+process, and an administrator's late write to the source. With multipart
+uploads ([ADR 0026](../docs/adr/0026-multipart-uploads-in-the-lifecycle-model.md))
+the state also has the parts of every open upload and the keys whose ledger
+record holds an upload ID, and the index of an attempt is uploaded with one
+step for each request: the creation, the record of the upload ID, two parts,
+the completion, and the abort after an error or by the collector
+(`lifecycle_multipart`, `lifecycle_multipart_compact`). Compaction and
 backfill run in separate small instances (`lifecycle_compact`,
 `lifecycle_compact_two_faults`, `lifecycle_compact_three`,
 `lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
@@ -188,6 +194,7 @@ future edit of the model, not of the code.
 | lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows and spans partition the range from the retained start to the coverage end; the generation counts the publications and the replacements, each once. |
 | lifecycle | `WindowsAppendOnly`, `ReplacementsKeepSamples` | A published window leaves only by retirement, by a compaction's wider span or by a backfill's window of the same bounds; no replacement loses a stored sample. |
 | lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
+| lifecycle | `MultipartUploadsAccounted` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it. |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
 | s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
@@ -375,7 +382,8 @@ For `lifecycle` the link is tested in both directions
 replayed against the code and the states compared after every step, and
 recorded simulated runs of the code are checked to be executions of the model.
 Both are tests of sampled executions on the SQLite catalog and the directory
-store, not a proof that the code refines the model.
+store, or for multipart uploads the real S3 client against an S3 endpoint in
+memory, not a proof that the code refines the model.
 
 ## Assumptions and what is not verified
 
@@ -427,8 +435,9 @@ Not verified:
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
 - **In `lifecycle`:** collector passes of several batches (the model ends a
   pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
-  multipart uploads and the PostgreSQL lease (the TLA+ model has the last
-  two), readers (`coldread`), a compaction pass of several spans, a backfill
+  the PostgreSQL lease (the TLA+ model has it), a multipart upload of the
+  payload or of more than two parts, a part that S3 accepts after an abort,
+  the retries of the S3 client, readers (`coldread`), a compaction pass of several spans, a backfill
   of several stored windows in one run, and the samples of a window other
   than one late sample for each base window. The age that a key must reach
   before a claim is only an order here: `coldread` checks the timing.

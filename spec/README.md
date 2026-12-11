@@ -28,9 +28,11 @@ also compaction and backfill on the SQLite catalog, with variants that fail
 for the reason of `VmtierPublication_CompactUnrecorded.cfg` and
 `VmtierPublication_BackfillUnrecorded.cfg`
 ([the list](../docs/verification.md#tla-configurations-and-their-quint-counterparts)).
-This model stays the one for the lease, the fencing token and multipart
-uploads, and it keeps its compaction and backfill steps: nothing was removed
-from it. The [property registry](../docs/properties.md) names both statements
+Since [ADR 0026](../docs/adr/0026-multipart-uploads-in-the-lifecycle-model.md)
+it also has multipart uploads, with a variant that fails for the reason of
+`VmtierPublication_MultipartUnrecorded.cfg`. This model stays the one for the
+lease and the fencing token, and it keeps its compaction, backfill and
+multipart steps: nothing was removed from it. The [property registry](../docs/properties.md) names both statements
 of a property under one identifier.
 
 ## What corresponds to what
