@@ -52,6 +52,9 @@ METHOD_TESTS = {
     "trace-validation": SIMULATIONS,
     "crash-test": ("TestLifecycleProcessCrash",),
 }
+# The simulation on the S3 endpoint is the only one with multipart uploads:
+# a property whose Quint statement names such an instance must name it.
+MULTIPART_SIMULATION = "TestLifecycleSimulationMultipart"
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
 
@@ -66,14 +69,18 @@ def quint_conjuncts(text: str, name: str) -> set[str]:
     return set(re.findall(r"\b([A-Z]\w*)\b", match.group(1))) if match else set()
 
 
-def quint_checked(checks: list[dict], spec: str, text: str, name: str) -> bool:
+def quint_checked(checks: list[dict], spec: str, text: str, name: str, instance: str | None = None) -> bool:
     """A `pass` check of an implementation instance covers the definition,
     directly or as a conjunct of a definition that it checks. A module that
     also has a `violation` check is a variant with a mechanism removed; what
-    passes there says nothing about the implementation."""
+    passes there says nothing about the implementation. With `instance`, the
+    check must be one of that module: a statement about a mechanism that
+    only some instances have holds for no reason in the others."""
     variants = {c["main"] for c in checks if c["expect"] == "violation"}
     for check in checks:
         if check["spec"] != spec or check["expect"] != "pass" or check["main"] in variants:
+            continue
+        if instance is not None and check["main"] != instance:
             continue
         props = check["property"] if isinstance(check["property"], list) else [check["property"]]
         if name in props or any(name in quint_conjuncts(text, p) for p in props):
@@ -140,8 +147,9 @@ def problems(repo: pathlib.Path) -> list[str]:
             if ref["tool"] == "quint":
                 if not quint_defined(text, name):
                     out.append(f"{where}: {ref['spec']} does not define {name}")
-                elif not quint_checked(checks, spec.name, text, name):
-                    out.append(f"{where}: no pass check of specs/checks.json covers {name} of {spec.name}")
+                elif not quint_checked(checks, spec.name, text, name, ref.get("instance")):
+                    out.append(f"{where}: no pass check of specs/checks.json covers {name} of {spec.name}"
+                               + (f" on the instance {ref['instance']}" if ref.get("instance") else ""))
             elif ref["tool"] == "tla":
                 if not re.search(r"^" + re.escape(name) + r"\s*==", text, re.M):
                     out.append(f"{where}: {ref['spec']} does not define {name}")
@@ -167,6 +175,9 @@ def problems(repo: pathlib.Path) -> list[str]:
         for method, tests in METHOD_TESTS.items():
             if method in prop.get("methods", []) and not named & set(tests):
                 out.append(f"{where}: lists the method {method} without the test {' or '.join(tests)}")
+            multipart = any("multipart" in ref.get("instance", "") for ref in prop.get("formal", []))
+            if method in prop.get("methods", []) and tests == SIMULATIONS and multipart and MULTIPART_SIMULATION not in named:
+                out.append(f"{where}: lists the method {method} for multipart uploads without the test {MULTIPART_SIMULATION}")
         if "unit-test" in prop.get("methods", []) and not named - {test for tests in METHOD_TESTS.values() for test in tests}:
             out.append(f"{where}: lists the method unit-test without a test")
         if "mutation" in prop.get("methods", []) and pid not in required_by_mutants:

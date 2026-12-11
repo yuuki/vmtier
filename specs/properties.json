@@ -193,7 +193,8 @@
     {
      "tool": "quint",
      "spec": "specs/lifecycle.qnt",
-     "name": "MultipartUploadsAccounted"
+     "name": "MultipartUploadsAccounted",
+     "instance": "lifecycle_multipart"
     },
     {
      "tool": "tla",
@@ -225,7 +226,42 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The Go tests run the real S3 client (objectstore.S3) against an S3 endpoint in memory (internal/simtest), with the SQLite catalog. An upload without a part is outside the property: one can stay after a creation whose reply was lost, or after a failed record of the upload ID whose abort also failed, and vmtier never aborts it (the witness NeverEmptyUploadLeft). The PostgreSQL ledger is in the TLA+ model only."
+   "note": "The Go tests run the real S3 client (objectstore.S3) against an S3 endpoint in memory (internal/simtest), with the SQLite catalog. An upload without a part is outside the property: one can stay after a creation whose reply was lost, after a failed record of the upload ID whose abort also failed, or after a process that stopped before the record, and vmtier never aborts it (the witness NeverEmptyUploadLeft). The PostgreSQL ledger is in the TLA+ model only."
+  },
+  {
+   "id": "S-OBJ-6",
+   "name": "CollectedUploadsLeaveNothing",
+   "class": "invariant",
+   "statement": "The collector leaves no object of a multipart upload that it collected: once it forgot the key of an upload, no object is stored under that key. It aborts the recorded upload before it deletes the object, so a completion cannot store the object after the deletion.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "CollectedUploadsLeaveNothing",
+     "instance": "lifecycle_multipart"
+    }
+   ],
+   "code": [
+    "internal/archive/gc.go:deleteClaimed",
+    "internal/objectstore/multipart.go:AbortMultipartUpload"
+   ],
+   "methods": [
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulationMultipart"
+   ],
+   "assumes": [
+    "A-STORE-3",
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "Found by an adversarial review of the model: no property required the order of the two calls. The model states it for the index, the object that the tests upload in parts. An object of a single PUT has no such guard: an upload that lands after its key was forgotten stays (S-OBJ-3 allows it as a late orphan), and only the age that a claim asks for prevents it. Not in the TLA+ model."
   },
   {
    "id": "S-GC-1",
