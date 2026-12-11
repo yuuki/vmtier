@@ -46,7 +46,7 @@ const (
 func crashConfig(t *testing.T) Config {
 	source := &sqliteSource{exports: map[string]int{}}
 	cfg := baseConfig("http://source.invalid")
-	cfg.HTTPClient = &http.Client{Transport: inProcessSource{source.handler(t)}}
+	cfg.HTTPClient = &http.Client{Transport: inProcessSource{t, source.handler(t)}}
 	return cfg
 }
 

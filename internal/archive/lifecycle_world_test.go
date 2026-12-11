@@ -146,11 +146,22 @@ func (r *counterReader) Read(p []byte) (int, error) {
 
 // inProcessSource serves the fixture source without a network connection, so
 // that an export neither waits on a socket nor leaves the virtual clock.
-type inProcessSource struct{ handler http.Handler }
+type inProcessSource struct {
+	t       *testing.T
+	handler http.Handler
+}
 
 func (s inProcessSource) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {
 		return nil, err
+	}
+	// The guards that every request to the source carries.
+	q := req.URL.Query()
+	if q.Get("deny_partial_response") != "1" {
+		s.t.Errorf("the request %s lacks the partial response guard", req.URL.Path)
+	}
+	if !strings.HasSuffix(req.URL.Path, "/export/native") && q.Get("nocache") != "1" {
+		s.t.Errorf("the request %s lacks the oracle cache guard", req.URL.Path)
 	}
 	rec := httptest.NewRecorder()
 	s.handler.ServeHTTP(rec, req)
@@ -196,6 +207,9 @@ type lifecycleWorld struct {
 	replaced  map[int]bool
 	// late holds the base windows that gained a late sample in the source.
 	late map[int]bool
+	// lateUpload is the key of the pending PUT when its record is already
+	// claimed or forgotten.
+	lateUpload string
 	// The published windows and the samples that Cold held at the previous
 	// check, for the properties about steps.
 	prev *publishedContent
@@ -229,7 +243,7 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 
 	source := &mutableSource{series: map[string]map[int64]int64{}}
 	cfg := baseConfig("http://source.invalid")
-	cfg.HTTPClient = &http.Client{Transport: inProcessSource{source.handler()}}
+	cfg.HTTPClient = &http.Client{Transport: inProcessSource{t, source.handler()}}
 	// Every window of the model is old enough to archive and to retire from
 	// the first step, and Hot retention never expires a window.
 	now := time.Now()
@@ -641,6 +655,22 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 			w.recorded[key] = true
 		}
 	}
+	if op.Name == "Put" && w.lateUpload != "" {
+		if outcome != simtest.Fail && op.Outcome != "timeout" {
+			w.strays[w.lateUpload] = true
+		}
+		w.lateUpload = ""
+	}
+	// A pass ends with its commit, and it reports the error of the commit.
+	if strings.HasSuffix(step, "Commit") && replacerPrefix[task] != "" {
+		err, done := w.sim.Result(task)
+		if !done {
+			return violates(propLifecycleRefinement, "step %s: %s still waits at %s after its commit", step, task, w.stepNameOf(w.sim.Pending(task)))
+		}
+		if (op.Err != nil) != (err != nil) {
+			return violates(propLifecycleRefinement, "step %s: the commit returned %v, the pass returned %v", step, op.Err, err)
+		}
+	}
 	// The retirement must have retired exactly the oldest window.
 	if step == "retire" && op.Err == nil {
 		if err, done := w.sim.Result(task); !done || err != nil {
@@ -691,8 +721,10 @@ func (w *lifecycleWorld) beforeCall(task string, op *simtest.Op) *violation {
 		sum := sha256.Sum256(op.Arg.([]byte))
 		w.intended[key] = hex.EncodeToString(sum[:])
 		// An upload that lands after its key was claimed is a stray.
+		// It counts when the upload takes effect (stepTask).
+		w.lateUpload = ""
 		if state, ok := w.ledgerStates()[key]; (ok && state == "Deleting") || (!ok && w.recorded[key]) {
-			w.strays[key] = true
+			w.lateUpload = key
 		}
 	case "Delete":
 		if published := w.publishedKeys(); published[op.Keys[0]] {
@@ -793,13 +825,20 @@ func (w *lifecycleWorld) publishedKeys() map[string]bool {
 }
 
 // publishedWindow is a published window as the catalog and the store show
-// it. samples are the timestamps of the samples in its pack, in order; they
-// are nil when problem says why the pack cannot be read.
+// it. samples are the samples in its pack, in time order; they are nil when
+// problem says why the pack cannot be read.
 type publishedWindow struct {
 	lifecycleWindow
 	window  catalog.Window
-	samples []int64
+	samples []coldSample
 	problem *violation
+}
+
+// coldSample is one stored sample: its series, its timestamp and its value.
+type coldSample struct {
+	series string
+	ts     int64
+	value  float64
 }
 
 // publishedContent is what Cold serves: the retained range and its windows.
@@ -824,8 +863,8 @@ func (w *lifecycleWorld) published() *publishedContent {
 		pw := publishedWindow{window: window, lifecycleWindow: lifecycleWindow{
 			Lo: lo, Hi: int((window.End - w.cfg.CoverageStart) / ms), Att: w.modelKey[window.Packs[0].DataKey] / 2, Fill: []int{}}}
 		pw.samples, pw.problem = w.readPack(context.Background(), window, window.Packs[0])
-		for _, ts := range pw.samples {
-			if i := int((ts - w.cfg.CoverageStart) / ms); ts == w.lateTimestamp(i) {
+		for _, sample := range pw.samples {
+			if i := int((sample.ts - w.cfg.CoverageStart) / ms); sample.ts == w.lateTimestamp(i) {
 				pw.Fill = append(pw.Fill, i)
 			}
 		}
@@ -1013,6 +1052,13 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	if next != stream.End {
 		return violates(propCoverageContiguous, "published windows end at %d, coverage at %d", next, stream.End)
 	}
+	// A compacted span lies in one bucket of the compaction window, as the
+	// span that the model's compSelect takes.
+	for _, pw := range content.windows {
+		if pw.Hi-pw.Lo > 1 && pw.Lo/w.target != (pw.Hi-1)/w.target {
+			return violates(propLifecycleRefinement, "the span [%d,%d) crosses a bucket of %d base windows; a compaction merges the windows of one aligned bucket", pw.Lo, pw.Hi, w.target)
+		}
+	}
 	// S-COV-2: every publication adds one base window and one generation,
 	// and every replacement that was ever published one generation. The
 	// replacements are counted from the windows, not from the generation.
@@ -1042,6 +1088,23 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 			}
 		}
 	}
+	// S-OBJ-3, at the step that removes a window: the keys of a window that
+	// left the catalog since the previous check, by a retirement or a
+	// replacement, are recorded as retired. One call lies between two checks,
+	// so no claim can have taken them yet.
+	if prev != nil {
+		for _, x := range prev.windows {
+			ref := x.window.Packs[0]
+			if published[ref.DataKey] {
+				continue
+			}
+			for _, key := range []string{ref.DataKey, ref.IndexKey} {
+				if row, ok := rows[key]; !ok || row.state != "Retired" {
+					return violates(propStoredObjectsAccounted, "key %s (key %d) of the window [%d,%d), which left the catalog, has the ledger record %q (present: %t), not a retired one", key, w.modelKey[key], x.Lo, x.Hi, row.state, ok)
+				}
+			}
+		}
+	}
 	// S-COV-4: every sample that Cold held at the previous check, in a base
 	// window that is still retained, is still held.
 	if prev != nil {
@@ -1050,11 +1113,22 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 		}
 	}
 	// S-OBJ-1, the content: a pack holds the three samples of each of its
-	// base windows and nothing but those and late samples.
+	// base windows and nothing but those and late samples, each with the
+	// value that the source has for it.
 	for _, pw := range content.windows {
 		if base, want := len(pw.samples)-len(pw.Fill), 3*(pw.Hi-pw.Lo); base != want {
 			return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds %d samples of the fixture, its %d base windows have %d",
 				pw.window.Start, pw.window.End, base, pw.Hi-pw.Lo, want)
+		}
+		// The crash tests have another source, whose values are not at hand.
+		for _, sample := range pw.samples {
+			if w.source == nil {
+				break
+			}
+			if want, ok := w.source.value(lifecycleJob, sample.ts); !ok || float64(want) != sample.value {
+				return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds the value %v at %d, the source has %d (present: %t)",
+					pw.window.Start, pw.window.End, sample.value, sample.ts, want, ok)
+			}
 		}
 	}
 	// S-OBJ-3: every stored object is published, recorded, or a stray.
@@ -1095,19 +1169,19 @@ func (w *lifecycleWorld) checkAppendOnly(prev, now *publishedContent) *violation
 }
 
 // checkSamplesKept is keepsSamples of specs/lifecycle.qnt, for every sample
-// and not only the late ones.
+// and not only the late ones: its series, its timestamp and its value.
 func (w *lifecycleWorld) checkSamplesKept(prev, now *publishedContent) *violation {
-	held := map[int64]bool{}
+	held := map[coldSample]bool{}
 	for _, y := range now.windows {
-		for _, ts := range y.samples {
-			held[ts] = true
+		for _, sample := range y.samples {
+			held[sample] = true
 		}
 	}
 	for _, x := range prev.windows {
-		for _, ts := range x.samples {
-			if i := int((ts - w.cfg.CoverageStart) / w.windowMS()); i >= now.start && !held[ts] {
-				return violates(propReplacementsKeepSamples, "the sample at %d of base window %d, which the window [%d,%d) of attempt %d held, is no longer in Cold; the catalog now holds %s",
-					ts, i, x.Lo, x.Hi, x.Att, mustJSON(now.abstract()))
+		for _, sample := range x.samples {
+			if i := int((sample.ts - w.cfg.CoverageStart) / w.windowMS()); i >= now.start && !held[sample] {
+				return violates(propReplacementsKeepSamples, "the sample of series %s at %d with the value %v of base window %d, which the window [%d,%d) of attempt %d held, is no longer in Cold with that value; the catalog now holds %s",
+					sample.series, sample.ts, sample.value, i, x.Lo, x.Hi, x.Att, mustJSON(now.abstract()))
 			}
 		}
 	}
@@ -1122,10 +1196,9 @@ func (c *publishedContent) abstract() []lifecycleWindow {
 	return out
 }
 
-// readPack reads a published pack as a reader does and returns the
-// timestamps of its samples.
-func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, ref catalog.PackRef) ([]int64, *violation) {
-	fail := func(format string, args ...any) ([]int64, *violation) {
+// readPack reads a published pack as a reader does and returns its samples.
+func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, ref catalog.PackRef) ([]coldSample, *violation) {
+	fail := func(format string, args ...any) ([]coldSample, *violation) {
 		return nil, violates(propPublishedObjectsDurable, "window [%d,%d): "+format, append([]any{window.Start, window.End}, args...)...)
 	}
 	encoded, err := w.blobs.Get(ctx, ref.IndexKey)
@@ -1149,8 +1222,12 @@ func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, re
 	if idx.Start != window.Start || idx.End != window.End {
 		return fail("index %s has the bounds [%d,%d)", ref.IndexKey, idx.Start, idx.End)
 	}
-	samples := []int64{}
+	samples := []coldSample{}
 	for si, series := range idx.Series {
+		name, err := pack.CanonicalSeriesKey(series.Labels)
+		if err != nil {
+			return fail("series %d of %s: %v", si, ref.IndexKey, err)
+		}
 		for bi, block := range series.Blocks {
 			if _, err := pack.LoadBlock(idx, si, bi, data[block.Offset:block.Offset+block.Length]); err != nil {
 				return fail("block %d/%d of %s does not load: %v", si, bi, ref.DataKey, err)
@@ -1163,11 +1240,16 @@ func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, re
 				if row.Timestamp < window.Start || row.Timestamp >= window.End {
 					return fail("%s holds a sample at %d, outside the window", ref.DataKey, row.Timestamp)
 				}
-				samples = append(samples, row.Timestamp)
+				samples = append(samples, coldSample{string(name), row.Timestamp, row.Float64()})
 			}
 		}
 	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	sort.Slice(samples, func(i, j int) bool {
+		if samples[i].ts != samples[j].ts {
+			return samples[i].ts < samples[j].ts
+		}
+		return samples[i].series < samples[j].series
+	})
 	return samples, nil
 }
 

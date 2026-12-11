@@ -39,6 +39,14 @@ func (m *mutableSource) set(job string, ts, value int64) {
 	m.series[job][ts] = value
 }
 
+// value returns the value of a sample of the source.
+func (m *mutableSource) value(job string, ts int64) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.series[job][ts]
+	return v, ok
+}
+
 func (m *mutableSource) remove(job string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

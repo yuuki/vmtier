@@ -25,9 +25,9 @@ import (
 // object, when a process crashes, when the object store is unavailable for a
 // while, when the deadline of an attempt passes, how old a key must be for
 // the collector, and when Cold retention retires a window. The processes are the real
-// Archiver and Collector, and for the even seeds also the real Compactor and
-// Backfiller with an administrator who writes late samples to the source, on
-// a real SQLite catalog and a real directory
+// Archiver and Collector, and in the second run of every seed also the real
+// Compactor and Backfiller with an administrator who writes late samples to
+// the source, on a real SQLite catalog and a real directory
 // store; the clock is virtual (testing/synctest) and the source is served in
 // process. After every step the test checks the safety properties on the
 // catalog, the ledger and the store.
@@ -35,12 +35,14 @@ import (
 // The same seed gives the same run: TestLifecycleSimulationIsDeterministic
 // checks it. internal/simtest states what the simulation does not control.
 //
-// Odd seeds run without compaction and backfill, with the choice of steps
-// that every seed had before those processes were added.
+// Every seed gives two runs. The first has no compaction and no backfill: it
+// is the run that the seed had before those processes were added. The second
+// ("<seed>-replace") has both, on two to four windows.
 //
 // Environment:
 //
 //	VMTIER_DST_SEED    run this one seed
+//	VMTIER_DST_MODE    "base" or "replace": only that run of every seed
 //	VMTIER_DST_SEEDS   the number of seeds to run (default 40)
 //	VMTIER_DST_BASE    the first seed (default 1)
 //	VMTIER_DST_STEPS   the steps of one run (default 60)
@@ -77,17 +79,46 @@ func TestLifecycleSimulation(t *testing.T) {
 	if os.Getenv("VMTIER_DST_SEED") == "" {
 		seeds = append(seeds, lifecycleRegressionSeeds...)
 	}
+	mode := os.Getenv("VMTIER_DST_MODE")
+	if mode != "" && mode != "base" && mode != "replace" {
+		t.Fatalf("VMTIER_DST_MODE=%q is neither base nor replace", mode)
+	}
+	// The replacements that the runs with compaction and backfill committed
+	// before their recovery, while faults and crashes were possible.
+	underFaults, replaceRuns := 0, 0
 	for _, seed := range seeds {
-		t.Run(strconv.Itoa(seed), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				run := runLifecycleSimulation(t, uint64(seed), steps)
-				if dir := os.Getenv("VMTIER_DST_TRACES"); dir != "" {
-					if err := simtest.WriteTrace(filepath.Join(dir, fmt.Sprintf("dst-%d.json", seed)), run.trace); err != nil {
-						t.Fatal(err)
+		for _, replacements := range []bool{false, true} {
+			name := strconv.Itoa(seed)
+			if replacements {
+				name += "-replace"
+			}
+			if (mode == "base" && replacements) || (mode == "replace" && !replacements) {
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					run := runLifecycleSimulation(t, uint64(seed), steps, replacements)
+					if replacements {
+						replaceRuns++
+						underFaults += run.replacedUnderFaults
 					}
-				}
+					if dir := os.Getenv("VMTIER_DST_TRACES"); dir != "" {
+						if err := simtest.WriteTrace(filepath.Join(dir, "dst-"+name+".json"), run.trace); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
 			})
-		})
+		}
+	}
+	// The runs with compaction and backfill must not leave all replacements
+	// to the recovery, which has no fault: the steps of a compaction would
+	// then never meet a fault, a crash or another process.
+	if replaceRuns >= 20 && underFaults == 0 && !t.Failed() {
+		t.Fatalf("%d runs with compaction and backfill committed no replacement before their recovery", replaceRuns)
+	}
+	if replaceRuns > 0 {
+		t.Logf("%d runs with compaction and backfill committed %d replacements before their recovery", replaceRuns, underFaults)
 	}
 }
 
@@ -98,16 +129,18 @@ var lifecycleRegressionSeeds = []int{}
 
 // The same seed must give the same calls, with the same keys, uploaded
 // bytes, times and results, and the same states. Seeds 1 and 33 include
-// timeouts, 14 crashes. The even seeds run compaction and backfill; 14, 4,
-// 16 and 40 commit replacements.
+// timeouts, 14 crashes. Each seed is checked without and with compaction and
+// backfill.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 4, 16, 40} {
-		var digests [2]string
-		for i := range digests {
-			synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80).digest })
-		}
-		if digests[0] != digests[1] {
-			t.Fatalf("seed %d gave two different runs: %s and %s", seed, digests[0], digests[1])
+		for _, replacements := range []bool{false, true} {
+			var digests [2]string
+			for i := range digests {
+				synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80, replacements).digest })
+			}
+			if digests[0] != digests[1] {
+				t.Fatalf("seed %d (replacements: %t) gave two different runs: %s and %s", seed, replacements, digests[0], digests[1])
+			}
 		}
 	}
 }
@@ -115,6 +148,9 @@ func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 type simulationRun struct {
 	trace  *simtest.Trace
 	digest string
+	// replacedUnderFaults counts the compactions and backfills that were
+	// published before the recovery.
+	replacedUnderFaults int
 }
 
 // lifecycleOutcomes lists, for each step, the outcomes other than ok that
@@ -158,8 +194,13 @@ const (
 	maxSimulatedLate = 2
 )
 
-func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun {
-	rng := rand.New(rand.NewPCG(seed, 0x766d74696572))
+func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements bool) simulationRun {
+	stream := uint64(0x766d74696572)
+	if replacements {
+		// Another schedule than the run without replacements.
+		stream++
+	}
+	rng := rand.New(rand.NewPCG(seed, stream))
 	windows := 1 + rng.IntN(3)
 	batch := []int{1, 2, 4, 8}[rng.IntN(4)]
 	archivers := 1
@@ -172,11 +213,12 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 	outageFrom, outageSteps := rng.IntN(steps+1), []int{0, 0, 5, 15}[rng.IntN(4)]
 	// How often the deadline of the attempts in flight passes, in percent.
 	timeoutRate := []int{0, 0, 3}[rng.IntN(3)]
-	// Even seeds also run the compactor, the backfiller and the late writes,
-	// on at least one bucket of two windows.
-	replacements := seed%2 == 0
+	// With the compactor, the backfiller and the late writes there is at
+	// least one bucket of two windows, and twice the steps: a compaction
+	// needs two published windows and twelve calls of its own.
 	if replacements {
 		windows++
+		steps *= 2
 	}
 
 	w := newLifecycleWorld(t, windows, batch)
@@ -184,7 +226,11 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: "TestLifecycleSimulation", Seed: strconv.FormatUint(seed, 10),
 		Params: map[string]int{"NUM_WINDOWS": windows, "BATCH": batch, "TARGET": lifecycleTarget}}
 	digest := sha256.New()
-	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, steps)
+	mode := "base"
+	if replacements {
+		mode = "replace"
+	}
+	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_MODE="+mode+" VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, steps)
 	fail := func(step simtest.TraceStep, v *violation) {
 		t.Helper()
 		// The step is among the steps taken unless the code refused it.
@@ -193,7 +239,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 		if number == 0 || w.steps[number-1].String() != step.String() {
 			refused, number = &step, number+1
 		}
-		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10), "lifecycle", v.property, refused)
+		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10)+"-"+mode, "lifecycle", v.property, refused)
 		t.Fatal(w.report(failureReport{
 			Kind: "deterministic simulation", Property: v.property, Detail: v.detail,
 			Seed: fmt.Sprintf("%d (windows=%d batch=%d archivers=%d replacements=%t faults=%d%% crashes=%d%% timeouts=%d%% store outage: %d steps from step %d)",
@@ -234,7 +280,11 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 			}
 			continue
 		}
-		choices := w.enabledSteps(state, archivers, rng.IntN(100) < crashRate, replacements)
+		// With compaction, a retirement is offered at one step in four: a
+		// retirement at every step takes the first window before the second
+		// is published, and no bucket is ever complete.
+		retire := !replacements || rng.IntN(4) == 0
+		choices := w.enabledSteps(state, archivers, rng.IntN(100) < crashRate, replacements, retire)
 		if len(choices) == 0 {
 			break
 		}
@@ -261,6 +311,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 		}
 		record(step)
 	}
+	replacedUnderFaults := len(w.replaced)
 	// Recovery: with no more faults, the processes must finish the work.
 	for _, step := range w.recoverySteps(archivers, replacements) {
 		if v := w.apply(step); v != nil {
@@ -288,17 +339,17 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 		}
 	}
 	status, _ := w.plan()
-	t.Logf("seed %d: %d steps, %d calls, %d failed or lost, %d timed out, %d crashes; generation %d of %d windows",
-		seed, len(trace.Steps), len(w.sim.Log()), faults, timeouts, crashes, status.Generation, windows)
+	t.Logf("seed %d: %d steps, %d calls, %d failed or lost, %d timed out, %d crashes; generation %d of %d windows; %d replacements, %d of them before the recovery",
+		seed, len(trace.Steps), len(w.sim.Log()), faults, timeouts, crashes, status.Generation, windows, len(w.replaced), replacedUnderFaults)
 	if len(trace.Steps) == 0 {
 		t.Fatalf("seed %d took no step", seed)
 	}
-	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil))}
+	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil)), replacedUnderFaults: replacedUnderFaults}
 }
 
 // enabledSteps lists the steps that the processes can take now, in a fixed
 // order. Outcomes are chosen afterwards.
-func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash, replacements bool) []simtest.TraceStep {
+func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash, replacements, retire bool) []simtest.TraceStep {
 	var out []simtest.TraceStep
 	for a := 1; a <= archivers; a++ {
 		pending := w.sim.Pending(archiverTask(a))
@@ -340,7 +391,7 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 			}
 		}
 	}
-	if state.Start < state.Coverage {
+	if state.Start < state.Coverage && retire {
 		out = append(out, simtest.TraceStep{Name: "retire"})
 	}
 	if !replacements {
@@ -356,8 +407,14 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 				out = append(out, simtest.TraceStep{Name: w.stepNameOf(pending)})
 			}
 		case task == compactorTask:
-			// A pass at any time: most find nothing to merge.
+			// A pass at any time: most find nothing to merge. A pass that
+			// has a bucket to merge is as likely as a step of a process
+			// that runs, so that compactions happen under faults and next
+			// to the other processes, not only in the recovery.
 			out = append(out, simtest.TraceStep{Name: "compLoad"})
+			if w.compactable(state) {
+				out = append(out, simtest.TraceStep{Name: "compLoad"}, simtest.TraceStep{Name: "compLoad"})
+			}
 		default:
 			// A run for each stored window that has a late sample in the
 			// source, whether Cold holds the sample already or not.
@@ -422,7 +479,7 @@ func (w *lifecycleWorld) recoverySteps(archivers int, replacements bool) func(fu
 		n := 0
 		emit := func(step simtest.TraceStep) bool { n++; return yield(n, step) }
 		// Bounded: a process that makes no progress fails checkRecovered.
-		for round := 0; round < 80; round++ {
+		for round := 0; round < 120; round++ {
 			progressed := false
 			for a := 1; a <= archivers; a++ {
 				for pending := w.sim.Pending(archiverTask(a)); pending != nil; pending = w.sim.Pending(archiverTask(a)) {
@@ -442,9 +499,24 @@ func (w *lifecycleWorld) recoverySteps(archivers int, replacements bool) func(fu
 			}
 			state := w.observe()
 			window, lacks := lacking(state)
+			// The first retained base window without a late sample.
+			unwritten := -1
+			for i := state.Coverage - 1; replacements && i >= state.Start; i-- {
+				if !w.late[i] {
+					unwritten = i
+				}
+			}
 			switch {
 			case state.Coverage < w.windows:
 				if !emit(simtest.TraceStep{Name: "archLoad", Who: 1, Outcome: ok}) {
+					return
+				}
+				progressed = true
+			case unwritten >= 0:
+				// A late sample for every retained base window, so that the
+				// backfills of the recovery add to each base window of a
+				// span.
+				if !emit(simtest.TraceStep{Name: "lateWrite", Lo: unwritten, Hi: unwritten + 1}) {
 					return
 				}
 				progressed = true
