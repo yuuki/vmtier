@@ -36,7 +36,11 @@ type TraceStep struct {
 	Outcome string `json:"outcome,omitempty"`
 	// Upto, for a claim, is a key whose ledger record time is the newest
 	// that the claim takes; 0 takes no pending or retired key.
-	Upto  int             `json:"upto,omitempty"`
+	Upto int `json:"upto,omitempty"`
+	// Lo and Hi are the base windows [Lo, Hi) of the range that a backfill
+	// is asked for, or the one base window that gains a late sample.
+	Lo    int             `json:"lo,omitempty"`
+	Hi    int             `json:"hi,omitempty"`
 	State json.RawMessage `json:"state,omitempty"`
 }
 
@@ -50,6 +54,9 @@ func (s TraceStep) String() string {
 	}
 	if s.Upto != 0 {
 		out += fmt.Sprintf(" upto=%d", s.Upto)
+	}
+	if s.Hi != 0 {
+		out += fmt.Sprintf(" windows=[%d,%d)", s.Lo, s.Hi)
 	}
 	return out
 }

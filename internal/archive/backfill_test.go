@@ -64,7 +64,14 @@ func (m *mutableSource) rows(start, end int64) map[string][]sample {
 func newMutableSource(t *testing.T) (*httptest.Server, *mutableSource) {
 	t.Helper()
 	m := &mutableSource{series: map[string]map[int64]int64{}}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewServer(m.handler())
+	t.Cleanup(s.Close)
+	return s, m
+}
+
+// handler serves the native export and the verification queries.
+func (m *mutableSource) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if strings.HasSuffix(r.URL.Path, "/export/native") {
 			start, _ := rawTimestamp([]byte(q.Get("start")))
@@ -116,9 +123,7 @@ func newMutableSource(t *testing.T) (*httptest.Server, *mutableSource) {
 			resultType = "matrix"
 		}
 		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": resultType, "result": result}})
-	}))
-	t.Cleanup(s.Close)
-	return s, m
+	})
 }
 
 func sortedJobs(rows map[string][]sample) []string {

@@ -49,11 +49,25 @@ import quint as quint_checks  # noqa: E402  (scripts/quint.py)
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SPECS = REPO / "specs"
 # The constants of a model instance that the Go tests configure the code with.
-CODE_PARAMS = ("NUM_WINDOWS", "BATCH")
+CODE_PARAMS = ("NUM_WINDOWS", "BATCH", "TARGET")
 # The implementation's switches of specs/lifecycle.qnt, for the instance that
 # `validate` checks a recorded trace against.
 LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONSUME_PENDING", "CHECK_GENERATION", "CLAIM_MARKS",
-                      "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS")
+                      "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
+                      "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS")
+# The processes that only some instances of the model have. A recorded run
+# may hold their steps, so `validate` checks it against a model with both.
+PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
+# The steps of the compactor and of the backfiller that take only an outcome.
+REPLACER_STEPS = tuple(prefix + suffix for prefix in ("comp", "bf")
+                       for suffix in ("Select", "Get", "Record", "PutData", "PutIndex", "GetData", "GetIndex", "Commit")) + ("compLoad",)
+# The steps that have no outcome.
+NO_OUTCOME = ("archCrash", "gcCrash", "compCrash", "bfCrash", "retire", "lateWrite")
+
+
+# The step action that samples the kept traces: the model's steps, with the
+# calls that succeed chosen more often (specs/lifecycle.qnt, "Sampling").
+WITNESS_STEP = "sampleStep"
 
 
 class TraceError(Exception):
@@ -95,6 +109,21 @@ def variable(state: dict, name: str):
 # specs/lifecycle.qnt
 
 
+def source_key(rep: dict) -> int:
+    """The key of the source object that a compactor or a backfiller reads
+    next (sourceKey in the model): for each source window in time order its
+    index key, then its payload key."""
+    window = sorted(rep["src"], key=lambda w: w["lo"])[rep["n"] // 2]
+    return 2 * window["att"] - 1 + rep["n"] % 2
+
+
+def replacer_state(rep: dict) -> dict:
+    out = {"pc": rep["pc"]}
+    if rep["pc"] == "RSelected":
+        out["next"] = source_key(rep)
+    return out
+
+
 def lifecycle_state(s: dict) -> dict:
     """The abstract state as the Go tests observe it (lifecycleState)."""
     recorded = {k: at for k, at in s["at"].items() if s["ledger"][k] != "NoRec"}
@@ -111,12 +140,16 @@ def lifecycle_state(s: dict) -> dict:
         "generation": s["generation"],
         "coverage": s["coverage"],
         "start": s["start"],
-        "windows": {str(w["idx"]): w["att"] for w in s["windows"]},
+        "windows": [{"lo": w["lo"], "hi": w["hi"], "att": w["att"], "fill": sorted(w["fill"])}
+                    for w in sorted(s["windows"], key=lambda w: w["lo"])],
         "objects": {str(k): v for k, v in sorted(s["objects"].items()) if v != "Absent"},
         "ledger": {str(k): v for k, v in sorted(s["ledger"].items()) if v != "NoRec"},
         "order": order,
         "arch": {str(a): x["pc"] for a, x in sorted(s["arch"].items())},
         "gc": gc,
+        "comp": replacer_state(s["comp"]),
+        "bf": replacer_state(s["bf"]),
+        "late": sorted(s["late"]),
     }
 
 
@@ -129,8 +162,10 @@ def lifecycle_steps(states: list[dict]) -> list[dict]:
         step = {"name": last["name"]}
         if last["name"].startswith("arch"):
             step["who"] = last["who"]
-        if last["name"] not in ("archCrash", "gcCrash", "retire"):
+        if last["name"] not in NO_OUTCOME:
             step["outcome"] = last["outcome"]
+        if last["name"] in ("bfLoad", "lateWrite"):
+            step["lo"], step["hi"] = last["lo"], last["hi"]
         if last["name"] == "gcClaim":
             # The claim's threshold as a key: the oldest key recorded at it.
             at = [k for k, rec in previous["ledger"].items()
@@ -188,7 +223,7 @@ def generate(args) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         raw = pathlib.Path(tmp)
         cmd = [str(quint), "run", "--backend", "typescript", "--seed", args.seed, "--max-steps", str(args.steps),
-               "--main", args.main]
+               "--main", args.main, "--step", args.step]
         if args.witness:
             # The run stops at the first execution that reaches the situation.
             cmd += ["--max-samples", str(args.samples), "--invariant", args.witness,
@@ -245,7 +280,7 @@ def witnesses(args) -> int:
         # different executions and not prefixes of one.
         seed = hex(int(args.seed, 0) + zlib.crc32(witness_name(main, definition).encode()))
         one = argparse.Namespace(**{**vars(args), "seed": seed}, main=main, witness=definition,
-                                 name=witness_name(main, definition), traces=1, invariant="Safety")
+                                 name=witness_name(main, definition), traces=1, invariant="Safety", step=WITNESS_STEP)
         if (status := generate(one)) != 0:
             return status
     return 0
@@ -263,7 +298,8 @@ def lifecycle_expectation(state: dict) -> str:
     """A Quint predicate that holds when the model is in the observed state."""
     objects = "".join(f"if (k == {k}) {v} else " for k, v in state.get("objects", {}).items())
     ledger = "".join(f"if (k == {k}) {v} else " for k, v in state.get("ledger", {}).items())
-    windows = ", ".join(f"{{ idx: {idx}, att: {att} }}" for idx, att in sorted(state.get("windows", {}).items()))
+    windows = ", ".join(f"{{ lo: {w['lo']}, hi: {w['hi']}, att: {w['att']}, fill: {quint_set(w['fill'])} }}"
+                        for w in state.get("windows", []))
     parts = [
         f"s.generation == {state['generation']}",
         f"s.coverage == {state['coverage']}",
@@ -287,6 +323,12 @@ def lifecycle_expectation(state: dict) -> str:
         parts.append(f"s.gc.deleted == {quint_set(gc.get('deleted', []))}")
     if gc.get("pc") == "GDefer":
         parts.append(f"s.gc.failed == {quint_set(gc.get('failed', []))}")
+    for name in ("comp", "bf"):
+        rep = state.get(name, {})
+        parts.append(f"s.{name}.pc == {rep.get('pc', 'RIdle')}")
+        if rep.get("pc") == "RSelected":
+            parts.append(f"sourceKey(s.{name}) == Set({rep.get('next', 0)})")
+    parts.append(f"s.late == {quint_set(state.get('late', []))}")
     return "and { " + ", ".join(parts) + " }"
 
 
@@ -302,59 +344,110 @@ def lifecycle_action(step: dict) -> str:
         return f'gcClaim({"s.at.get(%d)" % upto if upto else "0"}, "{outcome}")'
     if name in ("gcDelete", "gcForget", "gcDefer"):
         return f'{name}("{outcome}")'
-    if name in ("gcCrash", "retire"):
+    if name in ("gcCrash", "retire", "compCrash", "bfCrash"):
         return name
+    if name in REPLACER_STEPS:
+        return f'{name}("{outcome}")'
+    if name == "bfLoad":
+        return f'bfLoad({step.get("lo", 0)}, {step["hi"]}, "{outcome}")'
+    if name == "lateWrite":
+        return f'lateWrite({step.get("lo", 0)})'
     raise TraceError(f"step {name} is no action of the model")
 
 
-def lifecycle_module(trace: dict, module: str) -> str:
-    """A Quint module whose run replays the trace and compares the states."""
+def attempts_taken(steps: list[dict]) -> int:
+    """The attempts that the steps take: one for each pass of an archiver that
+    read the catalog, and one for each compactor or backfiller that read its
+    last source object and stages a pack. A bound that is too large allows
+    nothing more, because the steps are given; it only makes the check slow."""
+    taken = 0
+    for step in steps:
+        if step.get("outcome", "ok") != "ok":
+            continue
+        if step["name"] == "archLoad":
+            taken += 1
+        if step["name"] in ("compGet", "bfGet"):
+            who = "comp" if step["name"] == "compGet" else "bf"
+            # A step without a state is a call that a timeout failed.
+            if step.get("state", {}).get(who, {}).get("pc") == "RStaged":
+                taken += 1
+    return taken
+
+
+def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
+    """A Quint module whose run replays the trace and compares the states.
+
+    The state that the code observed after a step is a condition of the next
+    step, and a last step that changes nothing carries the condition of the
+    final state.
+
+    With `upto`, the run takes the first `upto` steps only and ends with an
+    `expect` of the state after the last of them: `rejection` uses it to tell
+    a state that differs from a step that the model cannot take.
+    """
     steps = trace["steps"]
     whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1})
     keys = [int(k) for s in steps for part in ("objects", "ledger") for k in s.get("state", {}).get(part, {})]
-    attempts = max([sum(1 for s in steps if s["name"] == "archLoad")] + [(k + 1) // 2 for k in keys] + [1])
+    attempts = max([attempts_taken(steps)] + [(k + 1) // 2 for k in keys] + [1])
     faults = sum(1 for s in steps if s.get("outcome", "ok") != "ok")
     crashes = sum(1 for s in steps if s["name"].endswith("Crash"))
     claims = sum(1 for s in steps if s["name"] == "gcClaim")
     consts = {
         "ARCHIVERS": quint_set(whos), "NUM_WINDOWS": trace["params"]["NUM_WINDOWS"], "BATCH": trace["params"]["BATCH"],
         "MAX_ATTEMPTS": attempts, "MAX_FAULTS": faults, "MAX_CRASHES": crashes, "MAX_CLAIMS": claims,
-        **{switch: "true" for switch in LIFECYCLE_SWITCHES},
+        "TARGET": trace["params"]["TARGET"], "MAX_LATE": sum(1 for s in steps if s["name"] == "lateWrite"),
+        **{switch: "true" for switch in LIFECYCLE_SWITCHES + PROCESS_SWITCHES},
     }
     lines = [f"module {module} {{",
-             "  import lifecycle(" + ", ".join(f"{k} = {v}" for k, v in consts.items()) + ').* from "./lifecycle"',
-             "  run traceTest = init"]
-    for step in steps:
-        lines.append(f"    .then({lifecycle_action(step)})")
-        if "state" in step:
-            lines.append(f"    .expect({lifecycle_expectation(step['state'])})")
-    lines.append("}")
-    return "\n".join(lines) + "\n"
+             "  import lifecycle(" + ", ".join(f"{k} = {v}" for k, v in consts.items()) + ').* from "./lifecycle"']
+    taken = steps if upto is None else steps[:upto]
+    # One definition for each step: Quint's analysis of one expression that
+    # holds the whole run takes time that grows faster than the run.
+    run = ["  run traceTest = init"]
+    before = None
+    for i, step in enumerate(taken, start=1):
+        action = lifecycle_action(step)
+        lines.append(f"  action step{i} = {action}" if before is None else f"  action step{i} = all {{ {before}, {action} }}")
+        run.append(f"    .then(step{i})")
+        before = lifecycle_expectation(step["state"]) if "state" in step else None
+    if before is not None and upto is None:
+        lines.append(f"  action finalState = all {{ {before}, s' = s, last' = last }}")
+        run.append("    .then(finalState)")
+    if before is not None and upto is not None:
+        run.append(f"    .expect({before})")
+    return "\n".join(lines + run + ["}"]) + "\n"
 
 
-def rejection(trace: dict, output: str, frames: int) -> str:
-    """Say which step of the trace the model rejected.
+def failed_step(trace: dict, frames: int) -> int:
+    """The number of the step at which the replay stopped.
 
     `frames` counts the frames that Quint printed: one for the initial state
-    and one for each step that it tried, the failed one included. A state
-    that differs from the observed one is a failed `expect` (QNT508) after
-    its step; any other failure is a step that the model cannot take. In both
-    cases the last frame is the step.
+    and one for each step that it tried, the failed one included. The step
+    after the last one is the comparison of the final state.
     """
-    total = len(trace["steps"])
-    differs = "QNT508" in output
     i = frames - 1
-    if not 1 <= i <= total:
-        raise TraceError(f"quint did not run the trace:\n{output[:4000]}")
-    step = trace["steps"][i - 1]
-    shown = json.dumps({k: v for k, v in step.items() if k != "state"})
+    if not 1 <= i <= len(trace["steps"]) + 1:
+        raise TraceError(f"quint printed {frames} frames for a trace of {len(trace['steps'])} steps")
+    return i
+
+
+def rejection(trace: dict, i: int, differs: bool) -> str:
+    """Say what the model rejected. The replay stopped at step i: either the
+    state after step i-1 is not the observed one (`differs`), or the model
+    cannot take step i from it."""
+    total = len(trace["steps"])
+
+    def shown(step: dict) -> str:
+        return json.dumps({k: v for k, v in step.items() if k != "state"})
+
     if differs:
-        return (f"step {i} of {total}: after {shown} the model is not in the state that the code observed: "
+        step = trace["steps"][i - 2]
+        return (f"step {i - 1} of {total}: after {shown(step)} the model is not in the state that the code observed: "
                 f"{json.dumps(step.get('state'))}")
-    return f"step {i} of {total}: the model cannot take {shown} here"
+    return f"step {i} of {total}: the model cannot take {shown(trace['steps'][i - 1])} here"
 
 
-STATE_FIELDS = ("generation", "coverage", "start", "windows", "objects", "ledger", "order", "arch", "gc")
+STATE_FIELDS = ("generation", "coverage", "start", "windows", "objects", "ledger", "order", "arch", "gc", "comp", "bf", "late")
 
 
 def check_recorded(path: pathlib.Path, trace: dict) -> None:
@@ -379,16 +472,11 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
             raise TraceError(f"{path}: step {i}: the collector deletes, but the state names no next key")
 
 
-def validate_one(quint: pathlib.Path, env: dict, path: pathlib.Path) -> str | None:
-    """Return why the model rejects the trace, or None when it allows it."""
-    trace = json.loads(path.read_text())
-    if trace.get("spec") != "lifecycle.qnt":
-        raise TraceError(f"{path}: no validator for {trace.get('spec')}")
-    check_recorded(path, trace)
-    module = "trace_" + re.sub(r"\W", "_", path.stem)
+def run_trace(quint: pathlib.Path, env: dict, text: str, module: str) -> tuple[bool, str]:
+    """Run the generated module; return whether its run passed, and Quint's output."""
     # Next to the model, so that the import resolves.
     with tempfile.NamedTemporaryFile("w", dir=SPECS, prefix=".trace-", suffix=".qnt", delete=False) as f:
-        f.write(lifecycle_module(trace, module))
+        f.write(text)
         generated = pathlib.Path(f.name)
     try:
         # Verbosity 3 prints a frame for the initial state and for every step
@@ -398,13 +486,40 @@ def validate_one(quint: pathlib.Path, env: dict, path: pathlib.Path) -> str | No
                               cwd=SPECS, env=env, capture_output=True, text=True)
         output = proc.stdout + proc.stderr
         if proc.returncode == 0 and re.search(r"\b1 passing\b", output):
-            return None
-        frames = [int(n) for n in re.findall(r"^\[Frame (\d+)\]", output, re.M)]
-        if not re.search(r"\b1 failed\b", output) or not frames:
-            raise TraceError(f"{path}: quint did not run the trace:\n{output[:4000]}")
-        return rejection(trace, output, max(frames) + 1)
+            return True, output
+        if not re.search(r"\b1 failed\b", output):
+            raise TraceError(f"quint did not run the trace:\n{output[:4000]}")
+        return False, output
     finally:
         generated.unlink()
+
+
+def validate_one(quint: pathlib.Path, env: dict, path: pathlib.Path) -> str | None:
+    """Return why the model rejects the trace, or None when it allows it."""
+    trace = json.loads(path.read_text())
+    if trace.get("spec") != "lifecycle.qnt":
+        raise TraceError(f"{path}: no validator for {trace.get('spec')}")
+    check_recorded(path, trace)
+    module = "trace_" + re.sub(r"\W", "_", path.stem)
+    passed, output = run_trace(quint, env, lifecycle_module(trace, module), module)
+    if passed:
+        return None
+    frames = [int(n) for n in re.findall(r"^\[Frame (\d+)\]", output, re.M)]
+    if not frames:
+        raise TraceError(f"{path}: quint did not run the trace:\n{output[:4000]}")
+    i = failed_step(trace, max(frames) + 1)
+    # The replay stopped at step i. Take the steps before it again, with the
+    # state after them as an expectation: if that fails, the state differs;
+    # if it holds, the model cannot take step i.
+    differs = False
+    if i > 1 and "state" in trace["steps"][i - 2]:
+        holds, output = run_trace(quint, env, lifecycle_module(trace, module, upto=i - 1), module)
+        differs = not holds
+        if differs and "QNT508" not in output:
+            raise TraceError(f"{path}: the first {i - 1} steps ran once and not twice:\n{output[:4000]}")
+    if not differs and i > len(trace["steps"]):
+        raise TraceError(f"{path}: the final comparison failed, but the final state holds")
+    return rejection(trace, i, differs)
 
 
 def validate(args) -> int:
@@ -436,13 +551,14 @@ def main(argv: list[str]) -> int:
     gen.add_argument("--samples", type=int, default=10000, help="executions to sample at most")
     gen.add_argument("--invariant", default="Safety", help="invariant that the sampled executions must keep")
     gen.add_argument("--witness", help="a Never... definition: write the trace that refutes it")
+    gen.add_argument("--step", default="step", help="the step action to sample: step, or sampleStep for deeper executions")
     gen.add_argument("--name", help="file name of the trace(s), without .json")
     gen.add_argument("--out", type=pathlib.Path, required=True, help="directory for the trace files")
     gen.set_defaults(run=generate)
     wit = sub.add_parser("witnesses", help="write the trace that reaches each witness in specs/checks.json")
     wit.add_argument("--spec", default="lifecycle.qnt")
     wit.add_argument("--seed", default="0x5eed")
-    wit.add_argument("--steps", type=int, default=40)
+    wit.add_argument("--steps", type=int, default=60)
     wit.add_argument("--samples", type=int, default=200000, help="executions to sample at most")
     wit.add_argument("--out", type=pathlib.Path, default=REPO / "internal" / "archive" / "testdata" / "lifecycle")
     wit.set_defaults(run=witnesses)
