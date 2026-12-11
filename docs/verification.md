@@ -530,7 +530,11 @@ modules of one instance each, and the 16 witnesses of compaction and backfill
 are checked by their kept traces instead of a search
 ([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)):
 with every instance in one file and every witness on TLC the job passed its
-limit of 45 minutes. The `verification` job of `release.yml` has a limit of 60
+limit of 45 minutes. With multipart uploads the job has 78 checks: one of its two runs for a
+commit took 32 minutes and the other was stopped at 45. A check of a few
+hundred states takes 17 seconds, most of it the start of Quint and of the
+Java machine, so `scripts/quint.py` now runs two checks at the same time
+(`QUINT_JOBS`); the checks and their results are the same. The `verification` job of `release.yml` has a limit of 60
 minutes for `make verify MBT_TRACES=300`, 2,000 simulation seeds and the same
 model checks. From the times of the pull request jobs (24 min and 14 min) and
 of the simulation it should take about 50 minutes; it has not run with these
@@ -683,19 +687,21 @@ the same results where the row below does not say otherwise.
 
 | Check | Result | Time |
 | --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 75 of 75 checks as expected. The nine instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_multipart` 842,309 distinct states; `lifecycle_multipart_compact` 470,069. 41 witnesses reached (the 9 new ones by their kept traces); 21 violation checks each caught by their property, `MultipartUploadsAccounted` for the 3 new ones | 41.5 min while a simulation ran beside it; the new checks take 4.5 min of it |
-| `go test ./internal/archive -run '^TestLifecycle'` | 41 kept traces, 40 simulation seeds in both forms, 2 seeds on the S3 endpoint, determinism for 9 seeds in both forms and for one on the S3 endpoint, 7 crash points: pass | 37 s |
-| `go test -race ./internal/archive ./internal/simtest` | pass, with 1 seed on the S3 endpoint | 206 s for `internal/archive` (the limit of `go test` for one package is 10 min) |
-| `make test-mbt` (seed `0x5eed`) | 400 fresh traces of eight instances and the 41 kept ones replayed: no difference from the model. Of the 40 traces of the two instances with multipart uploads (40 distinct step sequences, 1,451 steps), 23 publish a window whose index was uploaded in parts, 12 have an abort by the client, 3 an abort by the collector, 9 a request of an upload that fails, and 1 commits a compaction | 46 s for the replay |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 78 of 78 checks as expected. The nine instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_multipart` 842,309 distinct states; `lifecycle_multipart_compact` 470,069. 43 witnesses reached (the 11 new ones by their kept traces); 22 violation checks each caught by their property: `MultipartUploadsAccounted` for 3 new ones and `CollectedUploadsLeaveNothing` for 1 | 33 min one check at a time, 24 min with two at a time (`QUINT_JOBS`, the default now) |
+| `go test ./internal/archive -run '^TestLifecycle'` | 43 kept traces, 40 simulation seeds in both forms, 2 seeds on the S3 endpoint, determinism for 9 seeds in both forms and for one on the S3 endpoint, 7 crash points: pass | 37 s |
+| `go test -race ./internal/archive ./internal/simtest` | pass, with 1 seed on the S3 endpoint | 206 s for `internal/archive` (the limit of `go test` for one package is 10 min); 201 s after the corrections of the review |
+| `make test-mbt` (seed `0x5eed`) | 400 fresh traces of eight instances and the kept ones replayed: no difference from the model. Of the 40 traces of the two instances with multipart uploads (40 distinct step sequences, 1,451 steps), 23 publish a window whose index was uploaded in parts, 12 have an abort by the client, 3 an abort by the collector, 9 a request of an upload that fails, and 1 commits a compaction | 46 s for the replay |
 | `make test-dst` (400 seeds of 60 steps in both forms, and 20 seeds on the S3 endpoint) | no property violated; every run recovers | 253 s |
 | `TestLifecycleSimulationMultipart` with `VMTIER_DST_SEEDS=2000` (100 runs) | no property violated; every run recovers. Before the recoveries: 294 uploads completed, 224 aborted by their client, 132 aborted by the collector (76 of them held parts), 178 requests or records refused because the collector had the key or had aborted the upload, and 12 compactions or backfills committed | 372 s |
 | `make test-trace-validation` (3 seeds: 6 runs and 1 run on the S3 endpoint) | every run, its recovery included, is an execution of the model and keeps the model's invariants; the run on the S3 endpoint has 261 steps | within the 1,004 s of `make verify` below |
 | `scripts/spectrace.py validate` of the runs of seeds 3 to 8 on the S3 endpoint | 6 of 6 runs are executions of the model (153 to 230 steps; they were recorded when a run had half its present steps) | 5 min |
-| `make test-mutation` | 37 of 37 mutants detected through the named property | the suites took 1,282 s in sum; two mutants run at a time, and the wall-clock time is within the 1,004 s of `make verify` below |
-| `make verify` | the four parts pass | 1,004 s |
-| `make test-properties` | 32 properties, 14 assumptions: every reference exists | under 1 s |
+| `make test-mutation` | 40 of 40 mutants detected through the named property, in every suite that the manifest requires (37 before the corrections of the review) | the suites took 1,282 s in sum before the corrections; two mutants run at a time, and the wall-clock time is within the 1,004 s of `make verify` below |
+| `make verify` | the four parts pass | 1,004 s; 968 s after the corrections of the review |
+| `make test-properties` | 33 properties, 14 assumptions: every reference exists | under 1 s |
 
-`make test-veil`, `make verify-deep` and `make test-dst DST_SEEDS=2000
+The simulation rows were measured before the corrections of the review,
+which changed the test code and not the schedules; `make verify` and the
+race tests were run again after them. `make test-veil`, `make verify-deep` and `make test-dst DST_SEEDS=2000
 DST_STEPS=120` were not run for the change that added multipart uploads.
 
 Three reviewers without the author's context then attacked the test code,
