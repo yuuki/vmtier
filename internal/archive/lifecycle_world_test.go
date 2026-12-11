@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,8 @@ const (
 	propCoverageContiguous       = "S-COV-1 CoverageContiguous"
 	propGenerationCounts         = "S-COV-2 GenerationCounts"
 	propLifecycleRefinement      = "R-LIFE-1 LifecycleRefinement"
+	propWindowsArePublished      = "L-ARCH-1 EligibleWindowsArePublished"
+	propOrphansAreCollected      = "L-GC-1 OrphansAreCollected"
 )
 
 // lifecycleQuantum is the virtual time between two steps. It exceeds
@@ -317,7 +320,8 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 		}
 		w.sim.Crash(collectorTask)
 	default:
-		w.t.Fatalf("unknown step %q", step.Name)
+		// A call of the code that the model has no step for.
+		return violates(propLifecycleRefinement, "the model has no step %q", step.Name)
 	}
 	if v != nil {
 		return v
@@ -434,6 +438,19 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		return v
 	}
 	op := w.sim.Step(task, outcome)
+	// The ledger holds the keys only when the call took effect: when it
+	// succeeded, or when only its reply was lost.
+	if op.Name == "RecordPendingObjects" && (op.Err == nil || errors.Is(op.Err, simtest.ErrLostReply)) {
+		for _, key := range op.Keys {
+			w.recorded[key] = true
+		}
+	}
+	// The retirement must have retired exactly the oldest window.
+	if step == "retire" && op.Err == nil {
+		if err, done := w.sim.Result(task); !done || err != nil {
+			return violates(propLifecycleRefinement, "retire: %v (returned: %t)", err, done)
+		}
+	}
 	if step == "archLoad" && op.Err == nil {
 		a, _ := strconv.Atoi(strings.TrimPrefix(task, "archiver-"))
 		w.attempts++
@@ -456,10 +473,6 @@ func (w *lifecycleWorld) beforeCall(task string, op *simtest.Op) *violation {
 		}
 	}
 	switch op.Name {
-	case "RecordPendingObjects":
-		for _, key := range op.Keys {
-			w.recorded[key] = true
-		}
 	case "Put":
 		key := op.Keys[0]
 		sum := sha256.Sum256(op.Arg.([]byte))
@@ -866,10 +879,13 @@ func mustJSON(v any) string {
 	return string(data)
 }
 
-// saveFailure writes the steps taken as a trace that TestLifecycleTraces
-// replays, into the directory that VMTIER_VERIFY_ARTIFACTS names. Copying
-// the file to testdata/lifecycle keeps the failure as a regression test.
-func (w *lifecycleWorld) saveFailure(kind, seed, main, note string) string {
+// saveFailure writes the steps of a failed run as a trace, into the directory
+// that VMTIER_VERIFY_ARTIFACTS names. Replaying it with VMTIER_MBT_TRACES on
+// the same code shows the failure again. The steps are the ones that the
+// failing code took, so the corrected code may not be able to take them: to
+// keep a simulation failure as a regression, keep its seed
+// (lifecycleRegressionSeeds); a failed model trace can be kept as it is.
+func (w *lifecycleWorld) saveFailure(kind, seed, main, note string, refused *simtest.TraceStep) string {
 	dir := os.Getenv("VMTIER_VERIFY_ARTIFACTS")
 	if dir == "" {
 		return "(set VMTIER_VERIFY_ARTIFACTS to a directory to keep the failing trace)"
@@ -877,7 +893,11 @@ func (w *lifecycleWorld) saveFailure(kind, seed, main, note string) string {
 	name := fmt.Sprintf("%s-%s.json", kind, strings.NewReplacer("/", "-", " ", "-", ":", "-").Replace(seed))
 	path := filepath.Join(dir, name)
 	trace := &simtest.Trace{Spec: lifecycleSpec, Main: main, Source: kind, Seed: seed, Note: note,
-		Params: map[string]int{"NUM_WINDOWS": w.windows, "BATCH": w.batch}, Steps: w.steps}
+		Params: map[string]int{"NUM_WINDOWS": w.windows, "BATCH": w.batch}, Steps: append([]simtest.TraceStep(nil), w.steps...)}
+	// A step that the code could not take is part of the failure.
+	if refused != nil {
+		trace.Steps = append(trace.Steps, *refused)
+	}
 	if err := simtest.WriteTrace(path, trace); err != nil {
 		return "(could not keep the failing trace: " + err.Error() + ")"
 	}

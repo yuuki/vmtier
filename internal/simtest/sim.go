@@ -45,9 +45,9 @@ const (
 	Fail Outcome = "fail"
 	// Lost performs the call and, if it succeeded, returns ErrLostReply.
 	Lost Outcome = "lost"
-	// Torn stores a prefix of the bytes of a PUT and returns success.
+	// Torn stores damaged bytes for a PUT and returns success.
 	Torn Outcome = "torn"
-	// Partial stores a prefix of the bytes of a PUT and returns ErrInjected.
+	// Partial stores damaged bytes for a PUT and returns ErrInjected.
 	Partial Outcome = "partial"
 )
 
@@ -109,6 +109,10 @@ type task struct {
 // Sim schedules tasks. Its methods are for the test's goroutine, inside the
 // synctest bubble that also started every task.
 type Sim struct {
+	// FlipDamage makes the next damaged uploads keep their length and
+	// change one byte, instead of storing the first half.
+	FlipDamage bool
+
 	mu    sync.Mutex
 	tasks map[string]*task
 	log   []Op
@@ -253,6 +257,10 @@ func (s *Sim) enter(ctx context.Context, name string, op *Op) (Outcome, error) {
 	if t.dead {
 		s.mu.Unlock()
 		return "", ErrCrashed
+	}
+	if t.pending != nil {
+		s.mu.Unlock()
+		panic("simtest: task " + name + " makes two calls at once: " + t.pending.Name + " and " + op.Name)
 	}
 	op.Task = name
 	t.pending = op

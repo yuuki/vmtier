@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -32,13 +33,20 @@ func TestLifecycleTraces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A directory that was asked for and holds nothing must not pass.
+		if len(files) == 0 {
+			t.Fatalf("no trace file in %s", dir)
+		}
 		for _, file := range files {
 			trace, err := simtest.ReadTrace(file)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if trace.Spec != lifecycleSpec {
-				continue
+				t.Fatalf("%s is a trace of %s, not of %s", file, trace.Spec, lifecycleSpec)
+			}
+			if trace.Params["NUM_WINDOWS"] < 1 || trace.Params["BATCH"] < 1 {
+				t.Fatalf("%s does not give NUM_WINDOWS and BATCH", file)
 			}
 			replayed++
 			t.Run(filepath.Base(file), func(t *testing.T) {
@@ -63,15 +71,22 @@ func replayLifecycleTrace(t *testing.T, file string, trace *simtest.Trace) {
 	reproduce := fmt.Sprintf("VMTIER_MBT_TRACES=%s go test -mod=vendor ./internal/archive -run 'TestLifecycleTraces/%s$' -count=1", filepath.Dir(abs), filepath.Base(file))
 	fail := func(i int, step simtest.TraceStep, v *violation, expected any) {
 		t.Helper()
-		kept := w.saveFailure("mbt", filepath.Base(file)+"-"+trace.Seed, trace.Main, v.property)
+		// A step that the code refused is not among the steps taken.
+		var refused *simtest.TraceStep
+		if len(w.steps) == i {
+			refused = &step
+		}
+		kept := w.saveFailure("mbt", strings.TrimSuffix(filepath.Base(file), ".json"), trace.Main, v.property, refused)
 		t.Fatal(w.report(failureReport{
 			Kind: "model-based test", Property: v.property, Detail: v.detail,
-			Seed:  fmt.Sprintf("%s (quint run --main %s --seed %s)", trace.Seed, trace.Main, trace.Seed),
+			Seed:  fmt.Sprintf("%s (trace from %s, model instance %s)", trace.Seed, trace.Source, trace.Main),
 			Trace: abs + "; steps taken kept in " + kept, Step: i + 1, StepText: step.String(),
 			Expected: expected, Observed: w.observe(), Reproduce: reproduce,
 		}))
 	}
 	for i, step := range trace.Steps {
+		// Every other step damages an upload without changing its length.
+		w.sim.FlipDamage = i%2 == 1
 		var model lifecycleState
 		if len(step.State) > 0 {
 			if err := json.Unmarshal(step.State, &model); err != nil {

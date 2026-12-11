@@ -61,7 +61,17 @@ func TestLifecycleSimulation(t *testing.T) {
 	if one := os.Getenv("VMTIER_DST_SEED"); one != "" {
 		base, count = envInt(t, "VMTIER_DST_SEED", 0), 1
 	}
+	if count < 1 {
+		t.Fatal("no seed to run")
+	}
+	seeds := make([]int, 0, count+len(lifecycleRegressionSeeds))
 	for seed := base; seed < base+count; seed++ {
+		seeds = append(seeds, seed)
+	}
+	if os.Getenv("VMTIER_DST_SEED") == "" {
+		seeds = append(seeds, lifecycleRegressionSeeds...)
+	}
+	for _, seed := range seeds {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				run := runLifecycleSimulation(t, uint64(seed), steps)
@@ -75,10 +85,16 @@ func TestLifecycleSimulation(t *testing.T) {
 	}
 }
 
-// The same seed must give the same calls, with the same arguments and
-// results, and the same states.
+// lifecycleRegressionSeeds are seeds of runs that once failed. They run with
+// every TestLifecycleSimulation, after the seeds that the environment asks
+// for. Add the seed of a failure here, with what it showed; never remove one.
+var lifecycleRegressionSeeds = []int{}
+
+// The same seed must give the same calls, with the same keys, uploaded
+// bytes, times and results, and the same states. Seeds 1 and 33 include
+// timeouts, 14 crashes.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
-	for _, seed := range []uint64{3, 17, 4242} {
+	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242} {
 		var digests [2]string
 		for i := range digests {
 			synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80).digest })
@@ -138,12 +154,18 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, steps)
 	fail := func(step simtest.TraceStep, v *violation) {
 		t.Helper()
-		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10), "lifecycle", v.property)
+		// The step is among the steps taken unless the code refused it.
+		var refused *simtest.TraceStep
+		number := len(w.steps)
+		if number == 0 || w.steps[number-1].String() != step.String() {
+			refused, number = &step, number+1
+		}
+		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10), "lifecycle", v.property, refused)
 		t.Fatal(w.report(failureReport{
 			Kind: "deterministic simulation", Property: v.property, Detail: v.detail,
 			Seed: fmt.Sprintf("%d (windows=%d batch=%d archivers=%d faults=%d%% crashes=%d%% timeouts=%d%% store outage: %d steps from step %d)",
 				seed, windows, batch, archivers, faultRate, crashRate, timeoutRate, outageSteps, outageFrom),
-			Trace: kept, Step: len(w.steps) + 1, StepText: step.String(), Observed: w.observe(), Reproduce: reproduce,
+			Trace: kept, Step: number, StepText: step.String(), Observed: w.observe(), Reproduce: reproduce,
 		}))
 	}
 
@@ -157,6 +179,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 			t.Fatal(err)
 		}
 		step.State = observed
+		w.steps[len(w.steps)-1].State = observed
 		trace.Steps = append(trace.Steps, step)
 		fmt.Fprintf(digest, "%s %s\n", step, observed)
 	}
@@ -193,6 +216,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 			}
 		}
 		calls := len(w.sim.Log())
+		w.sim.FlipDamage = rng.IntN(2) == 0
 		if v := w.apply(step); v != nil {
 			fail(step, v)
 		}
@@ -204,9 +228,23 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun 
 		}
 		record(step)
 	}
+	// Recovery: with no more faults, the processes must finish the work.
+	for _, step := range w.recoverySteps(archivers) {
+		if v := w.apply(step); v != nil {
+			fail(step, v)
+		}
+		record(step)
+	}
+	if v := w.checkRecovered(); v != nil {
+		fail(simtest.TraceStep{Name: "recovery"}, v)
+	}
 	var faults, crashes, timeouts int
 	for _, op := range w.sim.Log() {
-		fmt.Fprintf(digest, "%s\n", w.describe(op))
+		fmt.Fprintf(digest, "%s %s %d", w.describe(op), op.Keys, op.At)
+		if data, ok := op.Arg.([]byte); ok {
+			fmt.Fprintf(digest, " %x", sha256.Sum256(data))
+		}
+		fmt.Fprintln(digest)
 		switch {
 		case op.Name == "Crash":
 			crashes++
@@ -273,4 +311,81 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 		out = append(out, simtest.TraceStep{Name: "retire"})
 	}
 	return out
+}
+
+// recoverySteps is not a list: the next step depends on the state. It
+// returns an iterator over the steps that finish the work without a fault:
+// every pass in flight ends, every window is archived, and the collector
+// claims every record until the ledger is empty.
+func (w *lifecycleWorld) recoverySteps(archivers int) func(func(int, simtest.TraceStep) bool) {
+	ok := string(simtest.OK)
+	return func(yield func(int, simtest.TraceStep) bool) {
+		n := 0
+		emit := func(step simtest.TraceStep) bool { n++; return yield(n, step) }
+		// Bounded: a process that makes no progress fails checkRecovered.
+		for round := 0; round < 40; round++ {
+			progressed := false
+			for a := 1; a <= archivers; a++ {
+				for pending := w.sim.Pending(archiverTask(a)); pending != nil; pending = w.sim.Pending(archiverTask(a)) {
+					if !emit(simtest.TraceStep{Name: stepNameOf(pending), Who: a, Outcome: ok}) {
+						return
+					}
+					progressed = true
+				}
+			}
+			for pending := w.sim.Pending(collectorTask); pending != nil; pending = w.sim.Pending(collectorTask) {
+				if !emit(simtest.TraceStep{Name: stepNameOf(pending), Outcome: ok}) {
+					return
+				}
+				progressed = true
+			}
+			state := w.observe()
+			switch {
+			case state.Coverage < w.windows:
+				if !emit(simtest.TraceStep{Name: "archLoad", Who: 1, Outcome: ok}) {
+					return
+				}
+				progressed = true
+			case len(state.Ledger) > 0:
+				// The newest pending or retired record: the claim takes
+				// every key, up to its batch.
+				upto := 0
+				for _, group := range state.Order {
+					for _, k := range group {
+						if state.Ledger[strconv.Itoa(k)] != "Deleting" {
+							upto = k
+						}
+					}
+				}
+				if !emit(simtest.TraceStep{Name: "gcClaim", Upto: upto, Outcome: ok}) {
+					return
+				}
+				progressed = true
+			}
+			if !progressed {
+				return
+			}
+		}
+	}
+}
+
+// checkRecovered checks, after the recovery, that every window is published
+// (L-ARCH-1) and that the ledger is empty and nothing is stored but
+// published objects and strays (L-GC-1). It is a test of these runs; no
+// tool checks the two properties in general.
+func (w *lifecycleWorld) checkRecovered() *violation {
+	state := w.observe()
+	if state.Coverage != w.windows {
+		return violates(propWindowsArePublished, "after the recovery %d of %d windows are published", state.Coverage, w.windows)
+	}
+	if len(state.Ledger) != 0 {
+		return violates(propOrphansAreCollected, "after the recovery the ledger still holds %v", state.Ledger)
+	}
+	published := w.publishedKeys()
+	for _, key := range storedObjects(w.t, w.blobDir) {
+		if !published[key] && !w.strays[key] {
+			return violates(propOrphansAreCollected, "after the recovery the unpublished object %s (key %d) is still stored", key, w.modelKey[key])
+		}
+	}
+	return nil
 }
