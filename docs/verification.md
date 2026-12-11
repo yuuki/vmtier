@@ -32,7 +32,9 @@ which does not meet the stated checks is not accepted.
 
 This table describes the state before the path below. Compaction and
 backfill joined the path later
-([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md));
+([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)),
+and multipart uploads after them
+([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md));
 they are still in the TLA+ model too.
 
 The gap was the link between model and code on the write path. Every model
@@ -68,7 +70,8 @@ PublishedObjectsDurable**: every object that a published window references
 exists and holds the verified bytes. The properties S-OBJ-2, S-OBJ-3, S-GC-1,
 S-COV-1 and S-COV-2 ride the same path, with compaction and backfill
 S-COV-3 WindowsAppendOnly and S-COV-4 ReplacementsKeepSamples, and with
-multipart uploads S-OBJ-5 MultipartUploadsAccounted.
+multipart uploads S-OBJ-5 MultipartUploadsAccounted and S-OBJ-6
+CollectedUploadsLeaveNothing.
 
 1. **Model.** [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) has one step
    for every call of the code on the catalog or the object store, each with
@@ -244,7 +247,7 @@ regression test.
 
 | Command | What it runs | Needs |
 | --- | --- | --- |
-| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, the determinism check, the crash tests | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
+| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, 2 seeds on the S3 endpoint (1 under the race detector), the determinism check, the crash tests | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
 | `make test-mbt` | Fresh traces of eight model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the three with compaction and backfill and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones | Go, Node.js 20+ |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each, and a twentieth as many seeds on the S3 endpoint | Go |
@@ -253,7 +256,7 @@ regression test.
 | `make test-quint QUINT_SPEC=lifecycle.qnt` | The model's checks | Node.js 20+, Java 17+ |
 | `make test-veil` | The inductive invariant | elan |
 | `make verify` | `test-properties`, `test-mbt`, `test-trace-validation`, `test-mutation` | all of the above but Java and elan |
-| `make verify-deep` | The same with 1,000 traces per instance, 5,000 seeds of 120 steps, 20 validated runs | the same |
+| `make verify-deep` | The same with 1,000 traces per instance (333 for the two with multipart uploads), 5,000 seeds of 120 steps and 250 seeds on the S3 endpoint, and the runs of 20 seeds validated (41 runs) | the same |
 
 One seed: `VMTIER_DST_SEED=7 go test ./internal/archive -run 'TestLifecycleSimulation$'`
 (`TestLifecycleSimulationMultipart$` for the run on the S3 endpoint).
@@ -276,7 +279,7 @@ must catch.
 
 The model-based suite of this run replays only the kept traces, and the
 simulation suite runs the 40 fixed seeds, each once without and once with
-compaction and backfill. A third suite runs 12 fixed seeds of the simulation
+compaction and backfill. A third suite runs 12 fixed seeds (23 to 34) of the simulation
 on the S3 endpoint; it is slow, so it runs only on the mutants that expect a
 detection of it (the last table of this section).
 
@@ -314,19 +317,23 @@ detection of it (the last table of this section).
 | `backfill-exports-first-base-window` | A backfill of a compacted span exports only its first base window. | none | must name R-LIFE-1: does | must name L-REPL-1: does |
 | `replace-records-superseded-pending` | A replacement records the superseded keys as pending instead of retired. | none | must name S-OBJ-3: does | must name S-OBJ-3: does |
 
-The mutants of multipart uploads. The simulation of the first two columns
-has no multipart upload and passes on each of them, with nothing required.
+The mutants of multipart uploads. The simulation suite of the table above
+runs on the directory store, which has no multipart upload: it passes on
+each of these mutants, and nothing is required of it.
 
 | Mutant | Defect | Model variant | Model-based test | Simulation on the S3 endpoint |
 | --- | --- | --- | --- | --- |
 | `multipart-parts-before-record` | `putMultipart` uploads the parts without the record of the upload ID in the ledger. | `lifecycle_multipart_unrecorded` | must name R-LIFE-1: does | must name S-OBJ-5: does |
 | `record-upload-on-claimed-key` | `RecordMultipartUpload` accepts a key that the collector has claimed. The claim returned no upload ID for it, so the collector deletes and forgets the key without an abort. | `lifecycle_multipart_record_claimed` | must name R-LIFE-1: does | must name S-OBJ-5: does |
 | `collector-skips-abort` | The collector deletes the object of a claimed key and forgets the key without the abort of its recorded upload. | `lifecycle_multipart_no_abort` | must name R-LIFE-1: does | must name S-OBJ-5: does |
+| `collector-deletes-before-abort` | The collector deletes the object of a claimed key before it aborts the recorded upload. | `lifecycle_multipart_delete_first` | must name R-LIFE-1: does | must name S-OBJ-6: does |
+| `collector-ignores-abort-error` | The collector treats a failed abort of a recorded upload as done. | none | must name R-LIFE-1: does | must name S-OBJ-5: does |
+| `defer-clears-upload-id` | `DeferClaimedObjects` clears the upload ID of a key whose abort or deletion failed. | none | passes (nothing required) | must name S-OBJ-5: does |
 | `multipart-no-abort-after-error` | `putMultipart` returns the error of a failed request without the abort of its upload. | none | must name R-LIFE-1: does | not run (nothing required) |
 | `multipart-swallows-completion-error` | `putMultipart` ignores the error of the completion and reports the upload as stored. | none | must name R-LIFE-1: does | not run (nothing required) |
 | `multipart-repeats-first-part` | `putMultipart` sends the first bytes of the object as every part. | none | must name R-LIFE-1: does | not run (nothing required); it fails and names L-ARCH-1 after 219 s, because every attempt of every run then fails |
 
-All 37 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 40 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -347,6 +354,21 @@ How to read the table:
   `backfill-changes-bounds` needs, was not reached either before every seed
   had a run with compaction under faults; now the simulation detects that
   mutant, and the manifest requires it.
+- The model-based column of the multipart mutants says nothing about
+  S-OBJ-5 in the Go tests: with the check of S-OBJ-5 removed from the test
+  code, the replay still fails at R-LIFE-1. Only the suite on the S3
+  endpoint needs that check (a reviewer removed it: two of three required
+  detections then named L-GC-1 and one mutant passed).
+- The seeds of the suite on the S3 endpoint were chosen after a review: in
+  seeds 1 to 12 no abort of the collector failed while an upload held
+  parts, and `collector-ignores-abort-error` and `defer-clears-upload-id`
+  passed. Seeds 23 to 34 have three such aborts and a completion between
+  the collector's two calls. `make test-dst` with its default runs seeds 1
+  to 20 there, so it does not detect these two mutants; the kept trace of
+  the witness `NeverCollectorAbortFailed` detects the first.
+- `defer-clears-upload-id` passes the replay of the kept traces: the trace
+  of `NeverAbortedOnSecondPass` does not go through a deferral that takes
+  effect.
 - `multipart-no-abort-after-error` and `multipart-swallows-completion-error`
   break no safety property: the collector aborts the upload that the client
   left, and the read back stops an attempt whose completion failed. Only the
@@ -415,7 +437,7 @@ no lease; the code runs against them, which it does not against TLA+.
 | `VmtierPublication_BackfillReplay.cfg` | pass | `lifecycle_backfill`: `Safety`, with the witness `NeverBackfillRerunAfterLostReply` | In part, as for `CompactReplay.cfg`; one window instead of two |
 | `VmtierPublication_BackfillSpan.cfg` | pass | `lifecycle_replace` and `lifecycle_backfill_span`: `Safety` | In part: two publications, their compaction and a backfill of the span, without retirement. The TLA+ configuration also has a lost reply, an attempt abandoned at any point and a collector without a bound on its claims; the Quint instances have no fault and no crash, and one claim or none. A backfill of a span after an interrupted replacement or a lost reply is in no Quint instance |
 | `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | `lifecycle_multipart_unrecorded`: `MultipartUploadsAccounted` violated | Yes: parts uploaded without the record of the upload ID are parts that no ledger record names |
-| `VmtierPublication_Multipart.cfg` | pass | `lifecycle_multipart`: `Safety` | In part: a multipart upload against the collector, crashes and Cold retention. The TLA+ configuration has two archivers under a lease and two windows; the Quint instance has one archiver and one window, and in addition failed and lost requests, a damaged completion and an abort that fails |
+| `VmtierPublication_Multipart.cfg` | pass | `lifecycle_multipart`: `Safety` | In part: a multipart upload against the collector, crashes and Cold retention. The TLA+ configuration has two archivers under a lease and two windows, a collector without a bound on its claims and an attempt abandoned at any point; the Quint instance has one archiver and one window, two claims, one crash and two faults, and in addition failed and lost requests, a damaged completion and an abort that fails. In TLA+ an attempt uploads its one object either in parts or with one PUT; in Quint the index is always uploaded in parts and the payload never |
 | `VmtierPublication_MultipartCompact.cfg` | pass | `lifecycle_multipart_compact`: `Safety` | In part: multipart uploads of the archiver and of the compactor, with one fault (a lost reply among them), one crash and one claim. The TLA+ configuration has three attempts under a lease and no collector |
 
 The properties of the TLA+ model for these subjects:
@@ -426,12 +448,14 @@ The properties of the TLA+ model for these subjects:
 | `GenerationCounts` (a lower bound with compaction) | `GenerationCounts` (an equality: publications plus replacements) |
 | `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (an invariant over a history variable that every step sets; as strong for the model's steps, see the model's comment). It does not cover the generation and the fencing token of a window row, which the Quint window does not have |
 | `ReferencedObjectsImmutable` (a property of every step) | Not stated. `PublishedObjectsDurable` holds in every state, so a published object is good in every state in which it is published; the step property is still only in TLA+ (S-OBJ-4) |
-| `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload and no failed request; the Quint model has one step for each of two parts, and each request can fail or lose its reply |
+| `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the Quint model has one step for each of two parts, and each request can fail or lose its reply |
 | `MonotoneFencing`, `TokensUnique` | Not stated: no lease |
 
-Six variants of the Quint model have no TLA+ configuration:
+Seven variants of the Quint model have no TLA+ configuration:
 `lifecycle_multipart_record_claimed` and `lifecycle_multipart_no_abort`
-(`MultipartUploadsAccounted`),
+(`MultipartUploadsAccounted`), `lifecycle_multipart_delete_first`
+(`CollectedUploadsLeaveNothing`, a property that the TLA+ model does not
+state),
 `lifecycle_replace_keeps_records` (`PublishedKeysUnrecorded`),
 `lifecycle_backfill_changes_bounds` (`WindowsAppendOnly`,
 `CoverageContiguous`), `lifecycle_compact_stale_sources`
@@ -472,6 +496,14 @@ in the `mvp` CI job.
   keys, the uploaded bytes, the virtual times, the results and the states.
   It cannot show the same for every seed, and it does not compare the
   arguments of catalog calls beyond the keys.
+- **What a set of runs must reach.** A run that commits no compaction, or
+  meets no multipart upload, checks nothing about them. The simulation
+  fails when 20 or more runs with compaction and backfill commit no
+  replacement before their recovery, and when 20 or more runs on the S3
+  endpoint have no completed upload, no abort by a client or no abort by the
+  collector of an upload that held parts. Fewer runs are not judged: the
+  unit tests (2 runs on the S3 endpoint), the mutation suite (12) and trace
+  validation (1) are below the threshold; `make test-dst` (20) is at it.
 - **A fixed seed alone is not what makes this deterministic.** The seed
   decides the schedule because the test, not the runtime, decides which
   process makes the next call and what it returns.
@@ -488,7 +520,7 @@ The cost of a check decides where it runs. The measured times are under
 | | Model checking of every Quint model and the TLA+ model; Lean proofs | `quint`, `tla`, `lean` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |
 | | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 7 validated runs, all mutants | `verify` |
-| Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number; 20 validated runs; all mutants | `verify` (`make verify-deep`) |
+| Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, and 250 seeds on the S3 endpoint; the runs of 20 seeds validated (41 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
@@ -503,10 +535,17 @@ minutes for `make verify MBT_TRACES=300`, 2,000 simulation seeds and the same
 model checks. From the times of the pull request jobs (24 min and 14 min) and
 of the simulation it should take about 50 minutes; it has not run with these
 checks, and its limit may have to be raised before the next release. The
-checks of multipart uploads add about 4.5 minutes to the model checks and
+checks of multipart uploads add about 5 minutes to the model checks and
 about 4 minutes to `make verify` on the machine of the
 [results](#results), and the nine new witnesses are checked by their kept
-traces.
+traces. The release job also runs 100 seeds on the S3 endpoint (372 s on
+that machine) and 200 traces of the two multipart instances instead of 40.
+With these additions the estimate for it is above its limit of 60 minutes:
+whoever cuts the next release must raise that limit or split the job. The
+weekly `verify-deep` run (limit 120 minutes) gains 250 runs of 120 steps on
+the S3 endpoint and 666 multipart traces; it has not run with them, and no
+time was measured for it. The changes that added these checks do not edit
+the workflows.
 
 A failed `verify` job uploads `.cache/verify/failures/` (the steps of each
 failed run), `.cache/verify/dst-traces/` (the recorded runs that the model
@@ -546,8 +585,13 @@ test-properties`.
 
 ## Results
 
-Measured on the code of the commit that last changed this section, on a
-four-core machine. Times are wall-clock.
+All measurements are from one four-core machine, and times are wall-clock.
+The first part is the measurement of the change that added compaction and
+backfill; it was not repeated as a whole afterwards.
+[Multipart uploads](#multipart-uploads) below is the measurement of the
+change that added them, and says what changed in the numbers of this part.
+
+### Compaction and backfill
 
 | Check | Result | Time |
 | --- | --- | --- |
@@ -566,38 +610,6 @@ four-core machine. Times are wall-clock.
 Several of these ran while other checks used the machine, so the times are
 upper bounds for it. `make test-mbt MBT_TRACES=1000` and `make verify-deep`
 were not run for this change.
-
-### Multipart uploads
-
-The rows above are the measurements of the change that added compaction and
-backfill. These are the measurements of the change that added multipart
-uploads ([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md)),
-on the same machine. The checks of the table above were run again and gave
-the same results where the row below does not say otherwise.
-
-| Check | Result | Time |
-| --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 75 of 75 checks as expected. The nine instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_multipart` 842,309 distinct states; `lifecycle_multipart_compact` 470,069. 41 witnesses reached (the 9 new ones by their kept traces); 21 violation checks each caught by their property, `MultipartUploadsAccounted` for the 3 new ones | 41.5 min while a simulation ran beside it; the new checks take 4.5 min of it |
-| `go test ./internal/archive -run '^TestLifecycle'` | 41 kept traces, 40 simulation seeds in both forms, 2 seeds on the S3 endpoint, determinism for 9 seeds in both forms and for one on the S3 endpoint, 7 crash points: pass | 37 s |
-| `go test -race ./internal/archive ./internal/simtest` | pass, with 1 seed on the S3 endpoint | 206 s for `internal/archive` (the limit of `go test` for one package is 10 min) |
-| `make test-mbt` (seed `0x5eed`) | 400 fresh traces of eight instances and the 41 kept ones replayed: no difference from the model. Of the 40 traces of the two instances with multipart uploads (40 distinct step sequences, 1,451 steps), 23 publish a window whose index was uploaded in parts, 12 have an abort by the client, 3 an abort by the collector, 9 a request of an upload that fails, and 1 commits a compaction | 46 s for the replay |
-| `make test-dst` (400 seeds of 60 steps in both forms, and 20 seeds on the S3 endpoint) | no property violated; every run recovers | 253 s |
-| `TestLifecycleSimulationMultipart` with `VMTIER_DST_SEEDS=2000` (100 runs) | no property violated; every run recovers. Before the recoveries: 294 uploads completed, 224 aborted by their client, 132 aborted by the collector (76 of them held parts), 178 requests or records refused because the collector had the key or had aborted the upload, and 12 compactions or backfills committed | 372 s |
-| `make test-trace-validation` (3 seeds: 6 runs and 1 run on the S3 endpoint) | every run, its recovery included, is an execution of the model and keeps the model's invariants; the run on the S3 endpoint has 261 steps | within the 1,004 s of `make verify` below |
-| `scripts/spectrace.py validate` of the runs of seeds 3 to 8 on the S3 endpoint | 6 of 6 runs are executions of the model (153 to 230 steps; they were recorded when a run had half its present steps) | 5 min |
-| `make test-mutation` | 37 of 37 mutants detected through the named property | 1,282 s of suite time, two mutants at a time |
-| `make verify` | the four parts pass | 1,004 s |
-| `make test-properties` | 32 properties, 14 assumptions: every reference exists | under 1 s |
-
-`make test-veil`, `make verify-deep` and `make test-dst DST_SEEDS=2000
-DST_STEPS=120` were not run for this change.
-
-No defect was found in the code. The first runs on the S3 endpoint failed
-for a defect of the test code: the simulated timeout did not expect that the
-abort of a multipart upload outlives the deadline of its attempt. The race
-detector then showed that the tests of the package took more than ten
-minutes, the limit of `go test`, so the unit tests run one seed on the S3
-endpoint under the race detector and two without it.
 
 In the 40 fixed simulation seeds (80 runs): 9,928 steps; 785 calls failed,
 lost their reply or stored a damaged upload; 66 calls timed out; 158
@@ -662,6 +674,66 @@ progress; and two witnesses that did not show what their names say.
 simulation seeds (2,000 instead of 5,000) and without the 1,000 traces for
 each instance.
 
+### Multipart uploads
+
+These are the measurements of the change that added multipart
+uploads ([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md)),
+on the same machine. The checks of the table above were run again and gave
+the same results where the row below does not say otherwise.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 75 of 75 checks as expected. The nine instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_multipart` 842,309 distinct states; `lifecycle_multipart_compact` 470,069. 41 witnesses reached (the 9 new ones by their kept traces); 21 violation checks each caught by their property, `MultipartUploadsAccounted` for the 3 new ones | 41.5 min while a simulation ran beside it; the new checks take 4.5 min of it |
+| `go test ./internal/archive -run '^TestLifecycle'` | 41 kept traces, 40 simulation seeds in both forms, 2 seeds on the S3 endpoint, determinism for 9 seeds in both forms and for one on the S3 endpoint, 7 crash points: pass | 37 s |
+| `go test -race ./internal/archive ./internal/simtest` | pass, with 1 seed on the S3 endpoint | 206 s for `internal/archive` (the limit of `go test` for one package is 10 min) |
+| `make test-mbt` (seed `0x5eed`) | 400 fresh traces of eight instances and the 41 kept ones replayed: no difference from the model. Of the 40 traces of the two instances with multipart uploads (40 distinct step sequences, 1,451 steps), 23 publish a window whose index was uploaded in parts, 12 have an abort by the client, 3 an abort by the collector, 9 a request of an upload that fails, and 1 commits a compaction | 46 s for the replay |
+| `make test-dst` (400 seeds of 60 steps in both forms, and 20 seeds on the S3 endpoint) | no property violated; every run recovers | 253 s |
+| `TestLifecycleSimulationMultipart` with `VMTIER_DST_SEEDS=2000` (100 runs) | no property violated; every run recovers. Before the recoveries: 294 uploads completed, 224 aborted by their client, 132 aborted by the collector (76 of them held parts), 178 requests or records refused because the collector had the key or had aborted the upload, and 12 compactions or backfills committed | 372 s |
+| `make test-trace-validation` (3 seeds: 6 runs and 1 run on the S3 endpoint) | every run, its recovery included, is an execution of the model and keeps the model's invariants; the run on the S3 endpoint has 261 steps | within the 1,004 s of `make verify` below |
+| `scripts/spectrace.py validate` of the runs of seeds 3 to 8 on the S3 endpoint | 6 of 6 runs are executions of the model (153 to 230 steps; they were recorded when a run had half its present steps) | 5 min |
+| `make test-mutation` | 37 of 37 mutants detected through the named property | the suites took 1,282 s in sum; two mutants run at a time, and the wall-clock time is within the 1,004 s of `make verify` below |
+| `make verify` | the four parts pass | 1,004 s |
+| `make test-properties` | 32 properties, 14 assumptions: every reference exists | under 1 s |
+
+`make test-veil`, `make verify-deep` and `make test-dst DST_SEEDS=2000
+DST_STEPS=120` were not run for the change that added multipart uploads.
+
+Three reviewers without the author's context then attacked the test code,
+the model and scripts, and the documents of this change. One applied 23
+defects to the code of the multipart path; 10 passed a suite that should
+have failed. What was corrected:
+
+- A collector that deletes before it aborts passed the simulation, because
+  the test counted the object that a completion then stores as a late
+  orphan. S-OBJ-6 CollectedUploadsLeaveNothing is new, in the model (with a
+  variant) and in the tests, with a mutant.
+- No kept trace and none of the 12 seeds of the mutation suite had a failed
+  abort of the collector. Two witnesses, two mutants and other seeds for the
+  suite.
+- The simulated clients had no key prefix, so an abort that drops the prefix
+  passed; they have one now. An abort made with a context that had already
+  ended passed; the endpoint now sends no such abort, and the simulated
+  timeout requires the abort.
+- The registry accepted S-OBJ-5 as model-checked through instances without
+  multipart uploads, and as simulated through the simulation without them;
+  `scripts/spectrace.py validate` accepted an `mpu` field that was not
+  numbers. Each is closed, with a test.
+- Four witnesses were weaker than their comments, and several statements of
+  this page were stale.
+
+Still passing, and not corrected: a skipped read back of a multipart index
+(the 12 seeds have one damaged completion and it is not published; the
+replay of the kept traces detects the mutant), the `upload_id IS NULL` guard
+of `RecordMultipartUpload` (one upload for each key here), and defects that
+need a retry of the client.
+
+No defect was found in the code by the checks of multipart uploads. The first runs on the S3 endpoint failed
+for a defect of the test code: the simulated timeout did not expect that the
+abort of a multipart upload outlives the deadline of its attempt. The race
+detector then showed that the tests of the package took more than ten
+minutes, the limit of `go test`, so the unit tests run one seed on the S3
+endpoint under the race detector and two without it.
+
 ## Limits
 
 ### Trusted, not checked
@@ -697,8 +769,16 @@ each instance.
   the index is uploaded in parts, always in two; the payload is one PUT. An
   upload without a part is outside S-OBJ-5: one stays after a creation whose
   reply was lost, or after a failed record of the upload ID whose abort
-  failed too, and vmtier never aborts it (the witness `NeverEmptyUploadLeft`;
-  [operations](operations.md) names the bucket lifecycle rule for it). The
+  failed too, or after a process that stopped before the record, and vmtier
+  never aborts it (the witness `NeverEmptyUploadLeft`;
+  [operations](operations.md) names the bucket lifecycle rule for it, in
+  its paragraph on garbage collection). No model instance has a multipart
+  upload of the backfiller, and none has a multipart compaction with
+  retirement: those steps are reached only by the simulation on the S3
+  endpoint and its validated runs, so they are tested and not model-checked.
+  A real process is never killed during a multipart upload: the crash tests
+  run on the directory store. Upload IDs in the ledger of a restored or
+  migrated catalog are not on the path. The
   abort that follows a failed request has a deadline of five seconds in the
   client and none in the tests. The PostgreSQL ledger's record of an upload
   ID is not on the path.
@@ -770,17 +850,18 @@ each instance.
   generation check alone, the coverage check alone, the digest comparison of
   a replayed publication, and the claim's refusal of a published key can each
   be removed without failing the path. The catalog's unit tests detect each.
-- **Faults that are never injected.** The source never fails or disagrees
+- **Faults that are never injected.** A part of a multipart upload never
+  stores damaged bytes (a completion and a PUT do). The source never fails or disagrees
   with the export. A retirement never fails or loses its reply. Reading the
   catalog (`archLoad`, `compLoad`, `compSelect`, `bfLoad`, `bfSelect`) and
   reading a source object fail but never lose a reply or return damaged
   bytes.
 - **Sampling.** The model-based traces are samples of Quint's random
-  simulator from six small instances (at most four attempts, two faults
+  simulator from eight small instances (at most four attempts, two faults
   and one crash); they are not coverage-guided, and rare outcomes are thin
   (in 60 traces of the main instance: four torn uploads and one partial).
-  The traces of the three instances with compaction and backfill, and every
-  kept trace, are sampled with `sampleStep`, which takes seven steps in
+  The traces of the three instances with compaction and backfill and of the
+  two with multipart uploads, and every kept trace, are sampled with `sampleStep`, which takes seven steps in
   eight from a list of calls that succeed and a few chosen faults (a lost
   commit, a failed record, a damaged upload, a retirement under a
   compaction): they reach deep situations and under-sample other faults.
@@ -800,7 +881,9 @@ each instance.
   does not run `cold.Reader` yet.
 - **Timeouts of single requests.** The simulation passes the deadline of a
   whole attempt. It has no per-request timeout and no retry inside the
-  store client, because the directory store has none.
+  store client: the directory store has none, and on the S3 endpoint the
+  client's request timeout is set so that no step reaches it and the client
+  makes one attempt.
 - **Liveness.** No model states fairness. L-ARCH-1 and L-GC-1 are tested by
   the recovery that ends each simulated run and by the crash tests; L-READ-1
   is unverified.
@@ -812,9 +895,9 @@ each instance.
   bucket; one late sample). The Veil model removes the bounds for its
   relational abstraction only, and nothing checks that this abstraction
   covers the Quint model: a change to `lifecycle.qnt` does not fail `make
-  test-veil`. The Veil model has no compaction and no backfill: its steps are
-  the ones of the model before ADR 0025, and S-COV-3 and S-COV-4 are not in
-  its invariant.
+  test-veil`. The Veil model has no compaction, no backfill and no multipart
+  upload: its steps are the ones of the model before ADR 0025, and S-COV-3,
+  S-COV-4, S-OBJ-5 and S-OBJ-6 are not in its invariant.
 - **Platforms.** The tests run on Linux with cgo (SQLite, `flock`).
 
 ### Residual risks
@@ -825,7 +908,8 @@ each instance.
 - A defect of the PostgreSQL catalog that the SQLite catalog does not share.
 - A storage provider that violates A-STORE-1 (returns other bytes as a
   success for a fresh key): the read back and the checksums are the only
-  defense, and they are tested with the directory store and Moto only.
+  defense, and they are tested with the directory store, the S3 endpoint of the tests and
+  Moto only.
 - Power loss, a torn SQLite page, or a file system that acknowledges an fsync
   it did not perform.
 - A wrong abstraction function or step mapping that hides a difference. The

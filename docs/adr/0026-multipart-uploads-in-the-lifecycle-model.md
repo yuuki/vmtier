@@ -55,7 +55,8 @@ is decided in `objectstore.S3`, which the path did not run.
   state of the endpoint after it is the state after an abort in time. A
   simulated timeout fails a waiting abort, as it fails every other call.
 - **Variants and mutants.** Three variants must violate
-  `MultipartUploadsAccounted`: parts without the record of the upload ID (as
+  `MultipartUploadsAccounted` (a fourth, added after review, violates
+  `CollectedUploadsLeaveNothing`, see the consequences): parts without the record of the upload ID (as
   `VmtierPublication_MultipartUnrecorded.cfg`), an upload ID recorded on a key
   that the collector has claimed, and a collector that deletes without the
   abort. Each has a mutant of the Go code; three more mutants have no model
@@ -77,7 +78,7 @@ is decided in `objectstore.S3`, which the path did not run.
 | A real S3 server (MinIO) under the simulation | Its requests cross a real network, which the virtual clock and the scheduler do not control; `scripts/e2e*.py` already run against one |
 | Multipart upload of the payload, or of both objects | See "One object, two parts"; both objects would double the steps of every attempt in the model |
 | A multipart run for every seed of the simulation | 400 seeds would take about 25 minutes more, and the 40 seeds of the unit tests about 25 minutes under the race detector |
-| Remove the TLA+ multipart steps now | The user decides the removal after review |
+| Remove the TLA+ multipart steps now | A separate decision, to be taken when this stage is reviewed |
 
 ## Consequences
 
@@ -90,7 +91,19 @@ when the reply of a creation is lost, or when the record of the upload ID
 fails and the abort fails too: the client then knows no upload ID that the
 catalog holds, and nothing in vmtier aborts it. The model has a witness for
 it (`NeverEmptyUploadLeft`), and `docs/operations.md` already names the
-remedy, a bucket lifecycle rule for incomplete uploads.
+remedy in its paragraph on garbage collection, a bucket lifecycle rule
+scoped to `AbortIncompleteMultipartUpload`. A process that stops between
+the creation and the record leaves one too.
+
+An adversarial review of the model found that no property required the
+collector to abort before it deletes: with the other order, a completion
+between the two calls stores the object again, and the collector forgets the
+key. S-OBJ-6 CollectedUploadsLeaveNothing now states it, with a variant
+(`lifecycle_multipart_delete_first`) and a mutant.
+
+No model instance has a multipart upload of the backfiller, and none has a
+multipart compaction with retirement. The simulation on the S3 endpoint
+reaches those steps, so they are tested and not model-checked.
 
 The S3 endpoint of the tests is a model of S3 written for this path
 (assumption A-STORE-3). It accepts no part after an abort; a provider that

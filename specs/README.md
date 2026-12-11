@@ -90,7 +90,7 @@ backfill run in separate small instances (`lifecycle_compact`,
 `lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
 the main instance keeps its size. `make test-quint` runs each check on a copy
 of the file with the modules of its instance only, and checks the witnesses
-of these instances by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
+of these instances and of the two with multipart uploads by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
 history variable here; the model says why it is as strong. Unlike the other
 models, this one is also a test model: `scripts/spectrace.py` turns its traces
 into schedules that `TestLifecycleTraces` replays against the code.
@@ -194,7 +194,7 @@ future edit of the model, not of the code.
 | lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows and spans partition the range from the retained start to the coverage end; the generation counts the publications and the replacements, each once. |
 | lifecycle | `WindowsAppendOnly`, `ReplacementsKeepSamples` | A published window leaves only by retirement, by a compaction's wider span or by a backfill's window of the same bounds; no replacement loses a stored sample. |
 | lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
-| lifecycle | `MultipartUploadsAccounted` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it. |
+| lifecycle | `MultipartUploadsAccounted`, `CollectedUploadsLeaveNothing` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it; once the collector forgot the key of an upload, no object is stored under it. |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
 | s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
@@ -437,7 +437,9 @@ Not verified:
   pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
   the PostgreSQL lease (the TLA+ model has it), a multipart upload of the
   payload or of more than two parts, a part that S3 accepts after an abort,
-  the retries of the S3 client, readers (`coldread`), a compaction pass of several spans, a backfill
+  the retries of the S3 client, a multipart upload of the backfiller and a
+  multipart compaction with retirement (no instance has them; the simulation
+  does), readers (`coldread`), a compaction pass of several spans, a backfill
   of several stored windows in one run, and the samples of a window other
   than one late sample for each base window. The age that a key must reach
   before a claim is only an order here: `coldread` checks the timing.
