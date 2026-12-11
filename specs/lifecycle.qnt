@@ -198,6 +198,8 @@ module lifecycle {
   // The collector aborts the recorded upload of a claimed key before it
   // deletes the object.
   const GC_ABORTS: bool
+  // The abort comes before the deletion. The variant deletes first.
+  const ABORT_BEFORE_DELETE: bool
 
   type Obj = Absent | Good | Bad
   type Entry = NoRec | Pending | Retired | Deleting
@@ -654,26 +656,35 @@ module lifecycle {
   // The next claimed key, in the order of the claim.
   def nextKey(g: Gc): Set[int] = g.todo.filter(j => g.todo.forall(i => g.rank.get(j) <= g.rank.get(i)))
 
-  // The key's recorded upload is still to abort (deleteClaimed).
-  def toAbort(g: Gc): Set[int] =
+  // The next key has a recorded upload, and the collector has made neither
+  // of its two calls for the key (deleteClaimed): the first call is next.
+  // `aborted` holds the keys whose first call succeeded.
+  def firstCall(g: Gc): Set[int] =
     if (GC_ABORTS) nextKey(g).filter(k => g.uploads.contains(k) and not(g.aborted.contains(k))) else Set()
+  // The second call of such a key is next.
+  def secondCall(g: Gc): Set[int] =
+    if (GC_ABORTS) nextKey(g).filter(k => g.uploads.contains(k) and g.aborted.contains(k)) else Set()
 
   // AbortMultipartUpload of the next key's recorded upload. An upload that
   // is gone already (completed, or aborted by its client) is no error. After
-  // an error the key waits for the next pass, and its object is not deleted.
+  // an error the key waits for the next pass. The abort is the first call for
+  // the key and the deletion the second; the variant has the other order.
   action gcAbort(o: str): bool = all {
     s.gc.pc == GDeleting,
-    toAbort(s.gc).size() > 0,
+    (if (ABORT_BEFORE_DELETE) firstCall(s.gc) else secondCall(s.gc)).size() > 0,
     allowed(s, o, Set("ok", "fail", "lost")),
     val g = s.gc
-    val k = toAbort(g)
-    val todo = if (o == "ok") g.todo else g.todo.exclude(k)
+    val k = nextKey(g)
+    // The key leaves the pass after its second call, and after an error.
+    val leaves = o != "ok" or not(ABORT_BEFORE_DELETE)
+    val todo = if (leaves) g.todo.exclude(k) else g.todo
     val held = k.filter(j => s.mpu.get(j) > 0)
     s' = stepTo({ ...charge(s, o),
       mpu: s.mpu.keys().mapBy(j => if (k.contains(j) and o != "fail") -1 else s.mpu.get(j)),
       reclaimed: if (o != "fail") s.reclaimed.union(held) else s.reclaimed,
       gc: { ...g, todo: todo, pc: if (todo.size() == 0) GForget else GDeleting,
             aborted: if (o == "ok") g.aborted.union(k) else g.aborted,
+            deleted: if (o == "ok" and not(ABORT_BEFORE_DELETE)) g.deleted.union(k) else g.deleted,
             failed: if (o == "ok") g.failed else g.failed.union(k) },
     }),
     last' = did("gcAbort", 0, o, 0),
@@ -682,15 +693,19 @@ module lifecycle {
   // The collector deletes its claimed keys in the order of the claim.
   action gcDelete(o: str): bool = all {
     s.gc.pc == GDeleting,
-    toAbort(s.gc).size() == 0,
+    (if (ABORT_BEFORE_DELETE) firstCall(s.gc) else secondCall(s.gc)).size() == 0,
     allowed(s, o, Set("ok", "fail", "lost")),
     val g = s.gc
     val k = nextKey(g)
-    val todo = g.todo.exclude(k)
+    // In the variant the deletion is the first call of a key with a recorded
+    // upload: the key stays in the pass for its abort.
+    val stays = o == "ok" and firstCall(g).size() > 0
+    val todo = if (stays) g.todo else g.todo.exclude(k)
     s' = stepTo({ ...charge(s, o),
       objects: s.objects.keys().mapBy(j => if (k.contains(j) and o != "fail") Absent else s.objects.get(j)),
       gc: { ...g, todo: todo, pc: if (todo.size() == 0) GForget else GDeleting,
-            deleted: if (o == "ok") g.deleted.union(k) else g.deleted,
+            aborted: if (stays) g.aborted.union(k) else g.aborted,
+            deleted: if (o == "ok" and not(stays)) g.deleted.union(k) else g.deleted,
             failed: if (o == "ok") g.failed else g.failed.union(k) },
     }),
     last' = did("gcDelete", 0, o, 0),
@@ -1150,6 +1165,11 @@ module lifecycle {
       nondet q = 0.to(3).oneOf()
       all { MULTIPART, q == 0, s.arch.keys().exists(a => s.arch.get(a).pc == APutData), gcClaim(t, "ok") },
       all { MULTIPART, gcAbort("ok") },
+      // An abort of the collector that fails, at one such step in four, and
+      // the claim of the pass after it.
+      nondet q2 = 0.to(3).oneOf()
+      all { MULTIPART, q2 == 0, gcAbort("fail") },
+      all { MULTIPART, s.gc.pc == GIdle, KEYS.exists(k => s.ledger.get(k) == Deleting and s.uploads.contains(k)), gcClaim(0, "ok") },
       gcDelete("ok"), gcForget("ok"), gcDefer("ok"),
     },
     // A retirement under a pass that has selected its sources and read none,
@@ -1211,6 +1231,15 @@ module lifecycle {
   val MultipartUploadsAccounted =
     KEYS.forall(k => s.mpu.get(k) > 0 implies (s.ledger.get(k) != NoRec and s.uploads.contains(k)))
 
+  // S-OBJ-6. The collector leaves no object of an upload that it collected:
+  // the index of an attempt whose key it forgot is absent. The abort comes
+  // before the deletion, so a completion cannot store the object after the
+  // collector deleted it. (A single PUT has no such guard: an upload that
+  // lands after its key was forgotten stays, see NeverStrayAfterForget; the
+  // age that a claim asks for is what prevents it.)
+  val CollectedUploadsLeaveNothing =
+    MULTIPART implies KEYS.forall(k => (k % 2 == 1 and s.forgotten.contains(k)) implies s.objects.get(k) == Absent)
+
   val Safety = and {
     PublishedObjectsDurable,
     PublishedKeysUnrecorded,
@@ -1221,6 +1250,7 @@ module lifecycle {
     WindowsAppendOnly,
     ReplacementsKeepSamples,
     MultipartUploadsAccounted,
+    CollectedUploadsLeaveNothing,
   }
 
   // ---------------------------------------------------------------------------
@@ -1355,12 +1385,23 @@ module lifecycle {
 
   // A window whose index went through a multipart upload is published.
   val NeverMultipartPublished = not(MULTIPART and last.name == "archPublish" and last.outcome == "ok" and s.coverage > 0)
-  // The client aborted its own upload after a part failed.
+  // The client aborted its own upload after a request of the upload or the
+  // record of its upload ID returned an error.
   val NeverClientAborted =
     not(last.name == "archMpAbort" and last.outcome == "ok" and s.crashes == 0 and s.claims == 0 and s.arch.get(last.who).pc == AIdle)
   // The collector aborted an upload that held parts: its process had stopped,
-  // or its own abort had failed.
+  // its own abort had failed, or the claim came while the upload was in
+  // flight.
   val NeverCollectorAbortedParts = s.reclaimed.size() == 0
+  // The collector's abort of an upload that holds parts failed: the key is
+  // not deleted and not forgotten.
+  val NeverCollectorAbortFailed =
+    not(last.name == "gcAbort" and last.outcome == "fail" and KEYS.exists(k => s.mpu.get(k) > 0 and s.gc.failed.contains(k)))
+  // A later pass aborted an upload with parts that an earlier pass had
+  // claimed: the key was deferred with its upload ID.
+  val NeverAbortedOnSecondPass =
+    not(last.name == "gcAbort" and last.outcome == "ok" and s.claims == 2 and s.crashes == 0
+        and s.gc.aborted.exists(k => s.reclaimed.contains(k)) and s.forgotten.size() == 0)
   // The catalog refused to record an upload ID, with nothing injected: the
   // collector had claimed the key.
   val NeverUploadRecordRefused =
@@ -1374,13 +1415,15 @@ module lifecycle {
   // ends with an abort that finds no upload.
   val NeverLostCompletion = not(last.name == "archMpComplete" and last.outcome == "lost")
   // An upload without parts that no process works on and that no ledger
-  // record names: the reply of its creation was lost, or its record and its
-  // abort failed. Nothing in vmtier aborts it (docs/verification.md).
+  // record names: the reply of its creation was lost, its record and its
+  // abort failed, or its process stopped before the record. Nothing in
+  // vmtier aborts it (docs/verification.md).
   val NeverEmptyUploadLeft =
     not(KEYS.exists(k => s.mpu.get(k) == 0 and not(s.uploads.contains(k)))
         and s.arch.keys().forall(a => s.arch.get(a).pc == AIdle) and s.comp.pc == RIdle and s.bf.pc == RIdle)
   // A compaction whose index went through a multipart upload committed.
-  val NeverMultipartCompacted = not(MULTIPART and last.name == "compCommit" and last.outcome == "ok")
+  val NeverMultipartCompacted =
+    not(MULTIPART and last.name == "compCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1))
   val NeverSourceGone =
     not(last.name == "compGet" and last.outcome == "ok" and s.comp.pc == RIdle and s.replacements == 0 and s.start > 0)
 }
@@ -1395,7 +1438,7 @@ module lifecycle_impl {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1409,7 +1452,7 @@ module lifecycle_two_archivers {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1422,7 +1465,7 @@ module lifecycle_batch_one {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1437,7 +1480,7 @@ module lifecycle_no_read_back {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1451,7 +1494,7 @@ module lifecycle_record_after_put {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1465,7 +1508,7 @@ module lifecycle_claim_without_mark {
     CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1480,7 +1523,7 @@ module lifecycle_publish_claimed_keys {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1495,7 +1538,7 @@ module lifecycle_publish_keeps_records {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1508,7 +1551,7 @@ module lifecycle_publish_keeps_records_unchecked {
     CLAIM_MARKS = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1523,7 +1566,7 @@ module lifecycle_no_generation_check {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1537,7 +1580,7 @@ module lifecycle_forget_undeleted {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1551,7 +1594,7 @@ module lifecycle_retire_unrecorded {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1570,7 +1613,7 @@ module lifecycle_compact {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1583,7 +1626,7 @@ module lifecycle_compact_two_faults {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1596,7 +1639,7 @@ module lifecycle_backfill {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1612,7 +1655,7 @@ module lifecycle_replace {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1629,7 +1672,7 @@ module lifecycle_compact_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1643,7 +1686,7 @@ module lifecycle_backfill_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1658,7 +1701,7 @@ module lifecycle_replace_keeps_records {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1673,7 +1716,7 @@ module lifecycle_backfill_changes_bounds {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1688,7 +1731,7 @@ module lifecycle_compact_stale_sources {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1702,7 +1745,7 @@ module lifecycle_replace_uncounted {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1717,7 +1760,7 @@ module lifecycle_compact_three {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1734,7 +1777,7 @@ module lifecycle_backfill_span {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1748,7 +1791,7 @@ module lifecycle_backfill_drops_stored {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
-    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1765,7 +1808,7 @@ module lifecycle_multipart {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1779,12 +1822,12 @@ module lifecycle_multipart_compact {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
-// Parts uploaded without the record of the upload ID: after a crash the
-// upload holds parts that no record names (VmtierPublication_MultipartUnrecorded.cfg).
+// Parts uploaded without the record of the upload ID: from the first part
+// the upload holds parts that no record names (VmtierPublication_MultipartUnrecorded.cfg).
 module lifecycle_multipart_unrecorded {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
@@ -1792,7 +1835,7 @@ module lifecycle_multipart_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = true, RECORD_UPLOAD = false, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true,
+    MULTIPART = true, RECORD_UPLOAD = false, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
@@ -1806,12 +1849,12 @@ module lifecycle_multipart_record_claimed {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = false, GC_ABORTS = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = false, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
   ).*
 }
 
 // A collector that deletes and forgets a claimed key without the abort of
-// its recorded upload: the parts of an attempt that crashed stay.
+// its recorded upload: the parts of the attempt stay.
 module lifecycle_multipart_no_abort {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
@@ -1819,6 +1862,20 @@ module lifecycle_multipart_no_abort {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
-    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = false,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = false, ABORT_BEFORE_DELETE = true,
+  ).*
+}
+
+// A collector that deletes the object before it aborts the recorded upload:
+// a completion between the two calls stores the object again, and the
+// collector forgets the key.
+module lifecycle_multipart_delete_first {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = false,
   ).*
 }
