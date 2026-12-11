@@ -21,6 +21,8 @@ type Catalog struct {
 var (
 	_ catalog.Repository    = (*Catalog)(nil)
 	_ catalog.BatchRetainer = (*Catalog)(nil)
+	_ catalog.Compactor     = (*Catalog)(nil)
+	_ catalog.Backfiller    = (*Catalog)(nil)
 )
 
 // Catalog returns the view of real for the task. Close on the view does
@@ -108,6 +110,37 @@ func (c *Catalog) RetireWindowBatch(ctx context.Context, retention time.Duration
 		return retired{n, n >= limit}, err
 	})
 	return out.n, out.more, err
+}
+
+// CompactWindows is the replacement transaction of a compaction. Its keys are
+// the keys of the new packs.
+func (c *Catalog) CompactWindows(ctx context.Context, comp catalog.Compaction) (uint64, error) {
+	op := &Op{Name: "CompactWindows", Arg: comp}
+	for _, ref := range comp.Packs {
+		op.Keys = append(op.Keys, ref.DataKey, ref.IndexKey)
+	}
+	return call(c.sim, ctx, c.task, op, func() (uint64, error) {
+		real, ok := c.real.(catalog.Compactor)
+		if !ok {
+			return 0, errors.New("simtest: the catalog does not support compaction")
+		}
+		return real.CompactWindows(ctx, comp)
+	})
+}
+
+// BackfillWindow is the replacement transaction of a backfill.
+func (c *Catalog) BackfillWindow(ctx context.Context, b catalog.Backfill) (uint64, error) {
+	op := &Op{Name: "BackfillWindow", Arg: b}
+	for _, ref := range b.Packs {
+		op.Keys = append(op.Keys, ref.DataKey, ref.IndexKey)
+	}
+	return call(c.sim, ctx, c.task, op, func() (uint64, error) {
+		real, ok := c.real.(catalog.Backfiller)
+		if !ok {
+			return 0, errors.New("simtest: the catalog does not support backfill")
+		}
+		return real.BackfillWindow(ctx, b)
+	})
 }
 
 // Close does nothing: the test owns the catalog behind the view.

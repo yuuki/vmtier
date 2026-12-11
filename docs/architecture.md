@@ -34,7 +34,8 @@ with TLC. The Quint models in [`specs/`](../specs/README.md) check the read path
 against retention and garbage collection, the cache, query admission and the S3
 budget; `make test-quint` checks them with Apalache and TLC. One of them,
 `specs/lifecycle.qnt`, models the life cycle of archive objects call by call:
-its traces are replayed against the archiver and the collector, and simulated
+its traces are replayed against the archiver, the collector, the compactor
+and the backfiller, and simulated
 runs of that code under faults and crashes are checked against it
 ([Verification](verification.md)).
 

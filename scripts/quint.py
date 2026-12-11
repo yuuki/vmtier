@@ -20,6 +20,11 @@ Each check runs on one or more backends, which give different guarantees:
                every execution up to the given number of steps.
     tlc        `quint verify --backend tlc`: explicit-state model checking of
                every reachable state of the finite instance.
+    trace      for `reachable` only: Quint replays the kept trace of the
+               witness as an execution of the instance and requires that its
+               final state is the situation. One checked execution proves
+               that the situation is reachable, at a fraction of the cost of
+               a search.
 
 Quint comes from specs/package-lock.json (npm ci). Apalache, which also
 provides the TLC that Quint runs, is a pinned release whose SHA-256 digest is
@@ -47,7 +52,9 @@ import time
 import urllib.request
 
 APALACHE_URL = "https://github.com/apalache-mc/apalache/releases/download/v{version}/apalache.tgz"
-BACKENDS = ("simulate", "apalache", "tlc")
+BACKENDS = ("simulate", "apalache", "tlc", "trace")
+# Where the kept witness traces of a model are, for the backend `trace`.
+KEPT_TRACES = {"lifecycle.qnt": pathlib.Path(__file__).resolve().parent.parent / "internal" / "archive" / "testdata" / "lifecycle"}
 EXPECTATIONS = ("pass", "violation", "reachable")
 STATES_RE = re.compile(r"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found")
 TRACE_RE = re.compile(r"Trace length statistics: max=(\d+), min=(\d+)")
@@ -64,6 +71,7 @@ class Check:
     steps: int
     note: str
     simulate_steps: int = 40
+    simulate_step: str = "step"
 
     @property
     def label(self) -> str:
@@ -94,12 +102,14 @@ def parse_manifest(data: dict) -> list[Check]:
         spec, main = item.get("spec"), item.get("main")
         if not isinstance(spec, str) or not spec.endswith(".qnt") or not isinstance(main, str):
             raise ValueError(f"{where}: spec must be a .qnt file and main a module name")
+        if "trace" in backends and (expect != "reachable" or spec not in KEPT_TRACES):
+            raise ValueError(f"{where}: the backend trace is for a reachable property of a model with kept traces")
         steps = int(item.get("steps", defaults.get("steps", 10)))
         simulate_steps = int(item.get("simulateSteps", defaults.get("simulateSteps", 40)))
         if steps < 1 or simulate_steps < 1:
             raise ValueError(f"{where}: steps and simulateSteps must be positive")
         checks.append(Check(spec, main, tuple(props), expect, backends, steps, item.get("note", ""),
-                            simulate_steps))
+                            simulate_steps, str(item.get("simulateStep", defaults.get("simulateStep", "step")))))
     if not checks:
         raise ValueError("manifest has no checks")
     return checks
@@ -250,12 +260,39 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+MODULE_RE = re.compile(r"^module\s+(\w+)\s*\{", re.M)
+
+
+def isolated(text: str, main: str) -> str:
+    """The text of a model file with only the modules that `main` needs.
+
+    A model file holds one module with the model and one small module for
+    each instance. Quint's work before a check grows with the number of
+    modules in the file: with 27 instances in lifecycle.qnt a check of nine
+    states took 54 seconds, and 12 with only its own two modules. The modules
+    are kept whole and in their order, so the check is of the same model.
+    """
+    starts = [(m.start(), m.group(1)) for m in MODULE_RE.finditer(text)]
+    if main not in [name for _, name in starts]:
+        raise ValueError(f"no module {main}")
+    bodies = {name: text[start:(starts[i + 1][0] if i + 1 < len(starts) else len(text))]
+              for i, (start, name) in enumerate(starts)}
+    needed, todo = set(), [main]
+    while todo:
+        name = todo.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        todo += [other for other in bodies if other not in needed and re.search(r"\b" + re.escape(other) + r"\b", bodies[name])]
+    return text[:starts[0][0]] + "".join(body for name, body in bodies.items() if name in needed)
+
+
 def command(quint: pathlib.Path, backend: str, check: Check, seed: str, samples: int,
-            port: int = 0, apalache_version: str = "") -> list[str]:
+            port: int = 0, apalache_version: str = "", spec: str = "") -> list[str]:
     base = [str(quint)]
     if backend == "simulate":
         cmd = base + ["run", "--backend", "typescript", "--seed", seed, "--max-samples", str(samples),
-                      "--max-steps", str(check.simulate_steps)]
+                      "--max-steps", str(check.simulate_steps), "--step", check.simulate_step]
     else:
         # The pinned Apalache and a private server, also for TLC.
         cmd = base + ["verify", "--apalache-version", apalache_version,
@@ -264,7 +301,7 @@ def command(quint: pathlib.Path, backend: str, check: Check, seed: str, samples:
             cmd += ["--backend", "tlc"]
         else:
             cmd += ["--max-steps", str(check.steps)]
-    cmd += ["--main", check.main, check.spec]
+    cmd += ["--main", check.main, spec or check.spec]
     if len(check.properties) == 1:
         cmd += ["--invariant", check.properties[0]]
     else:
@@ -325,9 +362,29 @@ def main(argv: list[str]) -> int:
         for backend in check.backends:
             if args.backend and backend not in args.backend:
                 continue
-            cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version)
+            if backend == "trace":
+                import spectrace  # scripts/spectrace.py imports this module
+                start = time.monotonic()
+                problem = spectrace.reaches_witness(quint, env, check.spec, check.main, check.properties[0], KEPT_TRACES[check.spec])
+                ran += 1
+                ok = problem is None
+                result = "situation reached (the kept trace is an execution of the instance and ends in it)" if ok else problem
+                print(f"{'ok  ' if ok else 'FAIL'} {check.label}: expected reachable, {result}, {time.monotonic() - start:.1f}s", flush=True)
+                if not ok:
+                    failed.append(f"{check.label} [trace]")
+                continue
+            # The whole file was type-checked above; the check runs on a copy
+            # with the modules of this instance only, next to the file so
+            # that its imports resolve.
+            with tempfile.NamedTemporaryFile("w", dir=specs, prefix=".check-", suffix=".qnt", delete=False) as f:
+                f.write(isolated((specs / check.spec).read_text(), check.main))
+                copy = pathlib.Path(f.name)
+            cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version, copy.name)
             start = time.monotonic()
-            status, output = run(cmd, specs, env, args.timeout)
+            try:
+                status, output = run(cmd, specs, env, args.timeout)
+            finally:
+                copy.unlink()
             seconds = time.monotonic() - start
             ran += 1
             if status is None:

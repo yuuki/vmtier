@@ -5,7 +5,7 @@ import pathlib
 import re
 import unittest
 
-from quint import Check, command, made_progress, outcome_matches, parse_manifest
+from quint import MODULE_RE, Check, command, isolated, made_progress, outcome_matches, parse_manifest
 
 SPECS = pathlib.Path(__file__).resolve().parent.parent / "specs"
 
@@ -40,9 +40,18 @@ class ParseManifestTest(unittest.TestCase):
         for bad in (check(expect="maybe"), check(property=[]), check(property="not a name"),
                     check(expect="violation", property=["A", "B"]), check(backends=["nusmv"]),
                     check(backends=[]), check(expect="violation", backends=["simulate"]),
-                    check(spec="m.tla"), check(steps=0), check(simulateSteps=0), {"checks": []}):
+                    check(spec="m.tla"), check(steps=0), check(simulateSteps=0), {"checks": []},
+                    # A kept trace shows that a situation is reachable, nothing else,
+                    # and only for a model that has kept traces.
+                    check(backends=["trace"]), check(expect="reachable", backends=["trace"]),
+                    check(spec="lifecycle.qnt", expect="violation", backends=["trace"])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_manifest(bad)
+
+
+    def test_a_witness_may_be_checked_by_its_kept_trace(self):
+        got = parse_manifest(check(spec="lifecycle.qnt", expect="reachable", property="NeverStray", backends=["trace"]))[0]
+        self.assertEqual(got.backends, ("trace",))
 
 
 class OutcomeTest(unittest.TestCase):
@@ -104,6 +113,19 @@ class ManifestTest(unittest.TestCase):
     def setUpClass(cls):
         cls.checks = parse_manifest(json.loads((SPECS / "checks.json").read_text()))
 
+    def test_a_check_runs_on_the_modules_of_its_instance_only(self):
+        text = "// header\nmodule base {\n  val x = 1\n}\n\nmodule helper {\n  val y = 2\n}\n\n" \
+               "module one {\n  import base(N = 1).*\n  import helper.*\n}\n\nmodule two {\n  import base(N = 2).*\n}\n"
+        kept = isolated(text, "one")
+        self.assertEqual(MODULE_RE.findall(kept), ["base", "helper", "one"])
+        self.assertTrue(kept.startswith("// header\n"))
+        self.assertEqual(MODULE_RE.findall(isolated(text, "two")), ["base", "two"])
+        with self.assertRaises(ValueError):
+            isolated(text, "three")
+        # The real model: an instance needs the model and itself.
+        model = (SPECS / "lifecycle.qnt").read_text()
+        self.assertEqual(MODULE_RE.findall(isolated(model, "lifecycle_impl")), ["lifecycle", "lifecycle_impl"])
+
     def test_checks_name_existing_modules_and_properties(self):
         for c in self.checks:
             text = (SPECS / c.spec).read_text()
@@ -113,7 +135,7 @@ class ManifestTest(unittest.TestCase):
                     self.assertRegex(text, rf"(?m)^  val {re.escape(prop)} =")
 
     def test_every_model_has_passing_failing_and_reachability_checks(self):
-        specs = sorted(SPECS.glob("*.qnt"))
+        specs = sorted(p for p in SPECS.glob("*.qnt") if not p.name.startswith("."))
         self.assertTrue(specs)
         for spec in specs:
             with self.subTest(spec=spec.name):
@@ -121,7 +143,7 @@ class ManifestTest(unittest.TestCase):
                 self.assertEqual(outcomes, {"pass", "violation", "reachable"})
 
     def test_every_instance_module_is_checked(self):
-        for spec in sorted(SPECS.glob("*.qnt")):
+        for spec in sorted(p for p in SPECS.glob("*.qnt") if not p.name.startswith(".")):
             modules = re.findall(r"(?m)^module (\w+) \{", spec.read_text())
             checked = {c.main for c in self.checks if c.spec == spec.name}
             with self.subTest(spec=spec.name):

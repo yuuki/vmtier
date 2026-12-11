@@ -16,10 +16,19 @@ def tag(name):
     return {"tag": name, "value": {"#tup": []}}
 
 
-def itf_state(last, **overrides):
+def idle_rep(**fields):
+    """A compactor or a backfiller of the model, idle unless fields say otherwise."""
+    rep = {"pc": tag("RIdle"), "cov": big(0), "st": big(0), "lo": big(0), "hi": big(0), "src": {"#set": []},
+           "n": big(0), "att": big(0), "adds": {"#set": []}}
+    rep.update(fields)
+    return rep
+
+
+def itf_state(last, lo=0, hi=0, **overrides):
     """An ITF state of the life-cycle model with two keys."""
     s = {
         "generation": big(0), "coverage": big(0), "start": big(0), "windows": {"#set": []},
+        "comp": idle_rep(), "bf": idle_rep(), "late": {"#set": []},
         "objects": {"#map": [[big(1), tag("Absent")], [big(2), tag("Absent")]]},
         "ledger": {"#map": [[big(1), tag("NoRec")], [big(2), tag("NoRec")]]},
         "at": {"#map": [[big(1), big(0)], [big(2), big(0)]]},
@@ -29,7 +38,8 @@ def itf_state(last, **overrides):
     }
     s.update(overrides)
     return {"#meta": {"index": 0}, "m::lifecycle::s": s,
-            "m::lifecycle::last": {"name": last[0], "who": big(last[1]), "outcome": last[2], "t": big(last[3])}}
+            "m::lifecycle::last": {"name": last[0], "who": big(last[1]), "outcome": last[2], "t": big(last[3]),
+                                   "lo": big(lo), "hi": big(hi)}}
 
 
 class ITFTest(unittest.TestCase):
@@ -61,6 +71,40 @@ class ITFTest(unittest.TestCase):
         self.assertNotIn("outcome", steps[2])
         self.assertNotIn("who", steps[2])
 
+    def test_steps_of_replacements(self):
+        def window(lo, hi, att, fill=()):
+            return {"lo": big(lo), "hi": big(hi), "att": big(att), "fill": {"#set": [big(i) for i in fill]}}
+        two = {"#set": [window(1, 2, 2), window(0, 1, 1)]}
+        reading = idle_rep(pc=tag("RSelected"), src=two, n=big(3), hi=big(2))
+        states = [itf_state(("init", 0, "ok", 0)),
+                  itf_state(("lateWrite", 0, "ok", 0), lo=1, hi=2, windows=two, late={"#set": [big(1)]}),
+                  itf_state(("bfLoad", 0, "ok", 0), lo=1, hi=2, windows=two, bf=idle_rep(pc=tag("RLoaded"), lo=big(1), hi=big(2))),
+                  itf_state(("compGet", 0, "ok", 0), windows=two, comp=reading),
+                  itf_state(("compCommit", 0, "lost", 0), windows={"#set": [window(0, 2, 3, fill=(1,))]})]
+        steps = spectrace.lifecycle_steps(states)
+        self.assertEqual({k: v for k, v in steps[0].items() if k != "state"}, {"name": "lateWrite", "lo": 1, "hi": 2})
+        self.assertEqual(steps[0]["state"]["late"], [1])
+        # The windows are listed oldest first.
+        self.assertEqual(steps[0]["state"]["windows"], [{"lo": 0, "hi": 1, "att": 1, "fill": []}, {"lo": 1, "hi": 2, "att": 2, "fill": []}])
+        self.assertEqual((steps[1]["lo"], steps[1]["hi"], steps[1]["outcome"]), (1, 2, "ok"))
+        self.assertEqual(steps[1]["state"]["bf"], {"pc": "RLoaded"})
+        # The fourth source object is the payload of the second window: key 4.
+        self.assertEqual(steps[2]["state"]["comp"], {"pc": "RSelected", "next": 4})
+        self.assertEqual(steps[3]["state"]["windows"], [{"lo": 0, "hi": 2, "att": 3, "fill": [1]}])
+        self.assertEqual([spectrace.lifecycle_action(s) for s in steps],
+                         ["lateWrite(1)", 'bfLoad(1, 2, "ok")', 'compGet("ok")', 'compCommit("lost")'])
+        expectation = spectrace.lifecycle_expectation(steps[2]["state"])
+        self.assertIn("sourceKey(s.comp) == Set(4)", expectation)
+        self.assertIn("{ lo: 1, hi: 2, att: 2, fill: Set() }", expectation)
+
+    def test_attempts_of_a_recorded_trace(self):
+        staged = {"comp": {"pc": "RStaged"}, "bf": {"pc": "RIdle"}}
+        reading = {"comp": {"pc": "RSelected"}, "bf": {"pc": "RIdle"}}
+        steps = [{"name": "archLoad", "who": 1, "outcome": "ok"}, {"name": "archLoad", "who": 1, "outcome": "fail"},
+                 {"name": "compGet", "outcome": "ok", "state": reading}, {"name": "compGet", "outcome": "ok", "state": staged},
+                 {"name": "bfGet", "outcome": "fail"}]
+        self.assertEqual(spectrace.attempts_taken(steps), 2)
+
     def test_instance_params_come_from_the_model_file(self):
         params = spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "lifecycle_batch_one")
         self.assertEqual((params["NUM_WINDOWS"], params["BATCH"]), (1, 1))
@@ -70,10 +114,10 @@ class ITFTest(unittest.TestCase):
 
 class ValidationTest(unittest.TestCase):
     def trace(self):
-        state = {"generation": 0, "coverage": 0, "start": 0, "windows": {}, "objects": {"2": "Good"},
+        state = {"generation": 0, "coverage": 0, "start": 0, "windows": [], "objects": {"2": "Good"},
                  "ledger": {"1": "Pending", "2": "Pending"}, "order": [[1, 2]], "arch": {"1": "APutData"},
-                 "gc": {"pc": "GIdle"}}
-        return {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 2, "BATCH": 4}, "steps": [
+                 "gc": {"pc": "GIdle"}, "comp": {"pc": "RIdle"}, "bf": {"pc": "RIdle"}, "late": []}
+        return {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 2, "BATCH": 4, "TARGET": 2}, "steps": [
             {"name": "archLoad", "who": 1, "outcome": "ok"},
             {"name": "archRecord", "who": 1, "outcome": "ok"},
             {"name": "archPutData", "who": 1, "outcome": "ok", "state": state},
@@ -98,7 +142,29 @@ class ValidationTest(unittest.TestCase):
                       "MAX_CLAIMS = 1", "REQUIRE_PENDING = true", "READ_BACK = true"):
             self.assertIn(const, text)
         self.assertEqual(text.count(".then("), 6)
-        self.assertEqual(text.count(".expect("), 1)
+        # The observed state after step 3 is a condition of step 4.
+        self.assertEqual(text.count(".expect("), 0)
+        self.assertIn("action step4 = all { and { s.generation == 0", text)
+        self.assertIn(', gcClaim(s.at.get(1), "lost") }', text)
+        self.assertIn("action step6 = retire\n", text)
+        self.assertIn("s.comp.pc == RIdle", text)
+        # Every compared state must also keep the model's invariants.
+        self.assertIn("s.late == Set(), Safety }", text)
+        # The check of a kept witness trace: the bounds of the instance, and
+        # a final state that refutes the witness.
+        constants = spectrace.instance_constants(REPO / "specs" / "lifecycle.qnt", "lifecycle_batch_one")
+        self.assertIn("MAX_CLAIMS = 3", constants)
+        self.assertNotIn("\n", constants)
+        kept = dict(self.trace(), steps=self.trace()["steps"][:3])
+        witness = spectrace.lifecycle_module(kept, "w", constants=constants, reaches="NeverStray")
+        self.assertIn("import lifecycle(" + constants + ').* from "./lifecycle"', witness)
+        self.assertIn("s.late == Set(), Safety }, not(NeverStray), s' = s, last' = last }", witness)
+        with self.assertRaises(spectrace.TraceError):
+            spectrace.instance_constants(REPO / "specs" / "lifecycle.qnt", "no_such_instance")
+        # The diagnosis of a failure at step 4: the first three steps, then
+        # the state after them as an expectation.
+        short = spectrace.lifecycle_module(self.trace(), "trace_x", upto=3)
+        self.assertEqual((short.count(".then("), short.count(".expect(")), (3, 1))
         self.assertIn("s.objects.get(k) == (if (k == 2) Good else Absent)", text)
         self.assertIn("s.at.get(1) == s.at.get(2)", text)
 
@@ -110,20 +176,26 @@ class ValidationTest(unittest.TestCase):
             self.assertIn(f"{switch} = true", impl[:impl.index("}")])
         # A switch added to the model must be added here, or a recorded
         # trace would be checked against a model without it.
-        self.assertEqual(len(re.findall(r"^  const \w+: bool$", model, re.M)), len(spectrace.LIFECYCLE_SWITCHES))
+        for switch in spectrace.PROCESS_SWITCHES:
+            self.assertIn(f"const {switch}: bool", model)
+        self.assertEqual(len(re.findall(r"^  const \w+: bool$", model, re.M)),
+                         len(spectrace.LIFECYCLE_SWITCHES) + len(spectrace.PROCESS_SWITCHES))
 
     def test_rejection_names_the_step(self):
         trace = self.trace()
         # Quint prints a frame for the initial state and for each step that
-        # it tried, the failed one included: four frames are step 3.
-        self.assertIn("step 3 of 6: after", spectrace.rejection(trace, "Error [QNT508]: Expect condition", 4))
-        self.assertIn("step 3 of 6: the model cannot take", spectrace.rejection(trace, "Error [QNT511]", 4))
+        # it tried, the failed one included: five frames are step 4.
+        self.assertEqual(spectrace.failed_step(trace, 5), 4)
+        # The replay stops at step 4 when the state after step 3 differs, or
+        # when the model cannot take step 4.
+        self.assertIn("step 3 of 6: after", spectrace.rejection(trace, 4, True))
+        self.assertIn("step 4 of 6: the model cannot take", spectrace.rejection(trace, 4, False))
         with self.assertRaises(spectrace.TraceError):
-            spectrace.rejection(trace, "some crash", 1)
+            spectrace.failed_step(trace, 1)
 
     def test_a_trace_that_cannot_be_compared_is_refused(self):
         state = self.trace()["steps"][2]["state"]
-        base = {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 2, "BATCH": 4}}
+        base = {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 2, "BATCH": 4, "TARGET": 2}}
         path = pathlib.Path("t.json")
         good = dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": state}])
         spectrace.check_recorded(path, good)
@@ -138,6 +210,12 @@ class ValidationTest(unittest.TestCase):
                     dict(base, steps=[{"name": "gcClaim", "outcome": "ok", "state": deleting}])):
             with self.assertRaises(spectrace.TraceError):
                 spectrace.check_recorded(path, bad)
+        for bad_state in (dict(state, generation="s.generation"), dict(state, arch={}), dict(state, comp={"pc": "RSelected"})):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(path, dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": bad_state}]))
+        # A step without an outcome cannot be one that a timeout failed.
+        with self.assertRaises(spectrace.TraceError):
+            spectrace.check_recorded(path, dict(base, steps=[{"name": "retire", "outcome": "fail"}] + good["steps"]))
         # Calls that one timeout failed share the state after the last.
         spectrace.check_recorded(path, dict(base, steps=[{"name": "archRecord", "who": 1, "outcome": "fail"}] + good["steps"]))
 

@@ -35,7 +35,7 @@ as they are and `make test-tla` still checks them.
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
-| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows` (`internal/catalog`); `Collector.RunPass` | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
+| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow` (`internal/catalog`); `Collector.RunPass` | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
 ### State, steps and concurrency
@@ -69,13 +69,23 @@ after the last `NextBlock`, a failed write, `MustClose`, the request deadline,
 the end of the RPC context and the next request.
 
 **lifecycle.** State: the catalog (generation, coverage, retained start,
-published windows), the object of every key (absent, good, bad), the ledger
-record of every key (none, pending, retired, deleting) with the order of the
-record times, each archiver's program counter and attempt, the collector's
-claimed keys, and the counters that bound attempts, claims, faults and
-crashes. Steps: one per call of the code on the catalog or the store (the
-header of the model lists them), each with an outcome (success, failure, a
-lost reply, a damaged upload), and a crash of each process. Unlike the other
+published windows and compacted spans, each with the late samples that it
+holds), the object of every key (absent, good, bad), the ledger record of
+every key (none, pending, retired, deleting) with the order of the record
+times, each archiver's program counter and attempt, the collector's claimed
+keys, the compactor's and the backfiller's program counter with the windows
+that the pass selected, the late samples of the source, and the counters that
+bound attempts, claims, faults and crashes. Steps: one per call of the code
+on the catalog or the store (the header of the model lists them), each with an
+outcome (success, failure, a lost reply, a damaged upload), a crash of each
+process, and an administrator's late write to the source. Compaction and
+backfill run in separate small instances (`lifecycle_compact`,
+`lifecycle_compact_two_faults`, `lifecycle_compact_three`,
+`lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
+the main instance keeps its size. `make test-quint` runs each check on a copy
+of the file with the modules of its instance only, and checks the witnesses
+of these instances by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
+history variable here; the model says why it is as strong. Unlike the other
 models, this one is also a test model: `scripts/spectrace.py` turns its traces
 into schedules that `TestLifecycleTraces` replays against the code.
 
@@ -175,7 +185,8 @@ future edit of the model, not of the code.
 | admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
 | lifecycle | `PublishedObjectsDurable` | Every key of a published window names an object that holds the verified bytes. |
 | lifecycle | `PublishedKeysUnrecorded`, `CollectorSparesPublished` | A published key has no ledger record, and the collector never holds one for deletion. |
-| lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows are exactly those from the retained start to the coverage end; the generation counts the publications. |
+| lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows and spans partition the range from the retained start to the coverage end; the generation counts the publications and the replacements, each once. |
+| lifecycle | `WindowsAppendOnly`, `ReplacementsKeepSamples` | A published window leaves only by retirement, by a compaction's wider span or by a backfill's window of the same bounds; no replacement loses a stored sample. |
 | lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
@@ -416,8 +427,10 @@ Not verified:
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
 - **In `lifecycle`:** collector passes of several batches (the model ends a
   pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
-  multipart uploads, compaction, backfill, the PostgreSQL lease (the TLA+ model
-  has the last four) and readers (`coldread`). The age that a key must reach
+  multipart uploads and the PostgreSQL lease (the TLA+ model has the last
+  two), readers (`coldread`), a compaction pass of several spans, a backfill
+  of several stored windows in one run, and the samples of a window other
+  than one late sample for each base window. The age that a key must reach
   before a claim is only an order here: `coldread` checks the timing.
 
 ## Running

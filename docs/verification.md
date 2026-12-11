@@ -30,6 +30,11 @@ which does not meet the stated checks is not accepted.
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
 
+This table describes the state before the path below. Compaction and
+backfill joined the path later
+([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md));
+they are still in the TLA+ model too.
+
 The gap was the link between model and code on the write path. Every model
 could pass while the code published a damaged object or the collector deleted
 a published one. The methods below close that gap for the life cycle of
@@ -61,7 +66,8 @@ are called "tested".
 The first complete path takes one property, **S-OBJ-1
 PublishedObjectsDurable**: every object that a published window references
 exists and holds the verified bytes. The properties S-OBJ-2, S-OBJ-3, S-GC-1,
-S-COV-1 and S-COV-2 ride the same path.
+S-COV-1 and S-COV-2 ride the same path, and with compaction and backfill
+S-COV-3 WindowsAppendOnly and S-COV-4 ReplacementsKeepSamples.
 
 1. **Model.** [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) has one step
    for every call of the code on the catalog or the object store, each with
@@ -71,8 +77,8 @@ S-COV-1 and S-COV-2 ride the same path.
    ([`specs/checks.json`](../specs/checks.json)).
 2. **Model to code.** `scripts/spectrace.py generate` samples traces of the
    model. `TestLifecycleTraces` replays each against the real `Archiver`,
-   `Collector` and `RetireWindows`, on a real SQLite catalog and a real
-   directory store.
+   `Collector`, `RetireWindows`, `Compactor` and `Backfiller`, on a real
+   SQLite catalog and a real directory store.
 3. **Code under faults.** `TestLifecycleSimulation` runs the same processes
    under schedules, faults and crashes that a seed chooses.
 4. **Code to model.** `scripts/spectrace.py validate` checks that recorded
@@ -118,23 +124,34 @@ the code's state to the model's:
 | Model | Observed in the code |
 | --- | --- |
 | `generation`, `coverage`, `start` | `Repository.Status`: the generation; coverage end and start as window indexes |
-| `windows` | `Repository.Select` over the whole range: each window's pack, by its keys |
+| `windows`: `lo`, `hi`, `att` | `Repository.Select` over the whole range: the bounds of each window or compacted span as base window indexes, and the attempt of its pack, by its keys |
+| `windows`: `fill` | The pack of each window, read and decoded as a reader does: the base windows whose late sample it holds |
+| `late` | The late samples that the test wrote to the source (the test's own record) |
 | `objects[k]` | The files of the store directory: `Good` when the bytes are the ones handed to the PUT, `Bad` otherwise, absent when there is no file |
 | `ledger[k]`, the order of `at` | The rows of `pending_objects`, read through a second read-only connection: state and the order of `created_ms` |
 | `arch[a].pc` | The call that the archiver waits to make (`RecordPendingObjects` is `ALoaded`, and so on); idle when its pass returned |
 | `gc.pc`, the next key, `deleted`, `failed` | The call that the collector waits to make and its arguments |
-| key `2a-1`, `2a` | The index and payload keys of the a-th attempt that read the catalog |
+| `comp.pc`, `bf.pc`, the next source key | The call that the compactor or the backfiller waits to make; while it reads its sources, the key that the call names |
+| key `2a-1`, `2a` | The index and payload keys of the a-th attempt. An archiver takes its attempt when it has read the catalog; a compactor or a backfiller when it has read its last source object. In both cases the code then draws the nonce of the keys, so the keys sort by attempt in the model and in the code |
 
 Not everything is compared, and the model and the code need not agree on
 what is internal:
 
 - **Internal steps (stuttering).** The export from the source and its
-  verification run between two calls without a step of the model. They touch
+  verification, the merge of a compaction and the merge of a backfill with
+  its export run between two calls without a step of the model. They touch
   neither the catalog nor the store.
 - **Unobservable state.** The collector's lists of deleted and failed keys
   are compared only when the code shows them, as the arguments of
   `ForgetDeletedObjects` and `DeferClaimedObjects`. The ghost variables
-  `forgotten` and `strays` are not compared.
+  `forgotten`, `strays`, `replacements` and `lost`, the history variables of
+  the step properties, and the windows that a compactor or a backfiller
+  selected are not compared.
+- **Samples.** The model has one late sample for each base window. The tests
+  compare which windows hold it, and check on the code's own state that
+  every sample of a pack (its series, its timestamp and its value) is still
+  in Cold after each step, and that a compacted span lies in one bucket of
+  the compaction window.
 - **Choices of the code.** The order in which the collector deletes claimed
   keys is the catalog's (`ORDER BY created_ms, object_key`). The model states
   that order, so the code's choice is checked, not assumed.
@@ -198,7 +215,7 @@ regression test.
 | --- | --- | --- |
 | `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, the determinism check, the crash tests | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
-| `make test-mbt` | Fresh traces of three model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`), replayed with the kept ones | Go, Node.js 20+ |
+| `make test-mbt` | Fresh traces of six model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the three with compaction and backfill are sampled with `sampleStep` and `MBT_REPLACE_STEPS`), replayed with the kept ones | Go, Node.js 20+ |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each | Go |
 | `make test-trace-validation` | `TV_SEEDS` simulated runs checked against the model | Go, Node.js 20+ |
 | `make test-mutation` | Every mutant of `specs/mutants.json` | Go |
@@ -209,7 +226,8 @@ regression test.
 
 One seed: `VMTIER_DST_SEED=7 go test ./internal/archive -run 'TestLifecycleSimulation$'`.
 One trace file: `python3 scripts/spectrace.py validate path/to/trace.json`.
-A trace that reaches a situation: `python3 scripts/spectrace.py generate --main lifecycle_impl --witness NeverStray --out DIR`.
+A trace that reaches a situation: `python3 scripts/spectrace.py generate --main lifecycle_impl --witness NeverStray --out DIR`
+(add `--step sampleStep --steps 60` for a situation that needs a compaction or a backfill).
 One mutant: `python3 scripts/mutate.py --only no-read-back`.
 
 ## Mutants
@@ -225,7 +243,8 @@ same defect where one exists (`specs/checks.json`), which a model invariant
 must catch.
 
 The model-based suite of this run replays only the kept traces, and the
-simulation suite runs the 40 fixed seeds.
+simulation suite runs the 40 fixed seeds, each once without and once with
+compaction and backfill.
 
 | Mutant | Defect | Model variant | Model-based test | Simulation |
 | --- | --- | --- | --- | --- |
@@ -247,8 +266,21 @@ simulation suite runs the 40 fixed seeds.
 | `publish-always-fails` | PublishWindow refuses every publication. | none | must name R-LIFE-1: does | must name L-ARCH-1: does |
 | `claim-skips-pending` | A claim never takes a pending key, so the objects of failed attempts are never deleted. | none | must name R-LIFE-1: does | must name L-GC-1: does |
 | `retire-does-nothing` | A retirement reports success without retiring a window. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
+| `compact-unrecorded` | A compaction or a backfill removes the superseded windows without recording their keys as retired. | `lifecycle_compact_unrecorded` | must name S-OBJ-3: does | must name S-OBJ-3: does |
+| `replace-keeps-records` | A compaction or a backfill commits without requiring and consuming the pending records of its new keys. | `lifecycle_replace_keeps_records` | must name S-OBJ-2: does | must name S-OBJ-2: does |
+| `replace-uncounted` | A compaction or a backfill commits without advancing the catalog generation. | `lifecycle_replace_uncounted` | must name S-COV-2: does | must name S-COV-2: does |
+| `backfill-changes-bounds` | `BackfillWindow` accepts any single stored window that starts in its range: it compares neither the bounds nor the digest. | `lifecycle_backfill_changes_bounds` | must name S-COV-3: does | must name S-COV-3: does |
+| `compact-ignores-digests` | `CompactWindows` compares only the bounds of the stored windows with its plan, not their digests. | `lifecycle_compact_stale_sources` | must name S-COV-4: does | passes (nothing required) |
+| `compact-first-window-only` | The compactor merges only the first source window of a span; its own verification compares the new pack with what it loaded and passes. | none | must name R-LIFE-1: does | must name S-COV-4: does |
+| `compact-merges-nothing` | A compaction pass selects its candidates and then merges none of them. | none | must name R-LIFE-1: does | must name L-REPL-1: does |
+| `compact-misaligned-buckets` | The compactor aligns its buckets on the retained start of the stream instead of the coverage origin. | none | passes (nothing required) | must name R-LIFE-1: does |
+| `compact-changes-values` | The compactor changes the value of every sample that it merges; its own verification compares with what it changed. | none | must name S-COV-4: does | must name S-COV-4: does |
+| `compact-swallows-commit-error` | The compactor ignores the error of `CompactWindows`. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
+| `backfill-changes-stored-values` | A backfill changes the value of every stored sample and does not check that the stored samples are in the new packs. | `lifecycle_backfill_drops_stored` | must name S-COV-4: does | must name S-COV-4: does |
+| `backfill-exports-first-base-window` | A backfill of a compacted span exports only its first base window. | none | must name R-LIFE-1: does | must name L-REPL-1: does |
+| `replace-records-superseded-pending` | A replacement records the superseded keys as pending instead of retired. | none | must name S-OBJ-3: does | must name S-OBJ-3: does |
 
-All 18 mutants are detected through the property that the manifest names for each suite. The table is the output of `make test-mutation` on the code of the commit that last changed this section.
+All 31 mutants are detected through the property that the manifest names for each suite. The table is the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -262,9 +294,44 @@ How to read the table:
 - `no-generation-check` passes the simulation: with one stream the replay
   check and the coverage check of `PublishWindow` refuse almost every stale
   publication, and the 40 seeds do not reach the rest. A kept trace does.
-- No mutant requires S-COV-2. Removing the check of S-COV-2 from the Go tests
-  would not fail this run. Removing a check of S-OBJ-1, S-OBJ-2, S-OBJ-3,
-  S-GC-1, S-COV-1, L-ARCH-1 or L-GC-1 makes a required detection fail.
+- `compact-ignores-digests` passes the simulation. It needs a backfill to
+  commit between the selection and the commit of a compaction of the same
+  windows. The 40 seeds do not reach that order; the kept trace of the
+  witness `NeverStaleCompactionRefused` does. The opposite order, which
+  `backfill-changes-bounds` needs, was not reached either before every seed
+  had a run with compaction under faults; now the simulation detects that
+  mutant, and the manifest requires it.
+- `compact-misaligned-buckets` passes the replay of the kept traces: it needs
+  a retirement before a compaction on three or more windows, and no kept
+  trace has that. The simulation detects it through the check that a span
+  lies in one bucket.
+- `compact-unrecorded`, `replace-keeps-records` and `replace-uncounted`
+  change the transaction that compaction and backfill share
+  (`replaceWindows`). The suites do not say which of the two processes
+  detected one. `backfill-changes-bounds` changes the check of
+  `BackfillWindow` alone and `compact-ignores-digests` the check of
+  `CompactWindows` alone; the PostgreSQL catalog uses the same two
+  functions, but no suite runs it.
+- `backfill-changes-bounds` removes two guards at once: the comparison of
+  the bounds and the comparison of the digest. The digest covers the bounds,
+  so a mutant that removes only one of the two passes every suite: the
+  comparison of the bounds is redundant, and with one backfiller the
+  comparison of the digest alone is needed only when the bounds differ.
+- For each of S-OBJ-1, S-OBJ-2, S-OBJ-3, S-GC-1, S-COV-1, S-COV-2, S-COV-3,
+  S-COV-4, L-ARCH-1, L-GC-1 and L-REPL-1, removing every check of it from the
+  Go tests makes a required detection fail. Parts of some checks have no
+  mutant: that the retained start never moves back (S-COV-3), that a late
+  sample is backfilled (the backfill half of L-REPL-1), and the simulation's
+  check of S-COV-3, which no mutant fails.
+- `no-generation-check` fails the simulation as it did before compaction and
+  backfill were added: the first run of every seed is the run that the seed
+  had then.
+- The kept traces decide what the model-based suite detects, and they depend
+  on the seeds of the sampling. When the traces were regenerated for
+  compaction and backfill, `swallow-put-error` survived: no kept trace had a
+  payload upload that ends with an error any more. This run found it. The
+  situation is now a witness (`NeverPayloadPutError`), so a trace for it is
+  always kept.
 
 What this run does not show: defects outside the list. An adversarial review
 of this work found defects that the first twelve mutants hid: a read back
@@ -274,6 +341,45 @@ test code was corrected and these are now mutants. The same review found
 defect classes that the path still cannot see; they are under
 [Limits](#limits).
 
+## TLA+ configurations and their Quint counterparts
+
+Compaction and backfill are stated in `spec/VmtierPublication.tla` and, since
+[ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md), in
+`specs/lifecycle.qnt`. Nothing was removed from the TLA+ model. This table
+says, for each of its configurations about compaction or backfill, what the
+Quint model has in its place. The Quint instances have one catalog owner and
+no lease; the code runs against them, which it does not against TLA+.
+
+| TLA+ configuration | Expected there | Quint counterpart | The same reason? |
+| --- | --- | --- | --- |
+| `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_compact_unrecorded`: `StoredObjectsAccounted` violated | Yes: a compaction that does not record the superseded source keys leaves their objects without a record |
+| `VmtierPublication_BackfillUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_backfill_unrecorded`: `StoredObjectsAccounted` violated | Yes: the same for the one window that a backfill replaces |
+| `VmtierPublication_BackfillSpanReached.cfg` | `NeverBackfillsCompactedSpan` violated (a witness) | `lifecycle_replace`: `NeverBackfillsCompactedSpan` reachable | Yes: the bounds reach a backfill of a compacted span |
+| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | None | The defect is a stale lease holder. The Quint model has no lease and no fencing token: stage 3 of issue #96 |
+| `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact`: `Safety` | In part: compaction against publication, retirement and, in addition, the collector; not two archivers under a lease |
+| `VmtierPublication_CompactReplay.cfg` | pass | `lifecycle_compact`: `Safety`, with the witnesses `NeverLostCompaction` and `NeverCompactionRerunAfterLostReply` | In part: a lost reply of the commit. The TLA+ archiver may send the same compaction again; the code never does, so the Quint model has the next pass instead |
+| `VmtierPublication_Backfill.cfg` | pass | `lifecycle_backfill`: `Safety` | In part, as for `Compact.cfg`; the TLA+ configuration has two windows, the Quint instance one |
+| `VmtierPublication_BackfillReplay.cfg` | pass | `lifecycle_backfill`: `Safety`, with the witness `NeverBackfillRerunAfterLostReply` | In part, as for `CompactReplay.cfg`; one window instead of two |
+| `VmtierPublication_BackfillSpan.cfg` | pass | `lifecycle_replace` and `lifecycle_backfill_span`: `Safety` | In part: two publications, their compaction and a backfill of the span, without retirement. The TLA+ configuration also has a lost reply, an attempt abandoned at any point and a collector without a bound on its claims; the Quint instances have no fault and no crash, and one claim or none. A backfill of a span after an interrupted replacement or a lost reply is in no Quint instance |
+| `VmtierPublication_MultipartCompact.cfg` | pass | None | Multipart uploads: stage 2 of issue #96 |
+
+The properties of the TLA+ model for these subjects:
+
+| TLA+ property | In `specs/lifecycle.qnt` |
+| --- | --- |
+| `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `ReferencedObjectsVerified` | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `PublishedObjectsDurable`, with spans |
+| `GenerationCounts` (a lower bound with compaction) | `GenerationCounts` (an equality: publications plus replacements) |
+| `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (an invariant over a history variable that every step sets; as strong for the model's steps, see the model's comment). It does not cover the generation and the fencing token of a window row, which the Quint window does not have |
+| `ReferencedObjectsImmutable` (a property of every step) | Not stated. `PublishedObjectsDurable` holds in every state, so a published object is good in every state in which it is published; the step property is still only in TLA+ (S-OBJ-4) |
+| `MonotoneFencing`, `TokensUnique` | Not stated: no lease |
+
+Four variants of the Quint model have no TLA+ configuration:
+`lifecycle_replace_keeps_records` (`PublishedKeysUnrecorded`),
+`lifecycle_backfill_changes_bounds` (`WindowsAppendOnly`,
+`CoverageContiguous`), `lifecycle_compact_stale_sources`
+(`ReplacementsKeepSamples`) and `lifecycle_replace_uncounted`
+(`GenerationCounts`).
+
 ## Simulation and real crashes
 
 The simulation and the crash tests check different things and neither
@@ -282,8 +388,9 @@ replaces the other.
 | | Simulation | Crash test with a real process |
 | --- | --- | --- |
 | A crash is | The process's memory discarded at a call, inside one test process | SIGKILL of a child process |
+| Processes | The archiver, the collector and Cold retention; in the second run of every seed also the compactor, the backfiller and late writes to the source | The archiver and the collector |
 | Crash points | Every call, chosen by the seed | Seven named points |
-| Progress | Every run ends with a recovery without faults: every window must then be published and the ledger empty | Recovery by new processes must publish every window and leave nothing but published objects |
+| Progress | Every run ends with a recovery without faults: every window must then be published, every complete bucket compacted and every late sample backfilled (the runs with those processes), and the ledger empty | Recovery by new processes must publish every window and leave nothing but published objects |
 | Shows | No schedule of calls, faults and crashes that it ran breaks a property | The files that a killed process left can be opened, hold the properties, and recovery completes |
 | Does not show | That a real process death leaves the files as the simulation assumes | Other crash points; power loss |
 
@@ -302,7 +409,8 @@ in the `mvp` CI job.
   calls is the order that the test grants, never the order of a real network.
 - **The Go runtime is not controlled.** Map iteration order and goroutines
   inside one call are the runtime's. `TestLifecycleSimulationIsDeterministic`
-  runs six seeds twice in one process and compares the calls, the object
+  runs nine seeds twice in one process, each without and with compaction and
+  backfill, and compares the calls, the object
   keys, the uploaded bytes, the virtual times, the results and the states.
   It cannot show the same for every seed, and it does not compare the
   arguments of catalog calls beyond the keys.
@@ -326,6 +434,17 @@ The cost of a check decides where it runs. The measured times are under
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
+
+The model checks of `lifecycle.qnt` run on a copy of the file with the
+modules of one instance each, and the 16 witnesses of compaction and backfill
+are checked by their kept traces instead of a search
+([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)):
+with every instance in one file and every witness on TLC the job passed its
+limit of 45 minutes. The `verification` job of `release.yml` has a limit of 60
+minutes for `make verify MBT_TRACES=300`, 2,000 simulation seeds and the same
+model checks. From the times of the pull request jobs (24 min and 14 min) and
+of the simulation it should take about 50 minutes; it has not run with these
+checks, and its limit may have to be raised before the next release.
 
 A failed `verify` job uploads `.cache/verify/failures/` (the steps of each
 failed run), `.cache/verify/dst-traces/` (the recorded runs that the model
@@ -370,27 +489,47 @@ four-core machine. Times are wall-clock.
 
 | Check | Result | Time |
 | --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 31 of 31 checks as expected. `lifecycle_impl` `Safety`: no violation in 8,832,868 distinct states (TLC, exhaustive for the instance); `lifecycle_two_archivers`: 444,451 states; `lifecycle_batch_one`: 91,274 states; 15 witnesses reached; 10 violation checks each caught by their property; 1 variant passes as expected | 7.8 min for `lifecycle_impl` `Safety`; the whole run took 21 min earlier, on a shared machine, and was not timed again |
-| `make test-veil` | 300 of 300 conditions proved; 300 theorems checked by the Lean kernel; both broken variants rejected | 4 to 7.5 min in three runs (first build of Veil: about 8 min more) |
-| `go test ./internal/archive -run '^TestLifecycle'` | 16 kept traces, 40 simulation seeds each with its recovery, determinism for 6 seeds, 7 crash points: pass | 6 s (28 s with `-race`) |
-| `make test-mbt` (60 traces per instance, seed `0x5eed`) | 180 fresh traces and the kept ones replayed: no difference from the model | 14 s |
-| `make test-mbt MBT_TRACES=1000` | 3,000 fresh traces replayed (2,704 distinct step sequences): no difference. Run before the review's corrections; not repeated after them | 117 s |
-| `make test-dst` (400 seeds of 60 steps) | no property violated; every run recovers | 41 s |
-| `make test-dst DST_SEEDS=2000 DST_STEPS=120` | no property violated; every run recovers | 306 s |
-| `make test-trace-validation` (3 runs) | every run, its recovery included, is an execution of the model | 63 s |
-| `make test-mutation` | 18 of 18 mutants detected through the named property | 146 s |
-| `make test-properties` | 30 properties, 13 assumptions: every reference exists | under 1 s |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 61 of 61 checks as expected. `Safety`, no violation (TLC, exhaustive for each instance): `lifecycle_impl` 8,832,868 distinct states; `lifecycle_two_archivers` 444,935; `lifecycle_batch_one` 91,310; `lifecycle_compact` 561,761; `lifecycle_compact_two_faults` 2,192,799; `lifecycle_compact_three` 899,151; `lifecycle_backfill` 1,651,571; `lifecycle_backfill_span` 28,088; `lifecycle_replace` 1,242,133. 32 witnesses reached; 18 violation checks each caught by their property; 2 variants pass as expected | 33 min for the whole run on this machine, 10 min of it for `lifecycle_impl` `Safety`; 24 min in the `quint (lifecycle.qnt)` CI job, whose limit is 45 |
+| `make test-veil` | Not run for this change: `spec/veil` is unchanged and does not have the new steps. The result of the run before it: 300 of 300 conditions proved; 300 theorems checked by the Lean kernel; both broken variants rejected | 4 to 7.5 min in three runs (first build of Veil: about 8 min more) |
+| `go test ./internal/archive -run '^TestLifecycle'` | 32 kept traces, 40 simulation seeds each without and with compaction and backfill and with its recovery, determinism for 9 seeds in both forms, 7 crash points: pass | 29 s |
+| `go test -race ./internal/archive ./internal/catalog ./internal/simtest` | pass | 164 s for `internal/archive` |
+| `make test-mbt` (60 traces per instance, seed `0x5eed`) | 360 fresh traces of six instances (355 distinct step sequences) and the kept ones replayed: no difference from the model. Of the 180 traces of the three instances with compaction and backfill, 17 commit a compaction (5 of the 60 of `lifecycle_compact`, 12 of `lifecycle_replace`), 81 commit a backfill, 6 commit both and 12 lose the reply of a commit | 81 s |
+| `make test-dst` (400 seeds of 60 steps, each in both forms) | no property violated; every run recovers | 196 s |
+| `make test-dst DST_SEEDS=2000 DST_STEPS=120` (4,000 runs) | no property violated; every run recovers | 1,257 s |
+| `make test-trace-validation` (3 seeds, 6 runs) | every run, its recovery included, is an execution of the model and keeps the model's invariants | 129 s |
+| `scripts/spectrace.py validate` of both runs of seeds 1 to 12 | 24 of 24 runs are executions of the model | 378 s |
+| `make test-mutation` | 31 of 31 mutants detected through the named property | 568 s, two mutants at a time; the whole `verify` CI job, with this and the three rows above it at their defaults, took 12 to 24 min in four runs before the mutants ran two at a time (limit 30) |
+| `make test-properties` | 32 properties, 13 assumptions: every reference exists | under 1 s |
 
-In the 40 fixed simulation seeds: 3,016 steps; 376 calls failed, lost their
-reply or stored a damaged upload; 7 calls timed out; 56 processes crashed.
-After the recovery of each run, all 76 windows of the 40 runs were published.
+Several of these ran while other checks used the machine, so the times are
+upper bounds for it. `make test-mbt MBT_TRACES=1000` and `make verify-deep`
+were not run for this change.
+
+In the 40 fixed simulation seeds (80 runs): 9,928 steps; 785 calls failed,
+lost their reply or stored a damaged upload; 66 calls timed out; 158
+processes crashed. After the recovery of each run, all 197 windows were
+published. The 40 runs with compaction and backfill committed 87
+replacements, 10 of them before the recovery, that is, while faults and
+crashes were possible. In those runs the compactor and the backfiller made
+1,238 calls after their reads of the catalog; 48 of these were failed or
+lost, 17 passes crashed, and one commit lost its reply. Most replacements
+still commit in the recovery.
 
 Checks of the checks, done by hand:
 
 - Tampered copies of a recorded trace (a changed state, a removed step, a
   changed outcome, two swapped steps) were each rejected by `spectrace.py
   validate` at the right step. A trace without steps or without observed
-  states is refused.
+  states is refused. After the validation was changed to one definition for
+  each step, four tampered copies of a run with a compaction (the state after
+  the commit changed, a step of the upload removed, an outcome changed, the
+  final state changed) were each rejected at the right step, with the right
+  one of the two reasons.
+- The model of the commit before compaction and backfill, checked again with
+  the same tools, gives 8,832,868, 444,935 and 91,310 states for the three
+  instances that existed: the same numbers as the model after it. The numbers
+  444,451 and 91,274 that this section gave before were older than that
+  model.
 - Each crash test asserts what the killed process left (objects, ledger
   records, generation), which shows that the process stopped where the test
   names it.
@@ -398,7 +537,27 @@ Checks of the checks, done by hand:
   model and scripts, and these documents. Their confirmed findings are fixed
   or listed under [Limits](#limits).
 
-No defect was found in the code. The checks and the review found defects in
+No defect was found in the code, also not by the checks of compaction and
+backfill. Three reviewers without the author's context then attacked the
+test code, the model and scripts, and these documents. One applied 34
+defects to the code: 23 passed the suites as they were, because the
+simulation committed every compaction in its recovery, compared timestamps
+only, and never looked at the bucket of a span or at the record of a
+superseded key. After the corrections, 12 of the 14 that are in scope fail a
+suite, and six of them are mutants now. The reviewers also found that the
+model's invariant about samples said nothing about a backfill in any
+instance, that two witnesses could be reached by another situation than the
+one they name, a wrong count in this section, and that the `quint` CI job
+passed its time limit; each is corrected or listed under [Limits](#limits).
+The validation of recorded runs then rejected a run of the code (a late
+write under a stale attempt of a second archiver, see the model's
+`lateWrite`): the code was right and the model too generous.
+
+The checks of compaction and backfill had found defects in the test code and the kept traces before:
+an expectation of one retired window where the retirement of a span returns
+its base windows; a validation whose time grew faster than the length of a
+run; and a mutant that the regenerated kept traces no longer detected (see
+[Mutants](#mutants)). The checks and the review of the first path found defects in
 this work itself: a wrong expectation about a model variant, found by TLC
 ([ADR 0024](adr/0024-lifecycle-verification-path.md)); kept traces that
 missed three mutants; test code that hid a leak after a failed ledger record;
@@ -406,7 +565,8 @@ damage that a length check could not tell from the object; no check of
 progress; and two witnesses that did not show what their names say.
 
 `make verify-deep` was not run as a whole; its parts above were, with fewer
-simulation seeds (2,000 instead of 5,000).
+simulation seeds (2,000 instead of 5,000) and without the 1,000 traces for
+each instance.
 
 ## Limits
 
@@ -430,14 +590,67 @@ simulation seeds (2,000 instead of 5,000).
 ### Not covered by the life-cycle path
 
 - **PostgreSQL.** The simulation runs the SQLite catalog. The PostgreSQL
-  ledger and publication are separate code (`internal/catalog/postgres*.go`)
-  with their own tests and the TLA+ model; none of the mutants is in it.
+  ledger, publication and replacement transaction are separate code
+  (`internal/catalog/postgres*.go`) with their own tests and the TLA+ model;
+  none of the mutants is in it. For compaction and backfill this leaves out
+  the lease and fencing check of `CompactWindows` and the settling of
+  superseded keys after the commit (ADR 0014, `coldread.qnt`).
 - **S3 and multipart uploads.** The simulated store is the directory store
   without multipart upload. The S3 store's retries and the budget are not on
   this path.
-- **Compaction, backfill, several streams, several tenants, several packs per
-  window, empty windows, catalog upgrade, backup, restore and migration.**
-  The model has none of them.
+- **Several streams, several tenants, several packs per window, empty
+  windows, catalog upgrade, backup, restore and migration.** The model has
+  none of them.
+- **Parts of compaction.** A pass compacts one span (`MaxSpans: 1`), so the
+  loop over several spans and its `More` result never run. The subdivision
+  of a span at the sample limit, the skip list, `MinAge` (every window is old
+  enough), the input size limit and empty source windows are not on the
+  path. The compaction window is two base windows.
+- **Parts of backfill.** A run names the bounds of one stored window, so the
+  loop over the windows of a range, a range that cuts a span and a range
+  outside the published one never run. A source that holds another value for
+  a stored sample (`ErrBackfillConflict`), a source that no longer holds a
+  stored sample, a dry run and the retention check of `validateTime` are not
+  on the path; `internal/archive/backfill_test.go` tests them.
+- **A replacement under a replacement.** The simulation rarely lets a
+  compaction and a backfill of the same windows overlap (see
+  [Mutants](#mutants)). The model checks every such order for its instances,
+  and two kept traces replay one each; the simulation adds little there.
+- **How the simulation chooses for compaction and backfill.** Every seed has
+  a second run with the two processes, with one window more and twice the
+  steps. A compaction pass is offered at every step and three times as often
+  when a bucket is complete; a retirement is offered at one step in four,
+  because a retirement at every step leaves no bucket complete. A backfill
+  is started only for a window that has a late sample in the source; a late
+  sample is written only to a published, retained window, at most two before
+  the recovery, and then one for every retained base window. The compactor
+  is a new process for every pass, so nothing that it keeps between passes
+  (the skip list) is exercised. Most replacements still commit in the
+  recovery, which has no fault; the test fails when a run of twenty or more
+  seeds commits none before it (see [Results](#results) for the counts).
+- **What the simulation checks without the model.** It follows the calls
+  that the code makes. That a pass makes the right calls in the right order
+  is checked by the replay of model traces and by the validation of recorded
+  runs, which a pull request does for three seeds; the simulation alone
+  checks the properties on the state, that a pass returns the error of its
+  commit, and that a span lies in one bucket.
+- **Reads that return wrong bytes.** A read of a source object and a read
+  back fail or succeed; they never return damaged bytes. A damaged upload is
+  stored damaged, and the read back finds it.
+- **The kept traces of the replacement witnesses** hold few faults in the
+  upload of a replacement pack: the witnesses `NeverCompactionReadBackCaught`
+  and `NeverCompactionRecordError` are the two that require one.
+- **The same call twice.** A pass never repeats a call, so the branch of
+  `replaceWindows` that accepts a replay with the same digest never runs
+  here. The path checks what the code does after a lost reply: the pass ends,
+  the replacement counts once, and the next pass finds nothing to do. The
+  catalog's unit tests call the transaction twice.
+- **Samples.** The fixture has one series with three samples in each base
+  window, and late samples with new timestamps. The model has the late
+  samples only, and its invariant about them constrains a replacement only in
+  `lifecycle_replace` and `lifecycle_backfill_span`. The model's variant in
+  which a backfill drops the stored samples has no Go mutant: the fixture's
+  source always holds what Cold stores.
 - **Collector passes of several batches.** The model and the tests give the
   collector one batch for each pass (`MaxBatches: 1`). The code's loop over
   batches, with the keys whose deletion already failed in the pass and its
@@ -455,11 +668,18 @@ simulation seeds (2,000 instead of 5,000).
   be removed without failing the path. The catalog's unit tests detect each.
 - **Faults that are never injected.** The source never fails or disagrees
   with the export. A retirement never fails or loses its reply. Reading the
-  catalog (`archLoad`) fails but never loses a reply.
+  catalog (`archLoad`, `compLoad`, `compSelect`, `bfLoad`, `bfSelect`) and
+  reading a source object fail but never lose a reply or return damaged
+  bytes.
 - **Sampling.** The model-based traces are samples of Quint's random
-  simulator from three small instances (at most three attempts, two faults
+  simulator from six small instances (at most four attempts, two faults
   and one crash); they are not coverage-guided, and rare outcomes are thin
-  (in 60 traces of the main instance: one torn and three partial uploads).
+  (in 60 traces of the main instance: four torn uploads and one partial).
+  The traces of the three instances with compaction and backfill, and every
+  kept trace, are sampled with `sampleStep`, which takes seven steps in
+  eight from a list of calls that succeed and a few chosen faults (a lost
+  commit, a failed record, a damaged upload, a retirement under a
+  compaction): they reach deep situations and under-sample other faults.
   The kept traces depend on the pinned Quint version and their seeds;
   `scripts/test_spectrace.py` checks that each exists, not that it is the
   one the current model gives.
@@ -484,10 +704,13 @@ simulation seeds (2,000 instead of 5,000).
   is not proved. A proof that the Go code refines the model would need the
   code's I/O and SQL in a proof assistant; see the roadmap.
 - **Larger instances.** TLC covers the instances in `specs/lifecycle.qnt`
-  (at most two windows, three attempts, two faults, one crash). The Veil
-  model removes the bounds for its relational abstraction only, and nothing
-  checks that this abstraction covers the Quint model: a change to
-  `lifecycle.qnt` does not fail `make test-veil`.
+  (at most two windows, four attempts, two faults, one crash; one compaction
+  bucket; one late sample). The Veil model removes the bounds for its
+  relational abstraction only, and nothing checks that this abstraction
+  covers the Quint model: a change to `lifecycle.qnt` does not fail `make
+  test-veil`. The Veil model has no compaction and no backfill: its steps are
+  the ones of the model before ADR 0025, and S-COV-3 and S-COV-4 are not in
+  its invariant.
 - **Platforms.** The tests run on Linux with cgo (SQLite, `flock`).
 
 ### Residual risks
@@ -515,8 +738,12 @@ In order of expected value for the cost:
    `catalog.Repository`; the ledger observation needs the PostgreSQL table
    names. Run it in the `mvp` job, which has a database. Then add the lease
    as a process and replay TLC traces of the TLA+ model's lease steps.
-3. **Compaction and backfill** as steps of the life-cycle model, with their
-   mutants.
+3. **The rest of issue #96.** Compaction and backfill are steps of the
+   life-cycle model now. Multipart uploads need a simulated S3 store with
+   multipart upload; the lease and the fencing token need the PostgreSQL
+   catalog in the harness (item 2). The TLA+ model can go when all three are
+   there. A compaction pass of several spans and a backfill of several
+   windows are smaller additions to the present model.
 4. **S3 behavior**: per-request timeouts and retries; an in-memory S3 with multipart uploads behind the budget transport.
 5. **Trace validation of real runs.** Record the same events from a test
    deployment: each catalog transaction already has a total order (the

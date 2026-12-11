@@ -20,11 +20,17 @@ interleaving of two archivers over a few windows while:
 - Cold retention retires the oldest window of a stream at any time.
 
 [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) restates five of the
-invariants below for a single catalog owner, with one step for every call of
+invariants below and `WindowsAppendOnly` for a single catalog owner, with one step for every call of
 the Go code, so that its traces can drive the code
-([ADR 0024](../docs/adr/0024-lifecycle-verification-path.md)). This model stays
-the one for the lease, the fencing token, multipart uploads, compaction and
-backfill. The [property registry](../docs/properties.md) names both statements
+([ADR 0024](../docs/adr/0024-lifecycle-verification-path.md)), and since
+[ADR 0025](../docs/adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)
+also compaction and backfill on the SQLite catalog, with variants that fail
+for the reason of `VmtierPublication_CompactUnrecorded.cfg` and
+`VmtierPublication_BackfillUnrecorded.cfg`
+([the list](../docs/verification.md#tla-configurations-and-their-quint-counterparts)).
+This model stays the one for the lease, the fencing token and multipart
+uploads, and it keeps its compaction and backfill steps: nothing was removed
+from it. The [property registry](../docs/properties.md) names both statements
 of a property under one identifier.
 
 ## What corresponds to what

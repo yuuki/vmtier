@@ -29,9 +29,10 @@ import (
 )
 
 // The tests in this file and in lifecycle_mbt_test.go, lifecycle_dst_test.go
-// run the archiver, the collector and Cold retention of this package against
-// a real SQLite catalog and a real directory store, one call at a time, in
-// the vocabulary of specs/lifecycle.qnt. docs/verification.md describes them.
+// run the archiver, the collector, Cold retention, the compactor and the
+// backfiller of this package against a real SQLite catalog and a real
+// directory store, one call at a time, in the vocabulary of
+// specs/lifecycle.qnt. docs/verification.md describes them.
 
 // Property identifiers of specs/properties.json. A failure names the
 // property that it violates.
@@ -42,9 +43,12 @@ const (
 	propCollectorSparesPublished = "S-GC-1 CollectorSparesPublished"
 	propCoverageContiguous       = "S-COV-1 CoverageContiguous"
 	propGenerationCounts         = "S-COV-2 GenerationCounts"
+	propWindowsAppendOnly        = "S-COV-3 WindowsAppendOnly"
+	propReplacementsKeepSamples  = "S-COV-4 ReplacementsKeepSamples"
 	propLifecycleRefinement      = "R-LIFE-1 LifecycleRefinement"
 	propWindowsArePublished      = "L-ARCH-1 EligibleWindowsArePublished"
 	propOrphansAreCollected      = "L-GC-1 OrphansAreCollected"
+	propReplacementsComplete     = "L-REPL-1 ReplacementsComplete"
 )
 
 // lifecycleQuantum is the virtual time between two steps. It exceeds
@@ -77,8 +81,8 @@ type lifecycleState struct {
 	Generation int `json:"generation"`
 	Coverage   int `json:"coverage"`
 	Start      int `json:"start"`
-	// Windows maps a published window's index to its attempt.
-	Windows map[string]int `json:"windows"`
+	// Windows are the published windows and compacted spans, oldest first.
+	Windows []lifecycleWindow `json:"windows"`
 	// Objects maps a stored key to Good or Bad; absent keys are left out.
 	Objects map[string]string `json:"objects"`
 	// Ledger maps a recorded key to Pending, Retired or Deleting.
@@ -88,6 +92,28 @@ type lifecycleState struct {
 	// Arch maps an archiver to its program counter.
 	Arch map[string]string `json:"arch"`
 	Gc   lifecycleGc       `json:"gc"`
+	// Comp and Bf are the compactor and the backfiller.
+	Comp lifecycleRep `json:"comp"`
+	Bf   lifecycleRep `json:"bf"`
+	// Late lists the base windows for which the source holds a late sample.
+	Late []int `json:"late"`
+}
+
+// lifecycleWindow is a published window or span of the base windows
+// [Lo, Hi). Att is the attempt that uploaded its objects. Fill lists the
+// base windows whose late sample its pack holds.
+type lifecycleWindow struct {
+	Lo   int   `json:"lo"`
+	Hi   int   `json:"hi"`
+	Att  int   `json:"att"`
+	Fill []int `json:"fill"`
+}
+
+// lifecycleRep is a compactor or a backfiller. Next is the key of the
+// source object that it reads next.
+type lifecycleRep struct {
+	Pc   string `json:"pc"`
+	Next int    `json:"next,omitempty"`
 }
 
 // lifecycleGc is the collector. Next is the key of its next deletion.
@@ -120,11 +146,22 @@ func (r *counterReader) Read(p []byte) (int, error) {
 
 // inProcessSource serves the fixture source without a network connection, so
 // that an export neither waits on a socket nor leaves the virtual clock.
-type inProcessSource struct{ handler http.Handler }
+type inProcessSource struct {
+	t       *testing.T
+	handler http.Handler
+}
 
 func (s inProcessSource) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {
 		return nil, err
+	}
+	// The guards that every request to the source carries.
+	q := req.URL.Query()
+	if q.Get("deny_partial_response") != "1" {
+		s.t.Errorf("the request %s lacks the partial response guard", req.URL.Path)
+	}
+	if !strings.HasSuffix(req.URL.Path, "/export/native") && q.Get("nocache") != "1" {
+		s.t.Errorf("the request %s lacks the oracle cache guard", req.URL.Path)
 	}
 	rec := httptest.NewRecorder()
 	s.handler.ServeHTTP(rec, req)
@@ -143,7 +180,10 @@ type lifecycleWorld struct {
 	ledger  *sql.DB
 	// The constants of the model that the configuration follows.
 	windows, batch int
-	archivers      map[int]*Archiver
+	// target is the compaction window in base windows.
+	target    int
+	source    *mutableSource
+	archivers map[int]*Archiver
 	// attempt is the model's attempt number of each archiver's pass, and
 	// attempts the number of passes that loaded the catalog.
 	attempt  map[int]int
@@ -157,15 +197,46 @@ type lifecycleWorld struct {
 	recorded map[string]bool
 	strays   map[string]bool
 	steps    []simtest.TraceStep
+	// taskAttempt is the attempt of the pack that a compactor or a backfiller
+	// stages in its pass, and own the keys of that pack.
+	taskAttempt map[string]int
+	own         map[string]map[string]bool
+	// replacing maps the attempt of a compaction or a backfill to its task,
+	// and replaced holds those that were ever published.
+	replacing map[int]string
+	replaced  map[int]bool
+	// late holds the base windows that gained a late sample in the source.
+	late map[int]bool
+	// attemptWindow is the base window that each archiver's pass archives.
+	attemptWindow map[int]int
+	// archiverCount is the number of archivers that the run may start.
+	archiverCount int
+	// lateUpload is the key of the pending PUT when its record is already
+	// claimed or forgotten.
+	lateUpload string
+	// The published windows and the samples that Cold held at the previous
+	// check, for the properties about steps.
+	prev *publishedContent
 }
 
 func archiverTask(a int) string { return "archiver-" + strconv.Itoa(a) }
 
 const (
-	collectorTask = "collector"
-	retireTask    = "retention"
-	lifecycleSpec = "lifecycle.qnt"
+	collectorTask  = "collector"
+	retireTask     = "retention"
+	compactorTask  = "compactor"
+	backfillerTask = "backfiller"
+	lifecycleSpec  = "lifecycle.qnt"
+	// lifecycleTarget is the compaction window of the tests, in base windows.
+	lifecycleTarget = 2
+	// The fixture's series, and the offset of a late sample in its window.
+	lifecycleJob        = "a"
+	lifecycleLateOffset = 20
 )
+
+// replacerPrefix is the prefix of the model's steps of a task that replaces
+// windows.
+var replacerPrefix = map[string]string{compactorTask: "comp", backfillerTask: "bf"}
 
 // newLifecycleWorld must run inside a synctest bubble.
 func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
@@ -174,14 +245,21 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 	rand.Reader = &counterReader{}
 	t.Cleanup(func() { rand.Reader = previous })
 
-	source := &sqliteSource{exports: map[string]int{}}
+	source := &mutableSource{series: map[string]map[int64]int64{}}
 	cfg := baseConfig("http://source.invalid")
-	cfg.HTTPClient = &http.Client{Transport: inProcessSource{source.handler(t)}}
+	cfg.HTTPClient = &http.Client{Transport: inProcessSource{t, source.handler()}}
 	// Every window of the model is old enough to archive and to retire from
 	// the first step, and Hot retention never expires a window.
 	now := time.Now()
 	cfg.CoverageStart = now.Truncate(time.Hour).Add(-time.Duration(windows+3) * time.Hour).UnixMilli()
 	cfg.Retention = 2000000 * time.Hour
+	// Three samples in every base window.
+	for i := range windows {
+		start := cfg.CoverageStart + int64(i)*cfg.Window.Milliseconds()
+		source.set(lifecycleJob, start, 1)
+		source.set(lifecycleJob, start+10, 2)
+		source.set(lifecycleJob, start+cfg.Window.Milliseconds()-1, 3)
+	}
 
 	root := t.TempDir()
 	blobDir, catalogDir := filepath.Join(root, "blobs"), filepath.Join(root, "catalog")
@@ -203,10 +281,12 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 	ledger.SetMaxOpenConns(1)
 	w := &lifecycleWorld{
 		t: t, sim: simtest.New(), cfg: cfg, repo: repo, blobs: blobs, blobDir: blobDir, ledger: ledger,
-		windows: windows, batch: batch,
+		windows: windows, batch: batch, target: lifecycleTarget, source: source,
 		archivers: map[int]*Archiver{}, attempt: map[int]int{},
 		modelKey: map[string]int{}, implKey: map[int]string{}, intended: map[string]string{},
 		recorded: map[string]bool{}, strays: map[string]bool{},
+		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
+		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{}, attemptWindow: map[int]int{},
 	}
 	return w
 }
@@ -219,6 +299,8 @@ func (w *lifecycleWorld) close() {
 	}
 	w.sim.Crash(collectorTask)
 	w.sim.Crash(retireTask)
+	w.sim.Crash(compactorTask)
+	w.sim.Crash(backfillerTask)
 	if client := w.cfg.HTTPClient; client != nil {
 		client.CloseIdleConnections()
 	}
@@ -233,11 +315,35 @@ func (w *lifecycleWorld) windowMS() int64 { return w.cfg.Window.Milliseconds() }
 // Steps
 
 // stepNameOf maps the call a process waits to make to the step of the model.
-func stepNameOf(op *simtest.Op) string {
+func (w *lifecycleWorld) stepNameOf(op *simtest.Op) string {
 	if op == nil {
 		return ""
 	}
 	payload := len(op.Keys) == 1 && strings.HasSuffix(op.Keys[0], ".pack")
+	if prefix := replacerPrefix[op.Task]; prefix != "" {
+		switch {
+		case op.Name == "Status":
+			return prefix + "Load"
+		case op.Name == "Select":
+			return prefix + "Select"
+		case op.Name == "RecordPendingObjects":
+			return prefix + "Record"
+		case op.Name == "Put" && payload:
+			return prefix + "PutData"
+		case op.Name == "Put":
+			return prefix + "PutIndex"
+		// A read of a stored source object, or the read back of an upload.
+		case op.Name == "Get" && !w.own[op.Task][op.Keys[0]]:
+			return prefix + "Get"
+		case op.Name == "Get" && payload:
+			return prefix + "GetData"
+		case op.Name == "Get":
+			return prefix + "GetIndex"
+		case op.Name == "CompactWindows" && op.Task == compactorTask, op.Name == "BackfillWindow" && op.Task == backfillerTask:
+			return prefix + "Commit"
+		}
+		return op.Name
+	}
 	switch op.Name {
 	case "Status":
 		return "archLoad"
@@ -277,6 +383,23 @@ var archPcOf = map[string]string{
 }
 
 var gcPcOf = map[string]string{"gcDelete": "GDeleting", "gcForget": "GForget", "gcDefer": "GDefer"}
+
+// repPcOf maps the call a compactor or a backfiller waits to make, without
+// the prefix of its step, to the model's program counter.
+var repPcOf = map[string]string{
+	"Select": "RLoaded", "Get": "RSelected", "Record": "RStaged", "PutData": "RRecorded", "PutIndex": "RPutData",
+	"GetData": "RPutIndex", "GetIndex": "RGotData", "Commit": "RGotIndex",
+}
+
+var replacerSteps = map[string]string{}
+
+func init() {
+	for task, prefix := range replacerPrefix {
+		for suffix := range repPcOf {
+			replacerSteps[prefix+suffix] = task
+		}
+	}
+}
 
 // apply takes one step of the model in the code. It returns a violation of
 // R-LIFE-1 when the code cannot take the step: the process that the step
@@ -319,9 +442,34 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 			return violates(propLifecycleRefinement, "step %s: the collector is not running", step)
 		}
 		w.sim.Crash(collectorTask)
+	case "compLoad":
+		v = w.startCompactor()
+		if v == nil {
+			v = w.stepTask(compactorTask, step.Name, outcome)
+		}
+	case "bfLoad":
+		v = w.startBackfiller(step.Lo, step.Hi)
+		if v == nil {
+			v = w.stepTask(backfillerTask, step.Name, outcome)
+		}
+	case "compCrash", "bfCrash":
+		task := compactorTask
+		if step.Name == "bfCrash" {
+			task = backfillerTask
+		}
+		if !w.sim.Running(task) {
+			return violates(propLifecycleRefinement, "step %s: the %s is not running", step, task)
+		}
+		w.sim.Crash(task)
+	case "lateWrite":
+		v = w.lateWrite(step.Lo)
 	default:
-		// A call of the code that the model has no step for.
-		return violates(propLifecycleRefinement, "the model has no step %q", step.Name)
+		task, ok := replacerSteps[step.Name]
+		if !ok {
+			// A call of the code that the model has no step for.
+			return violates(propLifecycleRefinement, "the model has no step %q", step.Name)
+		}
+		v = w.stepTask(task, step.Name, outcome)
 	}
 	if v != nil {
 		return v
@@ -333,7 +481,7 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 func (w *lifecycleWorld) startArchiver(a int) *violation {
 	name := archiverTask(a)
 	if w.sim.Running(name) {
-		return violates(propLifecycleRefinement, "archLoad: archiver %d still runs its previous pass and waits at %s", a, stepNameOf(w.sim.Pending(name)))
+		return violates(propLifecycleRefinement, "archLoad: archiver %d still runs its previous pass and waits at %s", a, w.stepNameOf(w.sim.Pending(name)))
 	}
 	arch := w.archivers[a]
 	if arch == nil {
@@ -350,11 +498,80 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 	return nil
 }
 
+// startCompactor starts a compaction pass of at most one span. Every window
+// is old enough to compact.
+func (w *lifecycleWorld) startCompactor() *violation {
+	if w.sim.Running(compactorTask) {
+		return violates(propLifecycleRefinement, "compLoad: the compactor still runs its previous pass and waits at %s", w.stepNameOf(w.sim.Pending(compactorTask)))
+	}
+	w.taskAttempt[compactorTask], w.own[compactorTask] = 0, map[string]bool{}
+	// A new process for every pass: a compactor keeps nothing that the model has.
+	compactor := &Compactor{
+		Store: w.sim.Store(compactorTask, w.blobs), Catalog: w.sim.Catalog(compactorTask, w.repo),
+		TargetWindow: time.Duration(w.target) * w.cfg.Window, MaxSpans: 1, SpanTimeout: lifecycleWindowTimeout,
+		PackLimits: w.cfg.PackLimits, IndexEncoding: w.cfg.IndexEncoding,
+	}
+	w.sim.Go(compactorTask, func() error {
+		_, err := compactor.RunPass(context.Background())
+		return err
+	})
+	return nil
+}
+
+// startBackfiller starts a backfill of the base windows [lo, hi).
+func (w *lifecycleWorld) startBackfiller(lo, hi int) *violation {
+	if w.sim.Running(backfillerTask) {
+		return violates(propLifecycleRefinement, "bfLoad: the backfiller still runs its previous run and waits at %s", w.stepNameOf(w.sim.Pending(backfillerTask)))
+	}
+	w.taskAttempt[backfillerTask], w.own[backfillerTask] = 0, map[string]bool{}
+	backfiller := &Backfiller{
+		Store: w.sim.Store(backfillerTask, w.blobs), Catalog: w.sim.Catalog(backfillerTask, w.repo), Config: w.cfg,
+		Tenant: w.cfg.Tenants[0], SourceID: w.cfg.Sources[0].ID,
+		Start: w.cfg.CoverageStart + int64(lo)*w.windowMS(), End: w.cfg.CoverageStart + int64(hi)*w.windowMS(),
+		WindowTimeout: lifecycleWindowTimeout,
+	}
+	w.sim.Go(backfillerTask, func() error {
+		_, err := backfiller.Run(context.Background())
+		return err
+	})
+	return nil
+}
+
+// lateWrite gives the source a sample for base window i, as an administrator
+// who writes to Hot after the window was published.
+func (w *lifecycleWorld) lateWrite(i int) *violation {
+	if w.late[i] {
+		return violates(propLifecycleRefinement, "lateWrite: base window %d has its late sample already", i)
+	}
+	if w.attempted(i) {
+		return violates(propLifecycleRefinement, "lateWrite: an archiver's attempt for base window %d is in flight", i)
+	}
+	w.late[i] = true
+	w.source.set(lifecycleJob, w.lateTimestamp(i), 9)
+	return nil
+}
+
+// attempted reports whether an archiver's pass for base window i is in
+// flight. The model allows no late write then (lateWrite in
+// specs/lifecycle.qnt).
+func (w *lifecycleWorld) attempted(i int) bool {
+	for a, window := range w.attemptWindow {
+		if window == i && w.sim.Pending(archiverTask(a)) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *lifecycleWorld) lateTimestamp(i int) int64 {
+	return w.cfg.CoverageStart + int64(i)*w.windowMS() + lifecycleLateOffset
+}
+
 // startCollector starts a pass whose claim takes the pending and retired
 // keys recorded up to the record time of the model key upto.
 func (w *lifecycleWorld) startCollector(upto int) *violation {
 	if w.sim.Running(collectorTask) {
-		return violates(propLifecycleRefinement, "gcClaim: the collector still runs its previous pass and waits at %s", stepNameOf(w.sim.Pending(collectorTask)))
+		return violates(propLifecycleRefinement, "gcClaim: the collector still runs its previous pass and waits at %s", w.stepNameOf(w.sim.Pending(collectorTask)))
 	}
 	minAge := 100000 * time.Hour
 	if upto != 0 {
@@ -379,17 +596,21 @@ func (w *lifecycleWorld) startRetirement() *violation {
 		w.t.Fatal(err)
 	}
 	stream := status.Coverage[0]
-	if stream.Start >= stream.End {
+	_, plan := w.plan()
+	if stream.Start >= stream.End || len(plan.Windows) == 0 {
 		return violates(propLifecycleRefinement, "retire: no window is published")
 	}
-	// The boundary lands on the end of the oldest window (retentionEnding).
+	// The boundary lands on the end of the oldest window or span
+	// (catalog.RetentionBoundary).
 	half := w.windowMS() / 2
-	retention := time.Duration(time.Now().UnixMilli()-stream.Start-2*w.windowMS()-half) * time.Millisecond
+	width := plan.Windows[0].End - plan.Windows[0].Start
+	retention := time.Duration(time.Now().UnixMilli()-stream.Start-width-w.windowMS()-half) * time.Millisecond
 	repo := w.sim.Catalog(retireTask, w.repo)
 	w.sim.Go(retireTask, func() error {
+		// The call returns the base windows of the one window or span.
 		n, err := repo.RetireWindows(context.Background(), retention, 1)
-		if err == nil && n != 1 {
-			err = fmt.Errorf("retired %d windows, want 1", n)
+		if want := int(width / w.windowMS()); err == nil && n != want {
+			err = fmt.Errorf("retired %d base windows, want the %d of the oldest window", n, want)
 		}
 		return err
 	})
@@ -403,20 +624,28 @@ func (w *lifecycleWorld) startRetirement() *violation {
 func (w *lifecycleWorld) timeOut() ([]simtest.TraceStep, *violation) {
 	type waiting struct {
 		a    int
+		task string
 		step string
 	}
 	var inFlight []waiting
 	for a := range w.archivers {
 		if pending := w.sim.Pending(archiverTask(a)); pending != nil {
-			inFlight = append(inFlight, waiting{a, stepNameOf(pending)})
+			inFlight = append(inFlight, waiting{a, archiverTask(a), w.stepNameOf(pending)})
 		}
 	}
 	sort.Slice(inFlight, func(i, j int) bool { return inFlight[i].a < inFlight[j].a })
+	// A compactor and a backfiller have a deadline for their work on one
+	// span, not for the reads of the catalog that come before it.
+	for _, task := range []string{compactorTask, backfillerTask} {
+		if pending := w.sim.Pending(task); pending != nil && pending.Name != "Status" && pending.Name != "Select" {
+			inFlight = append(inFlight, waiting{0, task, w.stepNameOf(pending)})
+		}
+	}
 	w.sim.Advance(lifecycleWindowTimeout + time.Hour)
 	var steps []simtest.TraceStep
 	for _, x := range inFlight {
-		if w.sim.Running(archiverTask(x.a)) {
-			return nil, violates(propLifecycleRefinement, "archiver %d still waits at %s after its attempt's deadline passed", x.a, stepNameOf(w.sim.Pending(archiverTask(x.a))))
+		if w.sim.Running(x.task) {
+			return nil, violates(propLifecycleRefinement, "%s still waits at %s after its attempt's deadline passed", x.task, w.stepNameOf(w.sim.Pending(x.task)))
 		}
 		steps = append(steps, simtest.TraceStep{Name: x.step, Who: x.a, Outcome: string(simtest.Fail)})
 	}
@@ -431,7 +660,7 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		err, _ := w.sim.Result(task)
 		return violates(propLifecycleRefinement, "step %s: %s is not running (its last pass returned: %v)", step, task, err)
 	}
-	if got := stepNameOf(pending); got != step {
+	if got := w.stepNameOf(pending); got != step {
 		return violates(propLifecycleRefinement, "step %s: %s waits at %s (%s) instead", step, task, got, pending)
 	}
 	if v := w.beforeCall(task, pending); v != nil {
@@ -445,6 +674,22 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 			w.recorded[key] = true
 		}
 	}
+	if op.Name == "Put" && w.lateUpload != "" {
+		if outcome != simtest.Fail && op.Outcome != "timeout" {
+			w.strays[w.lateUpload] = true
+		}
+		w.lateUpload = ""
+	}
+	// A pass ends with its commit, and it reports the error of the commit.
+	if strings.HasSuffix(step, "Commit") && replacerPrefix[task] != "" {
+		err, done := w.sim.Result(task)
+		if !done {
+			return violates(propLifecycleRefinement, "step %s: %s still waits at %s after its commit", step, task, w.stepNameOf(w.sim.Pending(task)))
+		}
+		if (op.Err != nil) != (err != nil) {
+			return violates(propLifecycleRefinement, "step %s: the commit returned %v, the pass returned %v", step, op.Err, err)
+		}
+	}
 	// The retirement must have retired exactly the oldest window.
 	if step == "retire" && op.Err == nil {
 		if err, done := w.sim.Result(task); !done || err != nil {
@@ -455,6 +700,18 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		a, _ := strconv.Atoi(strings.TrimPrefix(task, "archiver-"))
 		w.attempts++
 		w.attempt[a] = w.attempts
+		// The window of the pass is the first that the catalog lacks now.
+		w.attemptWindow[a] = w.published().coverage
+	}
+	// A compactor or a backfiller takes its attempt when it has read its
+	// sources and is about to record the keys of the new pack: the code has
+	// then drawn the nonce of the keys.
+	if replacerPrefix[task] != "" && w.taskAttempt[task] == 0 {
+		if next := w.sim.Pending(task); next != nil && next.Name == "RecordPendingObjects" {
+			w.attempts++
+			w.taskAttempt[task] = w.attempts
+			w.replacing[w.attempts] = task
+		}
 	}
 	if op.Err != nil && !simtest.IsInjected(op.Err) && step == "retire" {
 		return violates(propLifecycleRefinement, "retire: %v", op.Err)
@@ -467,9 +724,16 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 func (w *lifecycleWorld) beforeCall(task string, op *simtest.Op) *violation {
 	switch op.Name {
 	case "RecordPendingObjects", "Put":
-		a, _ := strconv.Atoi(strings.TrimPrefix(task, "archiver-"))
+		att := w.taskAttempt[task]
+		if replacerPrefix[task] == "" {
+			a, _ := strconv.Atoi(strings.TrimPrefix(task, "archiver-"))
+			att = w.attempt[a]
+		}
 		for _, key := range op.Keys {
-			w.bind(key, w.attempt[a])
+			w.bind(key, att)
+			if replacerPrefix[task] != "" {
+				w.own[task][key] = true
+			}
 		}
 	}
 	switch op.Name {
@@ -478,8 +742,10 @@ func (w *lifecycleWorld) beforeCall(task string, op *simtest.Op) *violation {
 		sum := sha256.Sum256(op.Arg.([]byte))
 		w.intended[key] = hex.EncodeToString(sum[:])
 		// An upload that lands after its key was claimed is a stray.
+		// It counts when the upload takes effect (stepTask).
+		w.lateUpload = ""
 		if state, ok := w.ledgerStates()[key]; (ok && state == "Deleting") || (!ok && w.recorded[key]) {
-			w.strays[key] = true
+			w.lateUpload = key
 		}
 	case "Delete":
 		if published := w.publishedKeys(); published[op.Keys[0]] {
@@ -579,26 +845,74 @@ func (w *lifecycleWorld) publishedKeys() map[string]bool {
 	return out
 }
 
-// observe maps the catalog, the ledger, the store and the waiting calls to
-// the abstract state of the model.
-func (w *lifecycleWorld) observe() lifecycleState {
+// publishedWindow is a published window as the catalog and the store show
+// it. samples are the samples in its pack, in time order; they are nil when
+// problem says why the pack cannot be read.
+type publishedWindow struct {
+	lifecycleWindow
+	window  catalog.Window
+	samples []coldSample
+	problem *violation
+}
+
+// coldSample is one stored sample: its series, its timestamp and its value.
+type coldSample struct {
+	series string
+	ts     int64
+	value  float64
+}
+
+// publishedContent is what Cold serves: the retained range and its windows.
+type publishedContent struct {
+	status          catalog.Status
+	start, coverage int
+	windows         []publishedWindow
+}
+
+// published reads the published windows and the samples of their packs.
+func (w *lifecycleWorld) published() *publishedContent {
 	status, plan := w.plan()
 	stream := status.Coverage[0]
 	ms := w.windowMS()
-	st := lifecycleState{
-		Generation: int(status.Generation),
-		Coverage:   int((stream.End - w.cfg.CoverageStart) / ms),
-		Start:      int((stream.Start - w.cfg.CoverageStart) / ms),
-		Windows:    map[string]int{}, Objects: map[string]string{}, Ledger: map[string]string{}, Arch: map[string]string{},
-		Order: [][]int{},
-	}
+	out := &publishedContent{status: status,
+		start: int((stream.Start - w.cfg.CoverageStart) / ms), coverage: int((stream.End - w.cfg.CoverageStart) / ms)}
 	for _, window := range plan.Windows {
-		idx := strconv.FormatInt((window.Start-w.cfg.CoverageStart)/ms, 10)
+		lo := int((window.Start - w.cfg.CoverageStart) / ms)
 		if len(window.Packs) != 1 {
-			w.t.Fatalf("window %s has %d packs; the fixture has one", idx, len(window.Packs))
+			w.t.Fatalf("window %d has %d packs; the fixture has one", lo, len(window.Packs))
 		}
-		st.Windows[idx] = w.modelKey[window.Packs[0].DataKey] / 2
+		pw := publishedWindow{window: window, lifecycleWindow: lifecycleWindow{
+			Lo: lo, Hi: int((window.End - w.cfg.CoverageStart) / ms), Att: w.modelKey[window.Packs[0].DataKey] / 2, Fill: []int{}}}
+		pw.samples, pw.problem = w.readPack(context.Background(), window, window.Packs[0])
+		for _, sample := range pw.samples {
+			if i := int((sample.ts - w.cfg.CoverageStart) / ms); sample.ts == w.lateTimestamp(i) {
+				pw.Fill = append(pw.Fill, i)
+			}
+		}
+		out.windows = append(out.windows, pw)
 	}
+	return out
+}
+
+// observe maps the catalog, the ledger, the store and the waiting calls to
+// the abstract state of the model.
+func (w *lifecycleWorld) observe() lifecycleState {
+	content := w.published()
+	st := lifecycleState{
+		Generation: int(content.status.Generation),
+		Coverage:   content.coverage,
+		Start:      content.start,
+		Windows:    []lifecycleWindow{}, Objects: map[string]string{}, Ledger: map[string]string{}, Arch: map[string]string{},
+		Order: [][]int{}, Late: []int{},
+	}
+	for _, window := range content.windows {
+		st.Windows = append(st.Windows, window.lifecycleWindow)
+	}
+	for i := range w.late {
+		st.Late = append(st.Late, i)
+	}
+	sort.Ints(st.Late)
+	st.Comp, st.Bf = w.observeReplacer(compactorTask), w.observeReplacer(backfillerTask)
 	for _, key := range storedObjects(w.t, w.blobDir) {
 		k, ok := w.modelKey[key]
 		if !ok {
@@ -633,15 +947,19 @@ func (w *lifecycleWorld) observe() lifecycleState {
 		sort.Ints(byTime[created])
 		st.Order = append(st.Order, byTime[created])
 	}
+	// Every archiver of the run, also one that has not started a pass.
+	for a := 1; a <= max(w.archiverCount, 1); a++ {
+		st.Arch[strconv.Itoa(a)] = "AIdle"
+	}
 	for a := range w.attempt {
 		st.Arch[strconv.Itoa(a)] = "AIdle"
 		if pending := w.sim.Pending(archiverTask(a)); pending != nil {
-			st.Arch[strconv.Itoa(a)] = archPcOf[stepNameOf(pending)]
+			st.Arch[strconv.Itoa(a)] = archPcOf[w.stepNameOf(pending)]
 		}
 	}
 	st.Gc.Pc = "GIdle"
 	if pending := w.sim.Pending(collectorTask); pending != nil {
-		st.Gc.Pc = gcPcOf[stepNameOf(pending)]
+		st.Gc.Pc = gcPcOf[w.stepNameOf(pending)]
 		keys := make([]int, 0, len(pending.Keys))
 		for _, key := range pending.Keys {
 			keys = append(keys, w.modelKey[key])
@@ -657,6 +975,20 @@ func (w *lifecycleWorld) observe() lifecycleState {
 		}
 	}
 	return st
+}
+
+// observeReplacer maps the call that a compactor or a backfiller waits to
+// make to its program counter in the model.
+func (w *lifecycleWorld) observeReplacer(task string) lifecycleRep {
+	pending := w.sim.Pending(task)
+	if pending == nil {
+		return lifecycleRep{Pc: "RIdle"}
+	}
+	rep := lifecycleRep{Pc: repPcOf[strings.TrimPrefix(w.stepNameOf(pending), replacerPrefix[task])]}
+	if rep.Pc == "RSelected" {
+		rep.Next = w.modelKey[pending.Keys[0]]
+	}
+	return rep
 }
 
 // diffStates compares the state of the model with the observed one and
@@ -675,6 +1007,9 @@ func diffStates(model, code lifecycleState) string {
 		{"ledger", model.Ledger, code.Ledger},
 		{"order", model.Order, code.Order},
 		{"gc.pc", model.Gc.Pc, code.Gc.Pc},
+		{"comp", model.Comp, code.Comp},
+		{"bf", model.Bf, code.Bf},
+		{"late", model.Late, code.Late},
 	}
 	// An archiver that never ran is idle in the model and unknown to the test.
 	for a, pc := range model.Arch {
@@ -710,20 +1045,31 @@ func sortedInts(in []int) []int {
 // Invariants, checked on the code's own state without the model
 
 // checkInvariants checks the safety properties of the life cycle on the
-// catalog, the ledger and the store.
+// catalog, the ledger and the store, and the properties about steps against
+// what the previous check saw.
 func (w *lifecycleWorld) checkInvariants() *violation {
-	ctx := context.Background()
-	status, plan := w.plan()
-	stream := status.Coverage[0]
+	content := w.published()
+	stream := content.status.Coverage[0]
 	ms := w.windowMS()
+
+	// S-COV-3: every window of the previous check is still published, was
+	// retired, or was replaced as a compaction or a backfill may.
+	prev := w.prev
+	w.prev = content
+	if prev != nil {
+		if v := w.checkAppendOnly(prev, content); v != nil {
+			return v
+		}
+	}
 
 	// S-COV-1: the published windows partition [start, end) of the stream.
 	if stream.Start > stream.End || (stream.Start-w.cfg.CoverageStart)%ms != 0 || (stream.End-w.cfg.CoverageStart)%ms != 0 {
 		return violates(propCoverageContiguous, "coverage [%d,%d) is not an aligned range", stream.Start, stream.End)
 	}
 	next := stream.Start
-	for _, window := range plan.Windows {
-		if window.Start != next || window.End != window.Start+ms {
+	for _, pw := range content.windows {
+		window := pw.window
+		if window.Start != next || window.End <= window.Start || (window.End-window.Start)%ms != 0 {
 			return violates(propCoverageContiguous, "window [%d,%d) does not continue the coverage at %d", window.Start, window.End, next)
 		}
 		next = window.End
@@ -731,27 +1077,82 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	if next != stream.End {
 		return violates(propCoverageContiguous, "published windows end at %d, coverage at %d", next, stream.End)
 	}
-	// S-COV-2: one stream without compaction: every publication adds one
-	// window and one generation.
-	if published := uint64((stream.End - w.cfg.CoverageStart) / ms); status.Generation != published {
-		return violates(propGenerationCounts, "generation %d after %d publications", status.Generation, published)
+	// A compacted span lies in one bucket of the compaction window, as the
+	// span that the model's compSelect takes.
+	for _, pw := range content.windows {
+		if pw.Hi-pw.Lo > 1 && pw.Lo/w.target != (pw.Hi-1)/w.target {
+			return violates(propLifecycleRefinement, "the span [%d,%d) crosses a bucket of %d base windows; a compaction merges the windows of one aligned bucket", pw.Lo, pw.Hi, w.target)
+		}
+	}
+	// S-COV-2: every publication adds one base window and one generation,
+	// and every replacement that was ever published one generation. The
+	// replacements are counted from the windows, not from the generation.
+	for _, pw := range content.windows {
+		if w.replacing[pw.Att] != "" {
+			w.replaced[pw.Att] = true
+		}
+	}
+	if want := uint64(content.coverage + len(w.replaced)); content.status.Generation != want {
+		return violates(propGenerationCounts, "generation %d after %d publications and %d replacements", content.status.Generation, content.coverage, len(w.replaced))
 	}
 
 	rows := w.ledgerRows()
 	published := map[string]bool{}
-	for _, window := range plan.Windows {
-		for _, ref := range window.Packs {
-			// S-OBJ-1: every referenced object exists, holds the bytes whose
-			// checksum the catalog recorded, and decodes.
-			if v := w.checkPack(ctx, window, ref); v != nil {
-				return v
+	for _, pw := range content.windows {
+		// S-OBJ-1: every referenced object exists, holds the bytes whose
+		// checksum the catalog recorded, and decodes.
+		if pw.problem != nil {
+			return pw.problem
+		}
+		ref := pw.window.Packs[0]
+		for _, key := range []string{ref.DataKey, ref.IndexKey} {
+			published[key] = true
+			// S-OBJ-2: no ledger record names a published key.
+			if row, ok := rows[key]; ok {
+				return violates(propPublishedKeysUnrecorded, "published key %s (key %d) has the ledger record %s", key, w.modelKey[key], row.state)
+			}
+		}
+	}
+	// S-OBJ-3, at the step that removes a window: the keys of a window that
+	// left the catalog since the previous check, by a retirement or a
+	// replacement, are recorded as retired. One call lies between two checks,
+	// so no claim can have taken them yet.
+	if prev != nil {
+		for _, x := range prev.windows {
+			ref := x.window.Packs[0]
+			if published[ref.DataKey] {
+				continue
 			}
 			for _, key := range []string{ref.DataKey, ref.IndexKey} {
-				published[key] = true
-				// S-OBJ-2: no ledger record names a published key.
-				if row, ok := rows[key]; ok {
-					return violates(propPublishedKeysUnrecorded, "published key %s (key %d) has the ledger record %s", key, w.modelKey[key], row.state)
+				if row, ok := rows[key]; !ok || row.state != "Retired" {
+					return violates(propStoredObjectsAccounted, "key %s (key %d) of the window [%d,%d), which left the catalog, has the ledger record %q (present: %t), not a retired one", key, w.modelKey[key], x.Lo, x.Hi, row.state, ok)
 				}
+			}
+		}
+	}
+	// S-COV-4: every sample that Cold held at the previous check, in a base
+	// window that is still retained, is still held.
+	if prev != nil {
+		if v := w.checkSamplesKept(prev, content); v != nil {
+			return v
+		}
+	}
+	// S-OBJ-1, the content: a pack holds the three samples of each of its
+	// base windows and nothing but those and late samples, each with the
+	// value that the source has for it.
+	for _, pw := range content.windows {
+		if base, want := len(pw.samples)-len(pw.Fill), 3*(pw.Hi-pw.Lo); base != want {
+			return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds %d samples of the fixture, its %d base windows have %d",
+				pw.window.Start, pw.window.End, base, pw.Hi-pw.Lo, want)
+		}
+		// The crash tests have another source, whose values are not at hand.
+		for _, sample := range pw.samples {
+			if w.source == nil {
+				break
+			}
+			if want, ok := w.source.value(lifecycleJob, sample.ts); !ok || float64(want) != sample.value {
+				return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds the value %v at %d, the source has %d (present: %t)",
+					pw.window.Start, pw.window.End, sample.value, sample.ts, want, ok)
 			}
 		}
 	}
@@ -764,10 +1165,66 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	return nil
 }
 
-// checkPack reads a published pack as a reader does.
-func (w *lifecycleWorld) checkPack(ctx context.Context, window catalog.Window, ref catalog.PackRef) *violation {
-	fail := func(format string, args ...any) *violation {
-		return violates(propPublishedObjectsDurable, "window [%d,%d): "+format, append([]any{window.Start, window.End}, args...)...)
+// checkAppendOnly is the step predicate of WindowsAppendOnly in
+// specs/lifecycle.qnt (keepsWindows), on the windows of two checks. A wider
+// span must come from a compaction and a window of the same bounds from a
+// backfill.
+func (w *lifecycleWorld) checkAppendOnly(prev, now *publishedContent) *violation {
+	if now.start < prev.start {
+		return violates(propWindowsAppendOnly, "the retained start moved back from window %d to %d", prev.start, now.start)
+	}
+	for _, x := range prev.windows {
+		kept := x.Hi <= now.start
+		for _, y := range now.windows {
+			switch {
+			case y.Lo == x.Lo && y.Hi == x.Hi && y.Att == x.Att:
+				kept = true
+			case y.Lo == x.Lo && y.Hi == x.Hi:
+				kept = kept || w.replacing[y.Att] == backfillerTask
+			case y.Lo <= x.Lo && x.Hi <= y.Hi:
+				kept = kept || w.replacing[y.Att] == compactorTask
+			}
+		}
+		if !kept {
+			return violates(propWindowsAppendOnly, "the published window [%d,%d) of attempt %d left the catalog, and it was neither retired nor replaced by a compacted span that covers it or by a backfilled window of its bounds; the catalog now holds %s",
+				x.Lo, x.Hi, x.Att, mustJSON(now.abstract()))
+		}
+	}
+	return nil
+}
+
+// checkSamplesKept is keepsSamples of specs/lifecycle.qnt, for every sample
+// and not only the late ones: its series, its timestamp and its value.
+func (w *lifecycleWorld) checkSamplesKept(prev, now *publishedContent) *violation {
+	held := map[coldSample]bool{}
+	for _, y := range now.windows {
+		for _, sample := range y.samples {
+			held[sample] = true
+		}
+	}
+	for _, x := range prev.windows {
+		for _, sample := range x.samples {
+			if i := int((sample.ts - w.cfg.CoverageStart) / w.windowMS()); i >= now.start && !held[sample] {
+				return violates(propReplacementsKeepSamples, "the sample of series %s at %d with the value %v of base window %d, which the window [%d,%d) of attempt %d held, is no longer in Cold with that value; the catalog now holds %s",
+					sample.series, sample.ts, sample.value, i, x.Lo, x.Hi, x.Att, mustJSON(now.abstract()))
+			}
+		}
+	}
+	return nil
+}
+
+func (c *publishedContent) abstract() []lifecycleWindow {
+	out := []lifecycleWindow{}
+	for _, pw := range c.windows {
+		out = append(out, pw.lifecycleWindow)
+	}
+	return out
+}
+
+// readPack reads a published pack as a reader does and returns its samples.
+func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, ref catalog.PackRef) ([]coldSample, *violation) {
+	fail := func(format string, args ...any) ([]coldSample, *violation) {
+		return nil, violates(propPublishedObjectsDurable, "window [%d,%d): "+format, append([]any{window.Start, window.End}, args...)...)
 	}
 	encoded, err := w.blobs.Get(ctx, ref.IndexKey)
 	if err != nil {
@@ -787,22 +1244,38 @@ func (w *lifecycleWorld) checkPack(ctx context.Context, window catalog.Window, r
 	if err != nil {
 		return fail("index %s does not parse: %v", ref.IndexKey, err)
 	}
-	rows := 0
+	if idx.Start != window.Start || idx.End != window.End {
+		return fail("index %s has the bounds [%d,%d)", ref.IndexKey, idx.Start, idx.End)
+	}
+	samples := []coldSample{}
 	for si, series := range idx.Series {
+		name, err := pack.CanonicalSeriesKey(series.Labels)
+		if err != nil {
+			return fail("series %d of %s: %v", si, ref.IndexKey, err)
+		}
 		for bi, block := range series.Blocks {
-			mb, err := pack.LoadBlock(idx, si, bi, data[block.Offset:block.Offset+block.Length])
-			if err != nil {
+			if _, err := pack.LoadBlock(idx, si, bi, data[block.Offset:block.Offset+block.Length]); err != nil {
 				return fail("block %d/%d of %s does not load: %v", si, bi, ref.DataKey, err)
 			}
-			if mb != nil {
-				rows += mb.Block.RowsCount()
+			rows, err := pack.ExtractBlockSamples(idx, si, bi, data[block.Offset:block.Offset+block.Length])
+			if err != nil {
+				return fail("block %d/%d of %s does not decode: %v", si, bi, ref.DataKey, err)
+			}
+			for _, row := range rows {
+				if row.Timestamp < window.Start || row.Timestamp >= window.End {
+					return fail("%s holds a sample at %d, outside the window", ref.DataKey, row.Timestamp)
+				}
+				samples = append(samples, coldSample{string(name), row.Timestamp, row.Float64()})
 			}
 		}
 	}
-	if rows != 3 {
-		return fail("the pack holds %d samples, the fixture window has 3", rows)
-	}
-	return nil
+	sort.Slice(samples, func(i, j int) bool {
+		if samples[i].ts != samples[j].ts {
+			return samples[i].ts < samples[j].ts
+		}
+		return samples[i].series < samples[j].series
+	})
+	return samples, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -893,7 +1366,7 @@ func (w *lifecycleWorld) saveFailure(kind, seed, main, note string, refused *sim
 	name := fmt.Sprintf("%s-%s.json", kind, strings.NewReplacer("/", "-", " ", "-", ":", "-").Replace(seed))
 	path := filepath.Join(dir, name)
 	trace := &simtest.Trace{Spec: lifecycleSpec, Main: main, Source: kind, Seed: seed, Note: note,
-		Params: map[string]int{"NUM_WINDOWS": w.windows, "BATCH": w.batch}, Steps: append([]simtest.TraceStep(nil), w.steps...)}
+		Params: map[string]int{"NUM_WINDOWS": w.windows, "BATCH": w.batch, "TARGET": w.target}, Steps: append([]simtest.TraceStep(nil), w.steps...)}
 	// A step that the code could not take is part of the failure.
 	if refused != nil {
 		trace.Steps = append(trace.Steps, *refused)

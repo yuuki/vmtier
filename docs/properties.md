@@ -71,11 +71,26 @@ Garbage collection never holds a published key for deletion and never deletes a 
 A published span leaves the catalog only by an atomic compaction replacement, by a backfill's replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past it and never back.
 
 - Status: **checked**
-- Formal statement: `WindowsAppendOnly` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
-- Code: `CompactWindows` (`internal/catalog/sqlite_compact.go`), `RetireWindowBatch` (`internal/catalog/sqlite_pending.go`)
-- Checked by: `model-checking`
-- Tests: `TestRetireWindows`
+- Formal statement: `WindowsAppendOnly` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `WindowsAppendOnly` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
+- Code: `replaceWindows` (`internal/catalog/sqlite_compact.go`), `checkCompactionMatch` (`internal/catalog/compact.go`), `checkBackfillMatch` (`internal/catalog/compact.go`), `RetireWindowBatch` (`internal/catalog/sqlite_pending.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestRetireWindows`
+- Code mutants that a suite must detect through it: `backfill-changes-bounds` (mbt), `backfill-changes-bounds` (dst)
 - Assumes: A-CAT-1
+- Note: In the TLA+ model this is a property of every step. In specs/lifecycle.qnt every action writes its next state through one function that evaluates the same step predicate and remembers a failure in a history variable; the invariant on that variable holds exactly when every step from a reachable state satisfies the predicate. The Quint window has no generation and no fencing token, which the TLA+ rows have. The Go tests evaluate the predicate on the windows of two consecutive checks. Mutant backfill-changes-bounds.
+
+### S-COV-4 ReplacementsKeepSamples
+
+A compaction or a backfill never removes a sample that Cold stores: the span or window that replaces published windows holds every sample that they held. A backfill only adds samples.
+
+- Status: **checked**
+- Formal statement: `ReplacementsKeepSamples` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
+- Code: `checkCompactionMatch` (`internal/catalog/compact.go`), `loadSourceSpan` (`internal/archive/compact.go`), `mergeBackfill` (`internal/archive/backfill.go`), `checkStoredKept` (`internal/archive/backfill.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`, `unit-test`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestBackfillNeverRemovesOrChangesStoredSamples`, `TestCheckStoredKept`
+- Code mutants that a suite must detect through it: `compact-ignores-digests` (mbt), `compact-first-window-only` (dst), `compact-changes-values` (mbt), `compact-changes-values` (dst), `backfill-changes-stored-values` (mbt), `backfill-changes-stored-values` (dst)
+- Assumes: A-CAT-1, A-STORE-1
+- Note: TLC checks the invariant in every instance, but it constrains something only where a window holds a late sample when it is replaced: a compaction in lifecycle_replace (no fault, no crash, no retirement, one late sample) and a backfill in lifecycle_backfill_span (no fault, no crash, no claim, two late samples). In the instances without a late sample it holds trivially. The model checks that the replacement transaction refuses a plan whose source windows changed and that a backfill keeps what its window held, not the merge of samples. The Go tests compare the series, the timestamp and the value of every sample of the packs before and after each step, and the values with the source's; the fixture has one series. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The variant lifecycle_backfill_drops_stored has no Go mutant. The TLA+ model has no statement of this property.
 
 ### S-LEASE-1 MonotoneFencing
 
@@ -219,24 +234,25 @@ A published key has no ledger record, so no claim of garbage collection can retu
 
 - Status: **checked**
 - Formal statement: `PublishedKeysUnrecorded` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `PublishedKeysUnrecorded` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla); `published_keys_unrecorded` in [`spec/veil/VmtierLifecycle.lean`](../spec/veil/VmtierLifecycle.lean) (veil)
-- Code: `useSQLiteObjectKey` (`internal/catalog/sqlite.go`), `consumePending` (`internal/catalog/postgres.go`)
+- Code: `useSQLiteObjectKey` (`internal/catalog/sqlite.go`), `consumePending` (`internal/catalog/postgres.go`), `applyCompaction` (`internal/catalog/sqlite_compact.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
-- Code mutants that a suite must detect through it: `publish-keeps-records` (mbt), `publish-keeps-records` (dst)
+- Code mutants that a suite must detect through it: `publish-keeps-records` (mbt), `publish-keeps-records` (dst), `replace-keeps-records` (mbt), `replace-keeps-records` (dst)
 - Assumes: A-CAT-1
+- Note: A compaction and a backfill consume the pending records of their new keys in the same way (mutant replace-keeps-records).
 
 ### S-OBJ-3 StoredObjectsAccounted
 
-Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement and a collector pass leave nothing else behind.
+Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement, a compaction, a backfill and a collector pass leave nothing else behind: the keys of superseded windows are recorded as retired.
 
 - Status: **checked**
 - Formal statement: `StoredObjectsAccounted` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `StoredObjectsAccounted` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla); `stored_objects_accounted` in [`spec/veil/VmtierLifecycle.lean`](../spec/veil/VmtierLifecycle.lean) (veil)
-- Code: `uploadPackReadBack` (`internal/archive/pipeline.go`), `retireWindow` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/gc.go`)
+- Code: `uploadPackReadBack` (`internal/archive/pipeline.go`), `retireWindow` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/gc.go`), `applyCompaction` (`internal/catalog/sqlite_compact.go`)
 - Checked by: `model-checking`, `inductive`, `mbt`, `dst`, `trace-validation`, `mutation`, `crash-test`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
-- Code mutants that a suite must detect through it: `swallow-record-error` (dst), `record-after-put` (dst), `forget-undeleted` (dst), `swallow-delete-error` (dst), `retire-unrecorded` (mbt), `retire-unrecorded` (dst)
+- Code mutants that a suite must detect through it: `swallow-record-error` (dst), `record-after-put` (dst), `forget-undeleted` (dst), `swallow-delete-error` (dst), `retire-unrecorded` (mbt), `retire-unrecorded` (dst), `compact-unrecorded` (mbt), `compact-unrecorded` (dst), `replace-records-superseded-pending` (mbt), `replace-records-superseded-pending` (dst)
 - Assumes: A-STORE-2, A-CAT-1
-- Note: Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs.
+- Note: Late orphans are allowed by design; service.orphan_gc_min_age keeps them from happening while an attempt runs. The Go tests also require, at the step that removes a window by a retirement or a replacement, that its keys have a retired record.
 
 ### S-OBJ-5 MultipartUploadsAccounted
 
@@ -252,7 +268,7 @@ Every incomplete multipart upload that holds uploaded parts is recorded in the l
 
 ### S-COV-1 CoverageContiguous
 
-The published windows of a stream are exactly the windows from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.
+The published windows and compacted spans of a stream partition the range from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.
 
 - Status: **checked**
 - Formal statement: `CoverageContiguous` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `CoverageContiguous` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla); `CatalogContiguous` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
@@ -264,15 +280,16 @@ The published windows of a stream are exactly the windows from its retained star
 
 ### S-COV-2 GenerationCounts
 
-The catalog generation counts the committed publications and compactions.
+The catalog generation counts the committed publications, compactions and backfills, each once, also when the reply to its commit was lost.
 
 - Status: **checked**
 - Formal statement: `GenerationCounts` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `GenerationCounts` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
-- Code: `PublishWindow` (`internal/catalog/sqlite.go`)
-- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`
+- Code: `PublishWindow` (`internal/catalog/sqlite.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
+- Code mutants that a suite must detect through it: `replace-uncounted` (mbt), `replace-uncounted` (dst)
 - Assumes: A-CAT-1
-- Note: With one stream and no compaction, as in the life-cycle model, this follows from S-COV-1 and the generation check; no mutant is required to be detected through it.
+- Note: The Quint statement is an equality: the generation is the number of published base windows plus the number of committed replacements. The TLA+ statement is that equality without compaction and a lower bound with it. The Go tests count the replacements from the windows that they saw published, not from the generation. Mutant replace-uncounted.
 
 ### S-LEASE-2 TokensUnique
 
@@ -355,6 +372,19 @@ Every recorded key that no window references is eventually deleted and forgotten
 - Assumes: A-FAIR-1
 - Note: Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans.
 
+### L-REPL-1 ReplacementsComplete
+
+Repeated compaction passes merge every complete bucket that holds several windows, and backfills add every late sample that the source holds for a published window, also after a pass crashed or a call of it failed.
+
+- Status: **tested**
+- Formal statement: none
+- Code: `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`)
+- Checked by: `dst`, `mutation`
+- Tests: `TestLifecycleSimulation`
+- Code mutants that a suite must detect through it: `compact-merges-nothing` (dst), `backfill-exports-first-base-window` (dst)
+- Assumes: A-FAIR-1
+- Note: Not model-checked. After the recovery that ends every simulated run with compaction and backfill, no complete bucket may hold several windows and no published window may lack a late sample of the source; the recovery writes a late sample for every retained base window first. Whether a run had a crash, a failed call or a lost reply of a commit before its recovery depends on its seed. Mutant compact-merges-nothing; no mutant requires the backfill half.
+
 ### L-READ-1 QueriesEnd
 
 Every query ends within the request cap with a complete result or an error.
@@ -369,16 +399,16 @@ Every query ends within the request cap with a complete result or an error.
 
 ### R-LIFE-1 LifecycleRefinement
 
-Every call that the archiver, the collector and Cold retention make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
+Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
 
 - Status: **tested**
 - Formal statement: `Safety` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
-- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`)
+- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`)
 - Checked by: `mbt`, `trace-validation`, `mutation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
-- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst)
+- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt), `compact-misaligned-buckets` (dst), `compact-swallows-commit-error` (mbt), `compact-swallows-commit-error` (dst), `backfill-exports-first-base-window` (mbt)
 - Assumes: A-SIM-1, A-CAT-1, A-STORE-1
-- Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3, multipart uploads, compaction or backfill.
+- Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates.
 
 ## Assumptions about the environment
 

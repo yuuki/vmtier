@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. `make verify`, `make test-dst` and `make test-veil` run the path; CI
+Accepted. [ADR 0025](0025-compaction-and-backfill-in-the-lifecycle-model.md)
+adds compaction and backfill to the model and to the path, which the text
+below still lists as outside it. `make verify`, `make test-dst` and `make test-veil` run the path; CI
 runs it in the `verify`, `quint`, `veil` and `mvp` jobs, and the release
 workflow in its `verification` job. [Verification](../verification.md) is the
 operating guide.

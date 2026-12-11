@@ -18,11 +18,13 @@
  * (internal/archive/lifecycle_mbt_test.go), and a schedule that the simulation
  * tests run (lifecycle_dst_test.go) is a sequence of these steps that this
  * model must allow. spec/VmtierPublication.tla stays the model of the
- * PostgreSQL lease, the fencing token, multipart uploads, compaction and
- * backfill; this model has none of them. specs/coldread.qnt stays the model
- * of readers and of the timing of retired keys; here a key's age is only an
- * order, and the collector may claim a key however young it is, because
- * safety must not depend on the age (internal/catalog/pending.go).
+ * PostgreSQL lease, the fencing token and multipart uploads; this model has
+ * none of them. Compaction and backfill are in both models: there with the
+ * lease, here with one step for every call of Compactor.RunPass and
+ * Backfiller.Run on the SQLite catalog and the store. specs/coldread.qnt
+ * stays the model of readers and of the timing of retired keys; here a key's
+ * age is only an order, and the collector may claim a key however young it
+ * is, because safety must not depend on the age (internal/catalog/pending.go).
  *
  * Steps and the code:
  *   archLoad      Archiver.RunPass: Repository.Status
@@ -39,9 +41,48 @@
  *   gcForget      Collector.RunPass: ForgetDeletedObjects
  *   gcDefer       Collector.RunPass: DeferClaimedObjects
  *   gcCrash       the collector's process stops
+ *   compLoad      Compactor.RunPass: Repository.Status
+ *   compSelect    findCandidates: Repository.Select of the complete buckets
+ *   compGet       loadSourcePack: the read of the next source object (for
+ *                 each source window in time order: its index, then its payload)
+ *   compRecord, compPutData, compPutIndex, compGetData, compGetIndex
+ *                 uploadPackReadBack for the compacted pack, as for an attempt
+ *   compCommit    CompactWindows (one transaction)
+ *   compCrash     the compactor's process stops
+ *   lateWrite     an administrator writes a sample to the source for a
+ *                 window that is already published (no call of vmtier)
+ *   bfLoad        Backfiller.Run: Repository.Status and the range check
+ *   bfSelect      storedWindows: Repository.Select of the range
+ *   bfGet         loadSourceWindow: the read of the stored index, then payload
+ *   bfRecord, bfPutData, bfPutIndex, bfGetData, bfGetIndex
+ *                 uploadPackReadBack for the merged pack
+ *   bfCommit      BackfillWindow (one transaction)
+ *   bfCrash       the backfiller's process stops
  * The export from the source and its verification happen between archLoad and
- * archRecord. They touch neither the catalog nor the store, so the model has
- * no step for them.
+ * archRecord, and for a backfill between the last bfGet and bfRecord. The
+ * merge of a compaction happens between the last compGet and compRecord.
+ * They touch neither the catalog nor the store, so the model has no step for
+ * them. The attempt number, which stands for the random nonce of the keys, is
+ * taken where the code draws the nonce: in the step before the record.
+ *
+ * Replacements. A compaction replaces the windows of one aligned bucket of
+ * TARGET base windows by one span; a backfill replaces one stored window by
+ * one of the same bounds that also holds the late samples of the source. Both
+ * commit through one transaction (replaceWindows): it requires the stored
+ * windows to be the ones that the pass read (their digests), consumes the
+ * pending records of the new keys, records the superseded keys as retired,
+ * and advances the generation. A pass never repeats a call: after a lost
+ * reply it ends, and the next pass reads the catalog again. The model
+ * therefore has no second call with the same digest; what it checks about a
+ * lost reply is that the replacement counts once and that the next pass
+ * finds nothing left to do (the witnesses NeverCompactionRerunAfterLostReply
+ * and NeverBackfillRerunAfterLostReply).
+ *
+ * Samples. A window holds the samples of its base windows, which the model
+ * leaves out, and the late samples that a backfill added: `fill` names the
+ * base windows whose late sample the window holds. One late sample for each
+ * base window is enough to tell a replacement that keeps the stored samples
+ * from one that loses them.
  *
  * Outcomes. Every call ends in one of:
  *   ok       it took effect and returned success;
@@ -58,7 +99,16 @@
  * name does in the code ("….idx" before "….pack").
  *
  * Not modeled: empty windows (no objects), windows of several packs, several
- * streams, multipart uploads, compaction, backfill, the lease, readers.
+ * streams, multipart uploads, the lease, readers; a compaction pass of several
+ * spans (the tests set MaxSpans to 1) and its subdivision at the sample
+ * limit; a backfill of a range of several stored windows, a backfill whose
+ * source disagrees with a stored sample, and a dry run. A backfill is asked
+ * for the bounds of a window that is stored at that moment: a range that
+ * cuts a span, or one outside the published range, which the code refuses
+ * after its read of the catalog, is not a step here (a compaction or a
+ * retirement between bfLoad and bfSelect gives the same calls). A pass that
+ * ends without a call for a reason that the model has not (the time check of
+ * a backfill, the compactor's own verification) has no step.
  */
 module lifecycle {
   const ARCHIVERS: Set[int]
@@ -91,16 +141,52 @@ module lifecycle {
   // A retirement records the keys of the window as retired.
   const RETIRE_RECORDS: bool
 
+  // The processes that replace published windows, and Cold retention.
+  const COMPACT: bool
+  const BACKFILL: bool
+  const RETAIN: bool
+  // Compactor.TargetWindow in base windows.
+  const TARGET: int
+  // Bound: the late samples that an administrator writes.
+  const MAX_LATE: int
+  // Switches of the replacement transaction that are true in the implementation.
+  // CompactWindows requires the stored windows to have the expected digests.
+  const CHECK_DIGESTS: bool
+  // BackfillWindow requires exactly the stored window that the run read: its
+  // bounds and its digest.
+  const BACKFILL_MATCHES: bool
+  // A replacement requires and consumes the pending records of its new keys.
+  const REPLACE_CONSUMES: bool
+  // A replacement records the superseded keys as retired.
+  const REPLACE_RECORDS: bool
+  // A replacement advances the generation.
+  const COUNT_REPLACEMENTS: bool
+  // The pack of a backfill holds the stored samples of its window and the
+  // added ones (mergeBackfill, checkStoredKept).
+  const BACKFILL_KEEPS_STORED: bool
+
   type Obj = Absent | Good | Bad
   type Entry = NoRec | Pending | Retired | Deleting
   type APc = AIdle | ALoaded | ARecorded | APutData | APutIndex | AGotData | AGotIndex
   type GPc = GIdle | GDeleting | GForget | GDefer
 
-  type Window = { idx: int, att: int }
+  // The pcs of a compactor or a backfiller: the state after the previous call.
+  type RPc = RIdle | RLoaded | RSelected | RStaged | RRecorded | RPutData | RPutIndex | RGotData | RGotIndex
+
+  // A published window or compacted span of the base windows [lo, hi). Its
+  // objects are the ones of attempt att, which stands for its digest. fill:
+  // the base windows whose late sample it holds.
+  type Window = { lo: int, hi: int, att: int, fill: Set[int] }
+  // A pass of the compactor or a run of the backfiller. cov, st: the coverage
+  // that the compactor read. [lo, hi): the span to replace. src: the stored
+  // windows that the pass selected. n: the source objects read so far. att:
+  // the attempt of the new pack. adds: the late samples that a backfill adds.
+  type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int] }
   type Arch = { pc: APc, att: int, idx: int, gen: int }
   // retired: the claimed keys that were retired, for the witnesses.
   type Gc = { pc: GPc, todo: Set[int], rank: int -> int, deleted: Set[int], failed: Set[int], retired: Set[int] }
-  type Last = { name: str, who: int, outcome: str, t: int }
+  // lo, hi: the range of a bfLoad, and the base window of a lateWrite.
+  type Last = { name: str, who: int, outcome: str, t: int, lo: int, hi: int }
 
   type State = {
     generation: int,
@@ -119,6 +205,14 @@ module lifecycle {
     crashes: int,
     forgotten: Set[int],      // ghost: keys the collector forgot
     strays: Set[int],         // ghost: uploads that landed after their key was claimed
+    comp: Rep,
+    bf: Rep,
+    late: Set[int],           // the base windows for which the source holds a late sample
+    replacements: int,        // ghost: the replacements committed
+    lost: Set[int],           // ghost: attempts whose replacement committed and lost its reply
+    // History, for the properties about steps (see WindowsAppendOnly).
+    appendOnlyBroken: bool,
+    samplesLost: bool,
   }
 
   var s: State
@@ -131,11 +225,16 @@ module lifecycle {
   def keysOf(a: int): Set[int] = Set(idxKey(a), dataKey(a))
 
   def publishedKeys(st: State): Set[int] = st.windows.map(w => keysOf(w.att)).flatten()
+  // The published window that holds base window i, if any.
+  def covering(st: State, i: int): Set[Window] = st.windows.filter(w => w.lo <= i and i < w.hi)
 
   def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0 }
   def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set() }
 
-  def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t }
+  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set() }
+
+  def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t, lo: 0, hi: 0 }
+  def didAt(name: str, lo: int, hi: int, outcome: str): Last = { name: name, who: 0, outcome: outcome, t: 0, lo: lo, hi: hi }
 
   // An injected outcome is within the fault budget.
   def allowed(st: State, o: str, outcomes: Set[str]): bool =
@@ -163,6 +262,56 @@ module lifecycle {
       at: KEYS.mapBy(k => if (recorded.contains(k)) times.filter(u => u <= st.at.get(k)).size() else 0) }
   }
 
+  // ---------------------------------------------------------------------------
+  // Properties about steps
+  //
+  // WindowsAppendOnly is a property of every step: `[][P]_vars` in
+  // spec/VmtierPublication.tla. TLC checks invariants here, so every action
+  // writes its next state through `stepTo`, which evaluates P on the step and
+  // remembers a failure in a history variable. A reachable state has
+  // appendOnlyBroken exactly when some step on the way to it broke P, so the
+  // invariant `not(appendOnlyBroken)` holds if and only if every step from a
+  // reachable state satisfies P: the same statement as the temporal one, for
+  // this model's steps. While P holds the variable is constant, so it adds no
+  // state. What it does not cover: an action that would not use `stepTo` (every
+  // action below does, and init has no step), and the fields that a window
+  // row has only in the TLA+ model (its generation and fencing token).
+
+  // P: the retained start never moves back, and a published window stays,
+  // is retired, is replaced by a wider span that covers it (compaction), or
+  // is replaced by a window of the same bounds (backfill). The TLA+ model
+  // allows the last only together with compaction, because its backfill
+  // requires compaction; here an instance may have backfill alone.
+  def keepsWindows(a: State, b: State): bool = and {
+    a.start <= b.start,
+    a.windows.forall(x => or {
+      b.windows.contains(x),
+      x.hi <= b.start,
+      b.windows.exists(y => and {
+        y.lo <= x.lo, x.hi <= y.hi,
+        or {
+          COMPACT and y.hi - y.lo > x.hi - x.lo,
+          BACKFILL and y.lo == x.lo and y.hi == x.hi,
+        },
+      }),
+    }),
+  }
+
+  // A late sample that a published window holds is still held after the
+  // step, unless its base window is retired: no replacement loses a stored
+  // sample.
+  def keepsSamples(a: State, b: State): bool =
+    a.windows.forall(x => x.fill.forall(i =>
+      i < b.start or b.windows.exists(y => y.lo <= i and i < y.hi and y.fill.contains(i))))
+
+  // The next state of a step from s.
+  def stepTo(st: State): State = {
+    val d = dense(st)
+    { ...d,
+      appendOnlyBroken: d.appendOnlyBroken or not(keepsWindows(s, d)),
+      samplesLost: d.samplesLost or not(keepsSamples(s, d)) }
+  }
+
   action init = all {
     s' = dense({
       generation: 0,
@@ -181,6 +330,13 @@ module lifecycle {
       crashes: 0,
       forgotten: Set(),
       strays: Set(),
+      comp: idleRep,
+      bf: idleRep,
+      late: Set(),
+      replacements: 0,
+      lost: Set(),
+      appendOnlyBroken: false,
+      samplesLost: false,
     }),
     last' = did("init", 0, "ok", 0),
   }
@@ -194,7 +350,7 @@ module lifecycle {
     s.coverage < NUM_WINDOWS,
     s.attempts < MAX_ATTEMPTS,
     allowed(s, o, Set("ok", "fail")),
-    s' = dense(if (o == "ok")
+    s' = stepTo(if (o == "ok")
            setArch({ ...s, attempts: s.attempts + 1 }, a,
                    { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation })
          else charge(s, o)),
@@ -207,7 +363,7 @@ module lifecycle {
     allowed(s, o, Set("ok", "fail", "lost")),
     val x = s.arch.get(a)
     val recorded = if (o != "fail" and RECORD_BEFORE_PUT) stamp(setLedger(s, keysOf(x.att), Pending), keysOf(x.att)) else s
-    s' = dense(setArch(charge(recorded, o), a, if (o == "ok") { ...x, pc: ARecorded } else idleArch)),
+    s' = stepTo(setArch(charge(recorded, o), a, if (o == "ok") { ...x, pc: ARecorded } else idleArch)),
     last' = did("archRecord", a, o, 0),
   }
 
@@ -225,7 +381,7 @@ module lifecycle {
     s.arch.get(a).pc == ARecorded,
     allowed(s, o, Set("ok", "fail", "lost", "torn", "partial")),
     val x = s.arch.get(a)
-    s' = dense(setArch(charge(afterPut(s, dataKey(x.att), o), o), a,
+    s' = stepTo(setArch(charge(afterPut(s, dataKey(x.att), o), o), a,
                  if (o == "ok" or o == "torn") { ...x, pc: APutData } else idleArch)),
     last' = did("archPutData", a, o, 0),
   }
@@ -238,7 +394,7 @@ module lifecycle {
     val stored = afterPut(s, idxKey(x.att), o)
     // The variant records the keys only after both uploads returned.
     val recorded = if (acked and not(RECORD_BEFORE_PUT)) stamp(setLedger(stored, keysOf(x.att), Pending), keysOf(x.att)) else stored
-    s' = dense(setArch(charge(recorded, o), a, if (acked) { ...x, pc: APutIndex } else idleArch)),
+    s' = stepTo(setArch(charge(recorded, o), a, if (acked) { ...x, pc: APutIndex } else idleArch)),
     last' = did("archPutIndex", a, o, 0),
   }
 
@@ -251,7 +407,7 @@ module lifecycle {
     s.arch.get(a).pc == APutIndex,
     allowed(s, o, Set("ok", "fail")),
     val x = s.arch.get(a)
-    s' = dense(setArch(charge(s, o), a, if (readBackOk(s, dataKey(x.att), o)) { ...x, pc: AGotData } else idleArch)),
+    s' = stepTo(setArch(charge(s, o), a, if (readBackOk(s, dataKey(x.att), o)) { ...x, pc: AGotData } else idleArch)),
     last' = did("archGetData", a, o, 0),
   }
 
@@ -259,7 +415,7 @@ module lifecycle {
     s.arch.get(a).pc == AGotData,
     allowed(s, o, Set("ok", "fail")),
     val x = s.arch.get(a)
-    s' = dense(setArch(charge(s, o), a, if (readBackOk(s, idxKey(x.att), o)) { ...x, pc: AGotIndex } else idleArch)),
+    s' = stepTo(setArch(charge(s, o), a, if (readBackOk(s, idxKey(x.att), o)) { ...x, pc: AGotIndex } else idleArch)),
     last' = did("archGetIndex", a, o, 0),
   }
 
@@ -267,7 +423,7 @@ module lifecycle {
   // committed window with other keys is an error), the generation and the
   // coverage end are the ones the pass read, and both keys are pending.
   def canPublish(st: State, x: Arch): bool = and {
-    not(st.windows.exists(w => w.idx == x.idx)),
+    covering(st, x.idx).size() == 0,
     CHECK_GENERATION implies (st.generation == x.gen and st.coverage == x.idx),
     // The variant accepts a record in any state, also a claimed one.
     keysOf(x.att).forall(k => if (REQUIRE_PENDING) st.ledger.get(k) == Pending else st.ledger.get(k) != NoRec),
@@ -282,14 +438,14 @@ module lifecycle {
     all {
       o == "lost" implies commits,
       val committed = { ...s,
-        windows: s.windows.union(Set({ idx: x.idx, att: x.att })),
+        windows: s.windows.union(Set({ lo: x.idx, hi: x.idx + 1, att: x.att, fill: Set() })),
         coverage: x.idx + 1,
         generation: s.generation + 1,
       }
       val after = if (not(commits)) s
                  else if (CONSUME_PENDING) setLedger(committed, keysOf(x.att), NoRec)
                  else committed
-      s' = dense(setArch(charge(after, o), a, idleArch)),
+      s' = stepTo(setArch(charge(after, o), a, idleArch)),
       last' = did("archPublish", a, o, 0),
     },
   }
@@ -297,20 +453,23 @@ module lifecycle {
   action archCrash(a: int): bool = all {
     s.arch.get(a).pc != AIdle,
     s.crashes < MAX_CRASHES,
-    s' = dense(setArch({ ...s, crashes: s.crashes + 1 }, a, idleArch)),
+    s' = stepTo(setArch({ ...s, crashes: s.crashes + 1 }, a, idleArch)),
     last' = did("archCrash", a, "ok", 0),
   }
 
   // ---------------------------------------------------------------------------
   // Cold retention
 
-  // RetireWindows removes the oldest window and records its keys as retired.
+  // RetireWindows removes the oldest window or span and records its keys as
+  // retired. The start moves to its end.
   action retire = all {
+    RETAIN,
     s.start < s.coverage,
-    s.windows.exists(w => w.idx == s.start),
-    val ks = s.windows.filter(w => w.idx == s.start).map(w => keysOf(w.att)).flatten()
-    val removed = { ...s, windows: s.windows.filter(w => w.idx != s.start), start: s.start + 1 }
-    s' = dense(if (RETIRE_RECORDS) stamp(setLedger(removed, ks, Retired), ks) else removed),
+    s.windows.exists(w => w.lo == s.start),
+    val oldest = s.windows.filter(w => w.lo == s.start)
+    val ks = oldest.map(w => keysOf(w.att)).flatten()
+    val removed = { ...s, windows: s.windows.exclude(oldest), start: oldest.fold(s.start, (e, w) => if (w.hi > e) w.hi else e) }
+    s' = stepTo(if (RETIRE_RECORDS) stamp(setLedger(removed, ks, Retired), ks) else removed),
     last' = did("retire", 0, "ok", 0),
   }
 
@@ -353,7 +512,7 @@ module lifecycle {
       val pass = { pc: if (ks.size() == 0) GForget else GDeleting, todo: ks,
                    rank: KEYS.mapBy(k => if (ks.contains(k)) ks.filter(j => rankOf(s, j) <= rankOf(s, k)).size() else 0),
                    deleted: Set(), failed: Set(), retired: ks.filter(k => s.ledger.get(k) == Retired) }
-      s' = dense({ ...charge(marked, o), claims: s.claims + 1, gc: if (o == "ok" and not(refused)) pass else idleGc }),
+      s' = stepTo({ ...charge(marked, o), claims: s.claims + 1, gc: if (o == "ok" and not(refused)) pass else idleGc }),
       last' = did("gcClaim", 0, o, t),
     },
   }
@@ -365,7 +524,7 @@ module lifecycle {
     val g = s.gc
     val k = g.todo.filter(j => g.todo.forall(i => g.rank.get(j) <= g.rank.get(i)))
     val todo = g.todo.exclude(k)
-    s' = dense({ ...charge(s, o),
+    s' = stepTo({ ...charge(s, o),
       objects: s.objects.keys().mapBy(j => if (k.contains(j) and o != "fail") Absent else s.objects.get(j)),
       gc: { ...g, todo: todo, pc: if (todo.size() == 0) GForget else GDeleting,
             deleted: if (o == "ok") g.deleted.union(k) else g.deleted,
@@ -381,7 +540,7 @@ module lifecycle {
     val asked = if (FORGET_ONLY_DELETED) g.deleted else g.deleted.union(g.failed)
     val ks = asked.filter(k => s.ledger.get(k) == Deleting)
     val done = if (o == "fail") s else { ...setLedger(s, ks, NoRec), forgotten: s.forgotten.union(ks) }
-    s' = dense({ ...charge(done, o), gc: if (o == "ok") { ...g, pc: GDefer } else idleGc }),
+    s' = stepTo({ ...charge(done, o), gc: if (o == "ok") { ...g, pc: GDefer } else idleGc }),
     last' = did("gcForget", 0, o, 0),
   }
 
@@ -392,15 +551,319 @@ module lifecycle {
     allowed(s, o, Set("ok", "fail", "lost")),
     val ks = s.gc.failed.filter(k => s.ledger.get(k) == Deleting)
     val done = if (o == "fail" or ks.size() == 0) s else stamp(s, ks)
-    s' = dense({ ...charge(done, o), gc: idleGc }),
+    s' = stepTo({ ...charge(done, o), gc: idleGc }),
     last' = did("gcDefer", 0, o, 0),
   }
 
   action gcCrash = all {
     s.gc.pc != GIdle,
     s.crashes < MAX_CRASHES,
-    s' = dense({ ...s, crashes: s.crashes + 1, gc: idleGc }),
+    s' = stepTo({ ...s, crashes: s.crashes + 1, gc: idleGc }),
     last' = did("gcCrash", 0, "ok", 0),
+  }
+
+  // ---------------------------------------------------------------------------
+  // Replacements: the compactor and the backfiller
+  //
+  // Both stage one pack with uploadPackReadBack, as an attempt of the
+  // archiver does, and commit through replaceWindows. c is true for the
+  // compactor and false for the backfiller.
+
+  def rep(st: State, c: bool): Rep = if (c) st.comp else st.bf
+  def setRep(st: State, c: bool, x: Rep): State = if (c) { ...st, comp: x } else { ...st, bf: x }
+
+  // The source windows of a pass in time order: the number of those before w.
+  def before(x: Rep, w: Window): int = x.src.filter(v => v.lo < w.lo).size()
+
+  // The key of the next source object that the pass reads: for each source
+  // window its index, then its payload.
+  def sourceKey(x: Rep): Set[int] =
+    x.src.filter(w => before(x, w) == x.n / 2).map(w => if (x.n % 2 == 0) idxKey(w.att) else dataKey(w.att))
+
+  // One read of a source object. The pass continues only when the object
+  // holds the published bytes: loadSourcePack compares the length and the
+  // checksum with the catalog's. `adds` are the late samples that the new
+  // pack will add; a backfill that has read its window and has nothing to add
+  // ends without a further call. The last read takes the attempt number.
+  action repGet(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RSelected,
+    allowed(s, o, Set("ok", "fail")),
+    val x = rep(s, c)
+    val good = o == "ok" and sourceKey(x).forall(k => s.objects.get(k) == Good)
+    val isLast = x.n + 1 == 2 * x.src.size()
+    val adds = if (c) Set() else s.late.filter(i => x.lo <= i and i < x.hi).exclude(x.src.map(w => w.fill).flatten())
+    val stages = good and isLast and (c or adds.size() > 0)
+    all {
+      stages implies s.attempts < MAX_ATTEMPTS,
+      s' = stepTo(setRep(if (stages) { ...s, attempts: s.attempts + 1 } else charge(s, o), c,
+             if (stages) { ...x, pc: RStaged, n: x.n + 1, att: s.attempts + 1, adds: adds }
+             else if (good and not(isLast)) { ...x, n: x.n + 1 }
+             else idleRep)),
+      last' = did(name, 0, o, 0),
+    },
+  }
+
+  action repRecord(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RStaged,
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val x = rep(s, c)
+    val recorded = if (o != "fail" and RECORD_BEFORE_PUT) stamp(setLedger(s, keysOf(x.att), Pending), keysOf(x.att)) else s
+    s' = stepTo(setRep(charge(recorded, o), c, if (o == "ok") { ...x, pc: RRecorded } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  action repPutData(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RRecorded,
+    allowed(s, o, Set("ok", "fail", "lost", "torn", "partial")),
+    val x = rep(s, c)
+    s' = stepTo(setRep(charge(afterPut(s, dataKey(x.att), o), o), c,
+           if (o == "ok" or o == "torn") { ...x, pc: RPutData } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  action repPutIndex(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RPutData,
+    allowed(s, o, Set("ok", "fail", "lost", "torn", "partial")),
+    val x = rep(s, c)
+    val acked = o == "ok" or o == "torn"
+    val stored = afterPut(s, idxKey(x.att), o)
+    val recorded = if (acked and not(RECORD_BEFORE_PUT)) stamp(setLedger(stored, keysOf(x.att), Pending), keysOf(x.att)) else stored
+    s' = stepTo(setRep(charge(recorded, o), c, if (acked) { ...x, pc: RPutIndex } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  action repGetData(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RPutIndex,
+    allowed(s, o, Set("ok", "fail")),
+    val x = rep(s, c)
+    s' = stepTo(setRep(charge(s, o), c, if (readBackOk(s, dataKey(x.att), o)) { ...x, pc: RGotData } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  action repGetIndex(c: bool, name: str, o: str): bool = all {
+    rep(s, c).pc == RGotData,
+    allowed(s, o, Set("ok", "fail")),
+    val x = rep(s, c)
+    s' = stepTo(setRep(charge(s, o), c, if (readBackOk(s, idxKey(x.att), o)) { ...x, pc: RGotIndex } else idleRep)),
+    last' = did(name, 0, o, 0),
+  }
+
+  action repCrash(c: bool, name: str): bool = all {
+    rep(s, c).pc != RIdle,
+    s.crashes < MAX_CRASHES,
+    s' = stepTo(setRep({ ...s, crashes: s.crashes + 1 }, c, idleRep)),
+    last' = did(name, 0, "ok", 0),
+  }
+
+  // The stored windows that start in [lo, hi): the rows that replaceWindows
+  // reads.
+  def storedIn(st: State, lo: int, hi: int): Set[Window] = st.windows.filter(w => lo <= w.lo and w.lo < hi)
+
+  // The bounds of a set of windows, as numbers.
+  def boundsOf(ws: Set[Window]): Set[int] = ws.map(w => w.lo * (NUM_WINDOWS + 1) + w.hi)
+
+  // replaceWindows requires the new keys to be pending (useSQLiteObjectKey,
+  // as a publication does).
+  def canReplace(st: State, att: int): bool =
+    not(REPLACE_CONSUMES) or
+    keysOf(att).forall(k => if (REQUIRE_PENDING) st.ledger.get(k) == Pending else st.ledger.get(k) != NoRec)
+
+  // The committed transaction: the stored windows `existing` leave, w enters,
+  // the records of its keys are consumed, the superseded keys are recorded
+  // as retired with one record time, and the generation advances.
+  def replaced(st: State, existing: Set[Window], w: Window): State = {
+    val old = existing.map(x => keysOf(x.att)).flatten()
+    val switched = { ...st,
+      windows: st.windows.exclude(existing).union(Set(w)),
+      generation: if (COUNT_REPLACEMENTS) st.generation + 1 else st.generation,
+      replacements: st.replacements + 1,
+    }
+    val consumed = if (REPLACE_CONSUMES and CONSUME_PENDING) setLedger(switched, keysOf(w.att), NoRec) else switched
+    if (REPLACE_RECORDS) stamp(setLedger(consumed, old, Retired), old) else consumed
+  }
+
+  def noteLost(st: State, att: int, o: str): State = if (o == "lost") { ...st, lost: st.lost.union(Set(att)) } else st
+
+  // ---------------------------------------------------------------------------
+  // The compactor
+
+  // findStreamCandidates makes no Select when the coverage that it read
+  // holds no complete bucket.
+  def selectable(cov: int, st: int): bool = (cov / TARGET) * TARGET > (st / TARGET) * TARGET
+
+  // RunPass reads the coverage. Without a complete bucket the pass ends.
+  action compLoad(o: str): bool = all {
+    COMPACT,
+    s.comp.pc == RIdle,
+    allowed(s, o, Set("ok", "fail")),
+    s' = stepTo(if (o == "ok" and selectable(s.coverage, s.start))
+           { ...s, comp: { ...idleRep, pc: RLoaded, cov: s.coverage, st: s.start } }
+         else charge(s, o)),
+    last' = did("compLoad", 0, o, 0),
+  }
+
+  // The windows of bucket b that a pass with the coverage x.cov and the
+  // start x.st takes: those that lie in the bucket, in a bucket that the
+  // coverage completes, and not before the start (collectBucketCandidates).
+  def bucketWindows(st: State, x: Rep, b: int): Set[Window] =
+    st.windows.filter(w => and {
+      w.lo >= x.st, w.lo / TARGET == b, w.hi <= (b + 1) * TARGET,
+      (b + 1) * TARGET <= (x.cov / TARGET) * TARGET,
+    })
+
+  // Select returns the stored windows. The pass takes the first bucket that
+  // holds at least two of them; a bucket that is one span already is left.
+  action compSelect(o: str): bool = all {
+    s.comp.pc == RLoaded,
+    allowed(s, o, Set("ok", "fail")),
+    val x = s.comp
+    val buckets = 0.to(NUM_WINDOWS / TARGET).filter(b => bucketWindows(s, x, b).size() >= 2)
+    val src = buckets.filter(b => buckets.forall(other => b <= other)).map(b => bucketWindows(s, x, b)).flatten()
+    s' = stepTo({ ...charge(s, o), comp:
+           if (o == "ok" and src.size() > 0)
+             { ...x, pc: RSelected, src: src, n: 0,
+               lo: src.fold(NUM_WINDOWS, (m, w) => if (w.lo < m) w.lo else m),
+               hi: src.fold(0, (m, w) => if (w.hi > m) w.hi else m) }
+           else idleRep }),
+    last' = did("compSelect", 0, o, 0),
+  }
+
+  action compGet(o: str): bool = repGet(true, "compGet", o)
+  action compRecord(o: str): bool = repRecord(true, "compRecord", o)
+  action compPutData(o: str): bool = repPutData(true, "compPutData", o)
+  action compPutIndex(o: str): bool = repPutIndex(true, "compPutIndex", o)
+  action compGetData(o: str): bool = repGetData(true, "compGetData", o)
+  action compGetIndex(o: str): bool = repGetIndex(true, "compGetIndex", o)
+  action compCrash: bool = repCrash(true, "compCrash")
+
+  // CompactWindows commits when the stored windows of the span are the ones
+  // that the pass selected (checkCompactionMatch: the same number of rows,
+  // contiguous over the span, with the expected digests) and the new keys are
+  // pending. The new span holds the samples that the pass read.
+  action compCommit(o: str): bool = all {
+    s.comp.pc == RGotIndex,
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val x = s.comp
+    val existing = storedIn(s, x.lo, x.hi)
+    // The variant compares the bounds only.
+    val matched = if (CHECK_DIGESTS) existing == x.src else boundsOf(existing) == boundsOf(x.src)
+    val commits = o != "fail" and matched and canReplace(s, x.att)
+    all {
+      o == "lost" implies commits,
+      val w = { lo: x.lo, hi: x.hi, att: x.att, fill: x.src.map(v => v.fill).flatten() }
+      val after = if (commits) noteLost(replaced(s, existing, w), x.att, o) else s
+      s' = stepTo({ ...charge(after, o), comp: idleRep }),
+      last' = did("compCommit", 0, o, 0),
+    },
+  }
+
+  // ---------------------------------------------------------------------------
+  // The backfiller
+
+  // An administrator writes a sample to the source for base window i, after
+  // the window was published (ADR 0023). vmtier makes no call. No attempt of
+  // an archiver for that window is in flight: an attempt compares its export
+  // with the source after its read back, so a write under it ends it without
+  // the publication call. That needs a second archiver whose attempt is
+  // stale, and the model leaves it out (a recorded run of the code showed
+  // it; docs/verification.md).
+  action lateWrite(i: int): bool = all {
+    BACKFILL,
+    s.late.size() < MAX_LATE,
+    not(s.late.contains(i)),
+    s.start <= i, i < s.coverage,
+    s.arch.keys().forall(a => s.arch.get(a).pc == AIdle or s.arch.get(a).idx != i),
+    s' = stepTo({ ...s, late: s.late.union(Set(i)) }),
+    last' = didAt("lateWrite", i, i + 1, "ok"),
+  }
+
+  // Run reads the catalog and checks the range. The administrator names the
+  // bounds of a window that is stored now, so the range check passes.
+  action bfLoad(lo: int, hi: int, o: str): bool = all {
+    BACKFILL,
+    s.bf.pc == RIdle,
+    s.windows.exists(w => w.lo == lo and w.hi == hi),
+    allowed(s, o, Set("ok", "fail")),
+    s' = stepTo(if (o == "ok") { ...s, bf: { ...idleRep, pc: RLoaded, lo: lo, hi: hi } } else charge(s, o)),
+    last' = didAt("bfLoad", lo, hi, o),
+  }
+
+  // storedWindows: the stored windows of the range must partition it. A
+  // window that a compaction merged into a wider span, or that was retired,
+  // ends the run.
+  action bfSelect(o: str): bool = all {
+    s.bf.pc == RLoaded,
+    allowed(s, o, Set("ok", "fail")),
+    val x = s.bf
+    val src = s.windows.filter(w => w.lo == x.lo and w.hi == x.hi)
+    s' = stepTo({ ...charge(s, o), bf: if (o == "ok" and src.size() == 1) { ...x, pc: RSelected, src: src, n: 0 } else idleRep }),
+    last' = did("bfSelect", 0, o, 0),
+  }
+
+  action bfGet(o: str): bool = repGet(false, "bfGet", o)
+  action bfRecord(o: str): bool = repRecord(false, "bfRecord", o)
+  action bfPutData(o: str): bool = repPutData(false, "bfPutData", o)
+  action bfPutIndex(o: str): bool = repPutIndex(false, "bfPutIndex", o)
+  action bfGetData(o: str): bool = repGetData(false, "bfGetData", o)
+  action bfGetIndex(o: str): bool = repGetIndex(false, "bfGetIndex", o)
+  action bfCrash: bool = repCrash(false, "bfCrash")
+
+  // BackfillWindow commits when exactly one stored window starts in the
+  // range, with the bounds of the range and the digest that the run read
+  // (checkBackfillMatch), and the new keys are pending. The new window has
+  // the same bounds and holds the stored samples and the added ones.
+  action bfCommit(o: str): bool = all {
+    s.bf.pc == RGotIndex,
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val x = s.bf
+    val existing = storedIn(s, x.lo, x.hi)
+    // The variant accepts any single stored window that starts in the range.
+    val matched = if (BACKFILL_MATCHES) existing == x.src else existing.size() == 1
+    val commits = o != "fail" and matched and canReplace(s, x.att)
+    all {
+      o == "lost" implies commits,
+      // The variant builds the pack from the added samples alone.
+      val stored = if (BACKFILL_KEEPS_STORED) x.src.map(v => v.fill).flatten() else Set()
+      val w = { lo: x.lo, hi: x.hi, att: x.att, fill: stored.union(x.adds) }
+      val after = if (commits) noteLost(replaced(s, existing, w), x.att, o) else s
+      s' = stepTo({ ...charge(after, o), bf: idleRep }),
+      last' = did("bfCommit", 0, o, 0),
+    },
+  }
+
+  action compStep = {
+    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
+    any {
+      compLoad(o),
+      compSelect(o),
+      compGet(o),
+      compRecord(o),
+      compPutData(o),
+      compPutIndex(o),
+      compGetData(o),
+      compGetIndex(o),
+      compCommit(o),
+      compCrash,
+    }
+  }
+
+  action bfStep = {
+    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
+    nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
+    nondet hi = 1.to(NUM_WINDOWS).oneOf()
+    any {
+      lateWrite(lo),
+      bfLoad(lo, hi, o),
+      bfSelect(o),
+      bfGet(o),
+      bfRecord(o),
+      bfPutData(o),
+      bfPutIndex(o),
+      bfGetData(o),
+      bfGetIndex(o),
+      bfCommit(o),
+      bfCrash,
+    }
   }
 
   action step = any {
@@ -426,7 +889,69 @@ module lifecycle {
       gcDefer(o),
       gcCrash,
     },
+    // The constant comes first, so that an instance without the process does
+    // not pay for the choice of its arguments in every state.
+    all { COMPACT, compStep },
+    all { BACKFILL, bfStep },
   }
+
+  // ---------------------------------------------------------------------------
+  // Sampling
+  //
+  // The random simulator gives every enabled alternative of `step` the same
+  // weight. An execution that reaches a backfill of a compacted span needs
+  // about thirty-five calls that succeed, with no retirement in between;
+  // 200,000 samples of `step` did not find one. scripts/spectrace.py therefore
+  // samples the kept traces and the traces of the replacement instances with
+  // `sampleStep`: seven times out of eight it takes a step of `progress`,
+  // which holds the calls that succeed and are useful and a few chosen
+  // faults (a lost commit, a failed record, a damaged upload, a retirement
+  // under a compaction). Every execution of `sampleStep` is an execution of
+  // `step`, so the traces are traces of the model. TLC checks `step`.
+  action progress = any {
+    nondet a = ARCHIVERS.oneOf()
+    any {
+      archLoad(a, "ok"), archRecord(a, "ok"), archPutData(a, "ok"), archPutIndex(a, "ok"),
+      archGetData(a, "ok"), archGetIndex(a, "ok"), archPublish(a, "ok"),
+    },
+    any {
+      // A pass that would find a bucket to merge.
+      all { s.comp.pc == RIdle, selectable(s.coverage, s.start), s.windows.size() >= 2, compLoad("ok") },
+      compSelect("ok"), compGet("ok"), compRecord("ok"), compPutData("ok"), compPutIndex("ok"),
+      compGetData("ok"), compGetIndex("ok"), compCommit("ok"),
+      // A commit that loses its reply, and the pass that follows it; a
+      // record that fails and an upload that is damaged.
+      compRecord("fail"), compPutData("torn"),
+      compCommit("lost"),
+      all { s.lost.size() > 0, compLoad("ok") },
+    },
+    nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
+    nondet hi = 1.to(NUM_WINDOWS).oneOf()
+    any {
+      lateWrite(lo),
+      // A run for a window that lacks a late sample of the source.
+      all {
+        s.late.exists(i => lo <= i and i < hi and not(covering(s, i).exists(w => w.fill.contains(i)))),
+        bfLoad(lo, hi, "ok"),
+      },
+      bfSelect("ok"), bfGet("ok"), bfRecord("ok"), bfPutData("ok"), bfPutIndex("ok"),
+      bfGetData("ok"), bfGetIndex("ok"), bfCommit("ok"),
+      bfCommit("lost"),
+      all { s.lost.size() > 0, bfLoad(lo, hi, "ok") },
+    },
+    // The collector, when a retired or superseded key waits for it.
+    nondet t = 0.to(s.seq).oneOf()
+    any {
+      all { KEYS.exists(k => s.ledger.get(k) == Retired), gcClaim(t, "ok") },
+      gcDelete("ok"), gcForget("ok"), gcDefer("ok"),
+    },
+    // A retirement under a pass that has selected its sources and read none,
+    // at one such step in eight: more often, and few sampled passes commit.
+    nondet r = 0.to(7).oneOf()
+    all { r == 0, s.comp.pc == RSelected, s.comp.n == 0, retire },
+  }
+
+  action sampleStep = any { step, progress, progress, progress, progress, progress, progress, progress }
 
   // ---------------------------------------------------------------------------
   // Safety
@@ -445,17 +970,26 @@ module lifecycle {
   val CollectorSparesPublished =
     s.gc.todo.forall(k => not(publishedKeys(s).contains(k)))
 
-  // The published windows are exactly the windows from the retained start to
-  // the coverage end, one each: a failed attempt never advances coverage and
-  // no window is published twice.
+  // The published windows and spans partition the base windows from the
+  // retained start to the coverage end: no gap and no overlap. A failed
+  // attempt never advances coverage and no window is published twice.
   val CoverageContiguous = and {
     0 <= s.start, s.start <= s.coverage, s.coverage <= NUM_WINDOWS,
-    s.windows.map(w => w.idx) == s.start.to(s.coverage - 1),
-    s.windows.size() == s.coverage - s.start,
+    s.windows.forall(w => w.lo < w.hi and s.start <= w.lo and w.hi <= s.coverage),
+    0.to(NUM_WINDOWS - 1).forall(i => covering(s, i).size() == (if (s.start <= i and i < s.coverage) 1 else 0)),
   }
 
-  // The generation counts the publications.
-  val GenerationCounts = s.generation == s.coverage
+  // The generation counts the publications and the replacements: every
+  // committed compaction or backfill once, also when its reply was lost.
+  // (The TLA+ model states only a lower bound when compaction runs.)
+  val GenerationCounts = s.generation == s.coverage + s.replacements
+
+  // S-COV-3. See "Properties about steps".
+  val WindowsAppendOnly = not(s.appendOnlyBroken)
+
+  // No replacement loses a stored sample: a compaction keeps the samples of
+  // the windows that it replaces, and a backfill only adds.
+  val ReplacementsKeepSamples = not(s.samplesLost)
 
   // Every stored object is published, recorded in the ledger, or a stray:
   // nothing else is left behind for which no process is responsible.
@@ -470,6 +1004,8 @@ module lifecycle {
     CoverageContiguous,
     GenerationCounts,
     StoredObjectsAccounted,
+    WindowsAppendOnly,
+    ReplacementsKeepSamples,
   }
 
   // ---------------------------------------------------------------------------
@@ -510,6 +1046,12 @@ module lifecycle {
   val NeverBadIndexCaught =
     not(last.name == "archGetIndex" and last.outcome == "ok" and s.arch.get(last.who).pc == AIdle
         and KEYS.exists(k => k % 2 == 1 and s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  // A payload upload that returned an error: the attempt ends with it and
+  // makes no further call. (The kept trace of this witness is the one that
+  // detects an uploadPack which ignores the error of the PUT.)
+  val NeverPayloadPutError =
+    not(last.name == "archPutData" and last.outcome != "ok" and last.outcome != "torn"
+        and s.arch.get(last.who).pc == AIdle)
   // A claim that asks for no pending or retired key and still returns keys:
   // the ones that an earlier pass claimed and did not forget.
   val NeverReclaimed = not(last.name == "gcClaim" and last.outcome == "ok" and last.t == 0 and s.gc.todo.size() > 0)
@@ -522,6 +1064,80 @@ module lifecycle {
           keysOf(a).forall(k => s.ledger.get(k) == Pending and s.objects.get(k) == Good),
           s.arch.keys().forall(i => s.arch.get(i).att != a),
         }))
+  // --- Replacements
+
+  // A compaction committed: a span of several base windows is published.
+  val NeverCompacted = not(last.name == "compCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1))
+  // A backfill committed and its window holds a late sample.
+  val NeverBackfilled = not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.fill.size() > 0))
+  // A backfill of a compacted span is staged (the witness of the TLA+ model).
+  val NeverBackfillsCompactedSpan = not(s.bf.pc == RStaged and s.bf.hi - s.bf.lo > 1)
+  // A compaction that committed and lost its reply.
+  val NeverLostCompaction = not(last.name == "compCommit" and last.outcome == "lost")
+  // After such a compaction, the next pass reads the catalog and finds
+  // nothing to compact: the replacement is not made a second time.
+  val NeverCompactionRerunAfterLostReply =
+    not(last.name == "compSelect" and last.outcome == "ok" and s.comp.pc == RIdle
+        and s.windows.exists(w => s.lost.contains(w.att) and w.hi - w.lo > 1))
+  // After a backfill that committed and lost its reply, the next run reads
+  // the new window and finds nothing to add.
+  val NeverBackfillRerunAfterLostReply =
+    not(last.name == "bfGet" and last.outcome == "ok" and s.bf.pc == RIdle
+        and s.windows.exists(w => s.lost.contains(w.att) and w.fill.size() > 0))
+  // A compaction refused although nothing was injected, because a backfill
+  // replaced one of its source windows after the pass selected them. The
+  // collector made no claim, so the new keys are pending: only the
+  // comparison of the digests refuses the commit.
+  val NeverStaleCompactionRefused =
+    not(last.name == "compCommit" and last.outcome == "ok" and s.replacements == 1
+        and s.windows.exists(w => w.hi - w.lo == 1 and w.fill.size() > 0)
+        and s.claims == 0)
+  // A backfill refused although nothing was injected, because a compaction
+  // merged its window into a span after the run selected it. The window is
+  // the first of the span, so that the span starts in the backfill's range:
+  // with no claim of the collector, only the comparison of the bounds and of
+  // the digest refuses it.
+  val NeverStaleBackfillRefused =
+    not(last.name == "bfCommit" and last.outcome == "ok" and s.replacements == 1
+        and s.windows.exists(w => w.hi - w.lo > 1 and w.fill.size() == 0)
+        and s.late.contains(0)
+        and s.claims == 0)
+  // The collector deleted the object of a superseded key: nothing is
+  // retired, so the retired key came from a replacement.
+  val NeverCollectedSuperseded =
+    not(last.name == "gcDelete" and last.outcome == "ok" and s.start == 0 and s.replacements > 0
+        and s.gc.retired.exists(k => s.gc.deleted.contains(k)))
+  // A compacted span was retired: with compaction alone, a replacement
+  // happened and both base windows left in one retirement.
+  val NeverRetiredSpan = not(last.name == "retire" and not(BACKFILL) and s.replacements > 0 and s.start == 2)
+  // A pass found a source object missing: its window was retired and the
+  // collector deleted the object after the pass selected the window.
+  // A backfill committed for a window that held a late sample already: the
+  // new pack must hold that sample too.
+  val NeverBackfilledFilledWindow =
+    not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.fill.size() > 1))
+  // A publication refused although nothing was injected and no key was
+  // claimed: a compaction advanced the generation after the archiver's pass
+  // read it.
+  val NeverPublicationRefusedByCompaction =
+    not(last.name == "archPublish" and last.outcome == "ok" and s.claims == 0 and s.replacements > 0
+        and s.coverage < NUM_WINDOWS and s.attempts > s.coverage + s.replacements and s.faults == 0 and s.crashes == 0
+        and s.arch.keys().forall(a => s.arch.get(a).pc == AIdle) and s.comp.pc == RIdle)
+  // A backfill of a span committed the late sample of its second base
+  // window: the export of every base window of the span is in the pack.
+  val NeverBackfilledSecondWindowOfSpan =
+    not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1 and w.fill.contains(1)))
+  // The read back of a compacted pack found a damaged upload and ended the
+  // pass, with nothing injected into the read itself.
+  val NeverCompactionReadBackCaught =
+    not(last.name == "compGetData" and last.outcome == "ok" and s.comp.pc == RIdle
+        and KEYS.exists(k => s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  // The record of the keys of a compacted pack failed: the pass ends before
+  // any upload.
+  val NeverCompactionRecordError =
+    not(last.name == "compRecord" and last.outcome == "fail" and s.comp.pc == RIdle)
+  val NeverSourceGone =
+    not(last.name == "compGet" and last.outcome == "ok" and s.comp.pc == RIdle and s.replacements == 0 and s.start > 0)
 }
 
 // The implementation: one archiver at a time (the SQLite catalog has one owner
@@ -532,6 +1148,8 @@ module lifecycle_impl {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 2, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -543,6 +1161,8 @@ module lifecycle_two_archivers {
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -553,6 +1173,8 @@ module lifecycle_batch_one {
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 3, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 1,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -565,6 +1187,8 @@ module lifecycle_no_read_back {
     READ_BACK = false,
     RECORD_BEFORE_PUT = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -576,6 +1200,8 @@ module lifecycle_record_after_put {
     RECORD_BEFORE_PUT = false,
     READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -587,6 +1213,8 @@ module lifecycle_claim_without_mark {
     CLAIM_MARKS = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -599,6 +1227,8 @@ module lifecycle_publish_claimed_keys {
     REQUIRE_PENDING = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -611,6 +1241,8 @@ module lifecycle_publish_keeps_records {
     REQUIRE_PENDING = true, CONSUME_PENDING = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -621,6 +1253,8 @@ module lifecycle_publish_keeps_records_unchecked {
     REQUIRE_PENDING = true, CONSUME_PENDING = false, CLAIM_REFUSES_PUBLISHED = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -633,6 +1267,8 @@ module lifecycle_no_generation_check {
     CHECK_GENERATION = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -644,6 +1280,8 @@ module lifecycle_forget_undeleted {
     FORGET_ONLY_DELETED = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -655,5 +1293,191 @@ module lifecycle_retire_unrecorded {
     RETIRE_RECORDS = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// ---------------------------------------------------------------------------
+// Replacements: compaction and backfill. Separate small instances, so that
+// lifecycle_impl keeps its size.
+
+// Compaction as implemented: two windows that one pass merges into one span,
+// against the archiver, Cold retention and the collector. Three attempts (two
+// publications and one compaction, or a retry instead), one fault, one crash,
+// one claim. The witnesses are checked on this instance.
+module lifecycle_compact {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// The same with two faults, so that a damaged upload and a lost reply fit in
+// one execution. Safety only: a witness costs a search of the whole instance.
+module lifecycle_compact_two_faults {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// Backfill as implemented: one window, one late sample, three attempts (the
+// publication, a backfill and a retry), two faults, one crash, one claim.
+module lifecycle_backfill {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = false, BACKFILL = true, RETAIN = true, TARGET = 2, MAX_LATE = 1,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// Both: two publications, their compaction and a backfill, in any order that
+// four attempts allow, so that a backfill replaces a compacted span and each
+// of the two finds the other's replacement at its commit. No fault, no
+// crash, one claim; Cold retention is off to bound the instance, as in
+// VmtierPublication_BackfillSpan.cfg.
+module lifecycle_replace {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// Variants of the replacement transaction: each removes one mechanism, and a
+// property must catch it.
+
+// A compaction that does not record the superseded keys: the objects of the
+// two source windows stay without a record (VmtierPublication_CompactUnrecorded.cfg).
+module lifecycle_compact_unrecorded {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    REPLACE_RECORDS = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill that does not record the superseded keys: the objects of the
+// replaced window stay without a record (VmtierPublication_BackfillUnrecorded.cfg).
+module lifecycle_backfill_unrecorded {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
+    REPLACE_RECORDS = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A replacement that neither requires nor consumes the pending records of its
+// new keys: the keys of the compacted span stay pending after they are
+// published.
+module lifecycle_replace_keeps_records {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    REPLACE_CONSUMES = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill that accepts any stored window that starts in its range: after
+// a compaction merged its window into a span, it replaces the span by a
+// window of the old, narrower bounds.
+module lifecycle_backfill_changes_bounds {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
+    BACKFILL_MATCHES = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A compaction that compares only the bounds of the stored windows: after a
+// backfill replaced one of its sources, it commits a span built from the old
+// source, without the sample that the backfill added.
+module lifecycle_compact_stale_sources {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
+    CHECK_DIGESTS = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A replacement that does not advance the generation: a reader that compares
+// generations cannot tell that the windows changed.
+module lifecycle_replace_uncounted {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    COUNT_REPLACEMENTS = false, BACKFILL_KEEPS_STORED = true,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
+  ).*
+}
+
+// Three windows, so that the archiver works on the third while the first two
+// are compacted: a compaction changes the generation under an attempt, and
+// the third window is alone in a bucket that the coverage does not complete.
+// Four attempts, no fault, no crash, one claim.
+module lifecycle_compact_three {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 3, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill of a window that holds a late sample already: the first window
+// is backfilled, both are compacted, the second gains a late sample, and the
+// span is backfilled. Five attempts, two late samples, no fault, no crash, no
+// claim, no retirement. ReplacementsKeepSamples says something about a
+// backfill only here: in the other instances a backfilled window held no
+// late sample before.
+module lifecycle_backfill_span {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill whose pack holds only the added samples: the late sample that
+// the span held is lost.
+module lifecycle_backfill_drops_stored {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
+    BACKFILL_KEEPS_STORED = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
   ).*
 }

@@ -25,11 +25,14 @@ QUINT_HOME ?= $(CURDIR)/.cache/quint
 MBT_SEED ?= 0x5eed
 MBT_TRACES ?= 60
 MBT_STEPS ?= 40
+MBT_REPLACE_STEPS ?= 60
 DST_SEEDS ?= 400
 DST_BASE ?= 1
 DST_STEPS ?= 60
 DST_TIMEOUT ?= 120m
 TV_SEEDS ?= 3
+# Mutants that `make test-mutation` builds and tests at the same time.
+MUTATION_JOBS ?= 2
 # An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
 override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
@@ -113,12 +116,19 @@ properties:
 	$(PYTHON) scripts/properties.py render
 # Model-based test: sample MBT_TRACES executions of each instance of
 # specs/lifecycle.qnt with MBT_SEED and replay them, and the kept traces in
-# testdata, against the code. Needs Node.js 20+.
+# testdata, against the code. The instances with compaction and backfill are
+# sampled with the model's `sampleStep` and MBT_REPLACE_STEPS steps: a
+# compaction needs about thirty calls that succeed, which the uniform choice
+# of `step` does not reach. Needs Node.js 20+.
 test-mbt:
 	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
 	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
 		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
+	done
+	@set -e; for main in lifecycle_compact lifecycle_backfill lifecycle_replace; do \
+		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
@@ -144,7 +154,7 @@ test-trace-validation:
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property.
 test-mutation:
-	$(PYTHON) scripts/mutate.py --go $(GO) --report "$(VERIFY_ARTIFACTS)/mutation.json"
+	$(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json"
 # Veil: the inductive invariant of the object life cycle for any number of
 # keys (spec/veil). Needs elan on PATH; the first run builds Veil.
 test-veil:

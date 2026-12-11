@@ -45,8 +45,8 @@ func TestLifecycleTraces(t *testing.T) {
 			if trace.Spec != lifecycleSpec {
 				t.Fatalf("%s is a trace of %s, not of %s", file, trace.Spec, lifecycleSpec)
 			}
-			if trace.Params["NUM_WINDOWS"] < 1 || trace.Params["BATCH"] < 1 {
-				t.Fatalf("%s does not give NUM_WINDOWS and BATCH", file)
+			if trace.Params["NUM_WINDOWS"] < 1 || trace.Params["BATCH"] < 1 || trace.Params["TARGET"] < 2 {
+				t.Fatalf("%s does not give NUM_WINDOWS, BATCH and TARGET", file)
 			}
 			replayed++
 			t.Run(filepath.Base(file), func(t *testing.T) {
@@ -63,6 +63,7 @@ func TestLifecycleTraces(t *testing.T) {
 // outcome in the code differs from the trace.
 func replayLifecycleTrace(t *testing.T, file string, trace *simtest.Trace) {
 	w := newLifecycleWorld(t, trace.Params["NUM_WINDOWS"], trace.Params["BATCH"])
+	w.target = trace.Params["TARGET"]
 	defer w.close()
 	abs, err := filepath.Abs(file)
 	if err != nil {
