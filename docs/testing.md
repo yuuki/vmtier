@@ -44,7 +44,8 @@ python -m pip install -r scripts/requirements-e2e.txt
 ```
 
 `make check` runs golangci-lint, `go mod tidy -diff`, actionlint and zizmor,
-the Go race tests, and the Python regression tests below. `make test-fuzz` runs
+the Go race tests, the Python regression tests below, and the references of
+the [property registry](properties.md). `make test-fuzz` runs
 every Go fuzz target for `FUZZTIME` (30 seconds by default); CI fuzzes for 15
 seconds per target and for three minutes in its weekly run. `make bench` writes
 benchmark results to `bench.txt` for benchstat.

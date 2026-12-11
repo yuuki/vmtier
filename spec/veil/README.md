@@ -207,8 +207,8 @@ check.sh: OK in 300 s
 
 Measured on 4 cores with 15 GB of memory:
 
-- `./check.sh` with the packages already built: 300 s and 446 s of
-  wall-clock time in two runs. The model alone takes about 4 min 20 s;
+- `./check.sh` with the packages already built: 233 s, 300 s and 446 s of
+  wall-clock time in three runs. The model alone takes about 4 min 20 s;
   without the proof reconstruction (`veil.smt.trust true`) it takes about
   1 min 30 s.
 - The first `lake build`, which downloads the Lean toolchain, the Veil

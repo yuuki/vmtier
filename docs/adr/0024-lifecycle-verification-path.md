@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted. `make verify` and `make test-dst` run the path; CI runs it in the
-`verify`, `quint` and `mvp` jobs. [Verification](../verification.md) is the
+Accepted. `make verify`, `make test-dst` and `make test-veil` run the path; CI
+runs it in the `verify`, `quint`, `veil` and `mvp` jobs, and the release
+workflow in its `verification` job. [Verification](../verification.md) is the
 operating guide.
 
 ## Context
@@ -98,8 +99,15 @@ counterexample: a claim taken before the publication. The variants are now
 split into a publication that accepts claimed keys (unsafe) and one that only
 keeps the records (safe for objects, and caught by another invariant).
 
-The path covers one stream, one pack per window, the SQLite catalog and the
-directory store. PostgreSQL, S3 and multipart uploads, compaction, backfill
+An adversarial review then found that the first mutants overstated what the
+tests detect: the test code marked a key as recorded before the call
+succeeded, damaged uploads were always shorter, and the simulation had no
+check of progress. These were corrected, the defects became mutants, and each
+suite must now name one given property for a mutant. What the path still
+cannot see is listed in `docs/verification.md`.
+
+The path covers one stream, one pack per window, one collector batch for each
+pass, the SQLite catalog and the directory store. PostgreSQL, S3 and multipart uploads, compaction, backfill
 and readers are outside it; `docs/verification.md` lists them with the other
 limits. The model and the test helpers must change together with the code they
 describe: a new call on the catalog or the store in the archiver or the

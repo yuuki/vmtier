@@ -50,9 +50,11 @@ archive objects.
 | Crash test with a real process (`go test -run TestLifecycleProcessCrash`) | code only | After SIGKILL at each listed point, the catalog and the store open, the properties hold and recovery completes | Durability across a power loss |
 | Mutation testing (`make test-mutation`) | the checks themselves | Each listed defect makes a suite fail and name the expected property | That unlisted defects are detected |
 
-"Verified" in this repository means the first five rows: a tool checked a
-formal statement. The other rows are tests of sampled or chosen executions,
-and are called "tested".
+"Verified" in this repository means rows 1, 2, 4 and 5: a tool checked a
+formal statement exhaustively for an instance, up to a bound, or by proof. The
+registry calls that status `checked`. The simulation of a model and every row
+from the model-based test on are tests of sampled or chosen executions, and
+are called "tested".
 
 ## The path for the object life cycle
 
@@ -93,8 +95,8 @@ until the test grants it an outcome:
 | `ok` | The real call runs and its result is returned |
 | `fail` | The call does not run; an error is returned |
 | `lost` | The real call runs; if it succeeded, an error is returned (a lost reply, an ambiguous commit) |
-| `torn` | A PUT stores the first half of the bytes and returns success |
-| `partial` | A PUT stores the first half of the bytes and returns an error |
+| `torn` | A PUT stores damaged bytes and returns success. The damage is the first half of the bytes, or the same length with one byte changed |
+| `partial` | A PUT stores damaged bytes in the same way and returns an error |
 | timeout | The clock passes the attempt's deadline while a call waits: the call returns the deadline's error without effect |
 | crash | The pending call and every later call of the process return an error without effect; the test discards the process and later starts a new one |
 
@@ -148,7 +150,7 @@ A failed run prints, for example:
 === VERIFICATION FAILURE (deterministic simulation) ===
 property:  S-OBJ-1 PublishedObjectsDurable
 detail:    window [946659600000,946663200000): payload tenants/... (key 2) does not hold the published bytes
-seed:      7 (windows=2 batch=4 archivers=1 faults=25% crashes=4%)
+seed:      7 (windows=2 batch=4 archivers=1 faults=25% crashes=4% timeouts=0% store outage: 0 steps from step 12)
 trace:     .cache/verify/failures/dst-7.json
 step:      9: archPublish who=1 outcome=ok
 observed abstract state (code):  {"generation":1,"coverage":1,...}
@@ -168,17 +170,33 @@ the trace file. To act on a failure:
 2. Read the steps and the calls to find the first step where the code and the
    property part. Decide from the requirement and the ADRs whether the code
    or the model is wrong; do not edit the model to match the code.
-3. Keep the failure: with `VMTIER_VERIFY_ARTIFACTS` set (the `make` targets
-   set it to `.cache/verify/failures`), the steps taken are written as a trace
-   file. Copy it to `internal/archive/testdata/lifecycle/` with a name that
-   says what it shows. `TestLifecycleTraces` then replays it on every
-   `go test`, and `scripts/test_spectrace.py` checks that it is well formed.
+3. Keep the failure as a regression. How depends on where it came from:
+   - **A simulation seed.** Add the seed to `lifecycleRegressionSeeds` in
+     `internal/archive/lifecycle_dst_test.go`, with what it showed. The seed
+     then runs with every `go test`. Do not copy the saved trace of a
+     simulation failure to `testdata`: it holds the steps that the defective
+     code took, the corrected code may refuse one of them, and the replay
+     then fails for good.
+   - **A trace of the model** (a model-based test). The trace is an execution
+     of the model, so the corrected code must follow it. Copy the trace file
+     that the test replayed to `internal/archive/testdata/lifecycle/` under a
+     name that says what it shows. If it came from `make test-mbt`, it is in
+     `.cache/verify/mbt-traces/`.
+   - **A situation that no kept trace reaches.** Add a witness for it to
+     `specs/lifecycle.qnt` and `specs/checks.json`, and run
+     `make lifecycle-witnesses`.
+
+With `VMTIER_VERIFY_ARTIFACTS` set (the `make` targets set it to
+`.cache/verify/failures`), a failed run writes its steps as a trace file,
+the refused step included. Replaying that file with `VMTIER_MBT_TRACES` on
+the same code shows the failure again; it is evidence for the report, not a
+regression test.
 
 ## Commands
 
 | Command | What it runs | Needs |
 | --- | --- | --- |
-| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds, the determinism check, the crash tests | Go |
+| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, the determinism check, the crash tests | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
 | `make test-mbt` | Fresh traces of three model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`), replayed with the kept ones | Go, Node.js 20+ |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each | Go |
@@ -198,40 +216,63 @@ One mutant: `python3 scripts/mutate.py --only no-read-back`.
 
 A check that exists is not a check that detects. Each mutant below is a
 deliberate defect in the Go code. `scripts/mutate.py` applies it with a build
-overlay, so the working tree is never changed, and requires that a suite
-fails with a report that names one of the expected properties. A mutant that
-does not compile, a panic or a timeout is an error of the run, never a
-detection. The model has a variant for the same defect where one exists
-(`specs/checks.json`), which a model invariant must catch.
+overlay, so the working tree is never changed. For each suite that the
+manifest names for a mutant, the suite must fail with a report that names
+exactly the property given there; a failure for another reason is not
+accepted in its place. A mutant that does not compile, a panic or a timeout
+is an error of the run, never a detection. The model has a variant for the
+same defect where one exists (`specs/checks.json`), which a model invariant
+must catch.
+
+The model-based suite of this run replays only the kept traces, and the
+simulation suite runs the 40 fixed seeds.
 
 | Mutant | Defect | Model variant | Model-based test | Simulation |
 | --- | --- | --- | --- | --- |
-| `no-read-back` | uploadPack does not compare the bytes that it reads back. | `lifecycle_no_read_back` | detected, R-LIFE-1 | detected, S-OBJ-1 |
-| `record-after-put` | uploadPack records the keys in the ledger after both PUTs instead of before the first. | `lifecycle_record_after_put` | detected, R-LIFE-1 | detected, S-OBJ-3 |
-| `swallow-put-error` | uploadPack ignores the error of the payload PUT. The read back still stops the attempt, so no safety property fails; only the comparison with the model sees the extra calls. | none | detected, R-LIFE-1 | passes (not required) |
-| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | none | detected, R-LIFE-1 | passes (not required) |
-| `claim-without-mark` | A claim returns keys without moving them to deleting, so a claimed key can still be published. | `lifecycle_claim_without_mark` | detected, R-LIFE-1 | detected, S-OBJ-1 |
-| `publish-claimed-keys` | Publication consumes a ledger record in any state, so it publishes keys that the collector has claimed. | `lifecycle_publish_claimed_keys` | detected, R-LIFE-1 | detected, S-OBJ-1 |
-| `publish-keeps-records` | Publication leaves the ledger records of the keys that it publishes. | `lifecycle_publish_keeps_records` | detected, S-OBJ-2 | detected, S-OBJ-2 |
-| `no-generation-check` | PublishWindow does not compare the expected generation and the coverage end. | `lifecycle_no_generation_check` | detected, S-COV-1 | detected, S-COV-1 |
-| `forget-undeleted` | The collector forgets every claimed key, also those whose deletion failed. | `lifecycle_forget_undeleted` | detected, R-LIFE-1 | detected, S-OBJ-3 |
-| `swallow-delete-error` | The collector treats a failed deletion as done. | `lifecycle_forget_undeleted` | detected, R-LIFE-1 | detected, S-OBJ-3 |
-| `retire-unrecorded` | A retirement removes the window without recording its keys as retired. | `lifecycle_retire_unrecorded` | detected, S-OBJ-3 | detected, S-OBJ-3 |
-| `claim-skips-claimed` | A claim does not return the keys that an earlier pass claimed and did not forget, so the objects of a collector that crashed are never deleted. | none | detected, R-LIFE-1 | passes (not required) |
+| `no-read-back-payload` | uploadPack does not compare the payload that it reads back. | `lifecycle_no_read_back` | must name R-LIFE-1: does | must name S-OBJ-1: does |
+| `no-read-back-index` | uploadPack does not compare the index that it reads back. | `lifecycle_no_read_back` | must name R-LIFE-1: does | must name S-OBJ-1: does |
+| `read-back-length-only` | uploadPack compares only the lengths of the objects that it reads back. | `lifecycle_no_read_back` | must name R-LIFE-1: does | must name S-OBJ-1: does |
+| `swallow-record-error` | uploadPack ignores a failure to record the keys in the ledger and uploads anyway. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
+| `record-after-put` | uploadPack records the keys in the ledger after both PUTs instead of before the first. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
+| `swallow-put-error` | uploadPack ignores the error of the payload PUT. The read back still stops the attempt, so no safety property fails; only the comparison with the model sees the extra calls. | none | must name R-LIFE-1: does | passes (nothing required) |
+| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | none | must name R-LIFE-1: does | fails, names L-ARCH-1 (nothing required) |
+| `claim-without-mark` | A claim returns keys without moving them to deleting, so a claimed key can still be published. | `lifecycle_claim_without_mark` | must name R-LIFE-1: does | must name S-GC-1: does |
+| `publish-claimed-keys` | Publication consumes a ledger record in any state, so it publishes keys that the collector has claimed. | `lifecycle_publish_claimed_keys` | must name R-LIFE-1: does | must name S-GC-1: does |
+| `publish-keeps-records` | Publication leaves the ledger records of the keys that it publishes. | `lifecycle_publish_keeps_records` | must name S-OBJ-2: does | must name S-OBJ-2: does |
+| `no-generation-check` | PublishWindow does not compare the expected generation and the coverage end. | `lifecycle_no_generation_check` | must name S-COV-1: does | fails, names S-COV-1 (nothing required) |
+| `forget-undeleted` | The collector forgets every claimed key, also those whose deletion failed. | `lifecycle_forget_undeleted` | must name R-LIFE-1: does | must name S-OBJ-3: does |
+| `swallow-delete-error` | The collector treats a failed deletion as done. | `lifecycle_forget_undeleted` | must name R-LIFE-1: does | must name S-OBJ-3: does |
+| `retire-unrecorded` | A retirement removes the window without recording its keys as retired. | `lifecycle_retire_unrecorded` | must name S-OBJ-3: does | must name S-OBJ-3: does |
+| `claim-skips-claimed` | A claim does not return the keys that an earlier pass claimed and did not forget, so the objects of a collector that crashed are never deleted. | none | must name R-LIFE-1: does | must name L-GC-1: does |
+| `publish-always-fails` | PublishWindow refuses every publication. | none | must name R-LIFE-1: does | must name L-ARCH-1: does |
+| `claim-skips-pending` | A claim never takes a pending key, so the objects of failed attempts are never deleted. | none | must name R-LIFE-1: does | must name L-GC-1: does |
+| `retire-does-nothing` | A retirement reports success without retiring a window. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 
-All 12 mutants are detected (2 min 36 s for the run). The table is the output of `make test-mutation` on the commit that added this page.
+All 18 mutants are detected through the property that the manifest names for each suite. The table is the output of `make test-mutation` on the code of the commit that last changed this section.
 
-Two mutants show what each method is for. `swallow-put-error` breaks no
-safety property, because the read back still stops the attempt; only the
-comparison with the model sees that the code made calls that the model does
-not allow. `claim-skips-claimed` breaks a liveness property (L-GC-1) that no
-tool checks; the model-based test detects it because the model says which
-keys a claim returns.
+How to read the table:
 
-Mutation testing found gaps in this work's own first set of kept traces:
-three mutants survived the model-based test until witnesses for a caught bad
-object, a repeated claim and a stale publication were added to the model, and
-their traces to the kept ones.
+- The model-based test mostly names R-LIFE-1. It stops at the first step
+  where the code leaves the model, which comes before the safety property
+  breaks. The simulation has no model in the loop and names the safety or
+  progress property.
+- `swallow-put-error` and `reuse-attempt-keys` break no property that the
+  simulation checks: the read back still stops the attempt. Only the
+  comparison with the model sees them.
+- `no-generation-check` passes the simulation: with one stream the replay
+  check and the coverage check of `PublishWindow` refuse almost every stale
+  publication, and the 40 seeds do not reach the rest. A kept trace does.
+- No mutant requires S-COV-2. Removing the check of S-COV-2 from the Go tests
+  would not fail this run. Removing a check of S-OBJ-1, S-OBJ-2, S-OBJ-3,
+  S-GC-1, S-COV-1, L-ARCH-1 or L-GC-1 makes a required detection fail.
+
+What this run does not show: defects outside the list. An adversarial review
+of this work found defects that the first twelve mutants hid: a read back
+that compares only lengths, a failed ledger record followed by the uploads, a
+publication that always fails, and each half of the read back on its own. The
+test code was corrected and these are now mutants. The same review found
+defect classes that the path still cannot see; they are under
+[Limits](#limits).
 
 ## Simulation and real crashes
 
@@ -242,6 +283,7 @@ replaces the other.
 | --- | --- | --- |
 | A crash is | The process's memory discarded at a call, inside one test process | SIGKILL of a child process |
 | Crash points | Every call, chosen by the seed | Seven named points |
+| Progress | Every run ends with a recovery without faults: every window must then be published and the ledger empty | Recovery by new processes must publish every window and leave nothing but published objects |
 | Shows | No schedule of calls, faults and crashes that it ran breaks a property | The files that a killed process left can be opened, hold the properties, and recovery completes |
 | Does not show | That a real process death leaves the files as the simulation assumes | Other crash points; power loss |
 
@@ -260,33 +302,36 @@ in the `mvp` CI job.
   calls is the order that the test grants, never the order of a real network.
 - **The Go runtime is not controlled.** Map iteration order and goroutines
   inside one call are the runtime's. `TestLifecycleSimulationIsDeterministic`
-  checks that a seed gives the same calls, arguments, results and states
-  twice; it cannot show that for every seed.
+  runs six seeds twice in one process and compares the calls, the object
+  keys, the uploaded bytes, the virtual times, the results and the states.
+  It cannot show the same for every seed, and it does not compare the
+  arguments of catalog calls beyond the keys.
 - **A fixed seed alone is not what makes this deterministic.** The seed
   decides the schedule because the test, not the runtime, decides which
   process makes the next call and what it returns.
 
 ## CI
 
-The cost of a check decides where it runs. Times are from this repository's
-development machine (four cores); the numbers under "measured" are in the
-[results](#results) below.
+The cost of a check decides where it runs. The measured times are under
+[Results](#results).
 
 | When | Check | Job |
 | --- | --- | --- |
 | Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, the determinism check and the crash tests | `mvp` |
-| | Static analysis | `lint`, `security` |
+| | Static analysis | `lint`; the `security` workflow |
 | | Model checking of every Quint model and the TLA+ model; Lean proofs | `quint`, `tla`, `lean` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |
 | | Registry, 60 fresh traces per model instance with a fixed seed, 3 validated runs, all mutants | `verify` |
 | Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number; 20 validated runs; all mutants | `verify` (`make verify-deep`) |
-| | Longer fuzzing | `fuzz` |
+| Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
 
-A failed `verify` job uploads `.cache/verify/failures/` as an artifact. The
-trace files in it are the input of step 3 under
-[Failure reports](#failure-reports).
+A failed `verify` job uploads `.cache/verify/failures/` (the steps of each
+failed run), `.cache/verify/dst-traces/` (the recorded runs that the model
+was asked about) and the mutation report as an artifact. The fresh model
+traces of a failed model-based test are not uploaded: its report gives the
+seed and the counts to generate them again with `make test-mbt`.
 
 The release suites use Moto, an S3 emulator, behind a proxy that rejects the
 requests a strict provider rejects. No CI job talks to a real object storage
@@ -312,48 +357,56 @@ are repository settings, which this page can only recommend:
   reviewer sees a changed invariant, expectation, bound, seed set or mutant
   on its own.
 
-Two checks already resist quiet weakening. A removed or weakened invariant
-check in the Go tests makes mutants survive, which fails `make
-test-mutation`. A property, test or mutant that is renamed or removed without
-its registry entry fails `make test-properties`.
+Two checks resist some quiet weakening. A removed check of a property that a
+mutant requires (see [Mutants](#mutants)) fails `make test-mutation`; a check
+that no mutant requires can be removed without that. A property, test or
+mutant that is renamed or removed without its registry entry fails `make
+test-properties`.
 
 ## Results
 
-Measured on the commit that added this page, on a four-core machine. Times
-are wall-clock.
+Measured on the code of the commit that last changed this section, on a
+four-core machine. Times are wall-clock.
 
 | Check | Result | Time |
 | --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 29 of 29 checks as expected. `lifecycle_impl` `Safety`: no violation in 8,688,477 distinct states (TLC, exhaustive for the instance); `lifecycle_two_archivers`: 444,451 states; `lifecycle_batch_one`: 91,274 states; 13 witnesses reached; 10 variants each caught by their property; 1 variant passes as expected | 21 min (of which 12.7 min for `lifecycle_impl` `Safety`) |
-| `make test-veil` | 300 of 300 conditions proved; 300 theorems checked by the Lean kernel; both broken variants rejected | 3 min 53 s (first build of Veil: about 8.5 min more) |
-| `go test ./internal/archive -run '^TestLifecycle'` | 13 kept traces, 40 simulation seeds, determinism for 3 seeds, 7 crash points: pass | 5 s (21 s with `-race`) |
-| `make test-mbt` (60 traces per instance, seed `0x5eed`) | 180 fresh traces and 13 kept ones replayed: no difference from the model | 16 s |
-| `make test-mbt MBT_TRACES=1000` | 3,000 fresh traces replayed: no difference | 117 s |
-| `make test-dst` (400 seeds of 60 steps) | no property violated | 34 s |
-| `make test-dst DST_SEEDS=2000 DST_STEPS=120` | no property violated | 271 s |
-| `make test-trace-validation` (3 runs of 60 steps) | every run is an execution of the model | 63 s |
-| `make test-mutation` | 12 of 12 mutants detected by a named property | 2 min 36 s |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 31 of 31 checks as expected. `lifecycle_impl` `Safety`: no violation in 8,832,868 distinct states (TLC, exhaustive for the instance); `lifecycle_two_archivers`: 444,451 states; `lifecycle_batch_one`: 91,274 states; 15 witnesses reached; 10 violation checks each caught by their property; 1 variant passes as expected | 7.8 min for `lifecycle_impl` `Safety`; the whole run took 21 min earlier, on a shared machine, and was not timed again |
+| `make test-veil` | 300 of 300 conditions proved; 300 theorems checked by the Lean kernel; both broken variants rejected | 4 to 7.5 min in three runs (first build of Veil: about 8 min more) |
+| `go test ./internal/archive -run '^TestLifecycle'` | 16 kept traces, 40 simulation seeds each with its recovery, determinism for 6 seeds, 7 crash points: pass | 6 s (28 s with `-race`) |
+| `make test-mbt` (60 traces per instance, seed `0x5eed`) | 180 fresh traces and the kept ones replayed: no difference from the model | 14 s |
+| `make test-mbt MBT_TRACES=1000` | 3,000 fresh traces replayed (2,704 distinct step sequences): no difference. Run before the review's corrections; not repeated after them | 117 s |
+| `make test-dst` (400 seeds of 60 steps) | no property violated; every run recovers | 41 s |
+| `make test-dst DST_SEEDS=2000 DST_STEPS=120` | no property violated; every run recovers | 306 s |
+| `make test-trace-validation` (3 runs) | every run, its recovery included, is an execution of the model | 63 s |
+| `make test-mutation` | 18 of 18 mutants detected through the named property | 146 s |
 | `make test-properties` | 30 properties, 13 assumptions: every reference exists | under 1 s |
 
-In the 40 fixed simulation seeds, 418 calls failed or lost their reply, 11
-calls timed out, 44 processes crashed and 31 windows were published.
+In the 40 fixed simulation seeds: 3,016 steps; 376 calls failed, lost their
+reply or stored a damaged upload; 7 calls timed out; 56 processes crashed.
+After the recovery of each run, all 76 windows of the 40 runs were published.
 
-Checks of the checks, done by hand once:
+Checks of the checks, done by hand:
 
-- Three tampered copies of a recorded trace (a changed state, a removed step,
-  a changed outcome) were each rejected by `spectrace.py validate`, at the
-  right step.
+- Tampered copies of a recorded trace (a changed state, a removed step, a
+  changed outcome, two swapped steps) were each rejected by `spectrace.py
+  validate` at the right step. A trace without steps or without observed
+  states is refused.
 - Each crash test asserts what the killed process left (objects, ledger
   records, generation), which shows that the process stopped where the test
   names it.
+- Three reviewers without the author's context attacked the test code, the
+  model and scripts, and these documents. Their confirmed findings are fixed
+  or listed under [Limits](#limits).
 
-No defect was found in the code. The checks found two defects in this work
-itself: the wrong expectation described in
-[ADR 0024](adr/0024-lifecycle-verification-path.md), found by TLC, and the
-gaps in the first kept traces, found by the mutants.
+No defect was found in the code. The checks and the review found defects in
+this work itself: a wrong expectation about a model variant, found by TLC
+([ADR 0024](adr/0024-lifecycle-verification-path.md)); kept traces that
+missed three mutants; test code that hid a leak after a failed ledger record;
+damage that a length check could not tell from the object; no check of
+progress; and two witnesses that did not show what their names say.
 
-`make verify-deep` was not run as a whole on this commit; its parts above
-were, with fewer simulation seeds (2,000 instead of 5,000).
+`make verify-deep` was not run as a whole; its parts above were, with fewer
+simulation seeds (2,000 instead of 5,000).
 
 ## Limits
 
@@ -382,23 +435,60 @@ were, with fewer simulation seeds (2,000 instead of 5,000).
 - **S3 and multipart uploads.** The simulated store is the directory store
   without multipart upload. The S3 store's retries and the budget are not on
   this path.
-- **Compaction, backfill, several streams, several packs per window, empty
-  windows.** The model has none of them.
+- **Compaction, backfill, several streams, several tenants, several packs per
+  window, empty windows, catalog upgrade, backup, restore and migration.**
+  The model has none of them.
+- **Collector passes of several batches.** The model and the tests give the
+  collector one batch for each pass (`MaxBatches: 1`). The code's loop over
+  batches, with the keys whose deletion already failed in the pass and its
+  early exits, never runs here: two mutants of that loop pass every suite.
+  `internal/archive/gc_test.go` tests it with chosen executions.
+- **Ages and clocks.** The test advances the clock by 15 minutes before every
+  step and chooses the collector's `MinAge`, so that the code claims what the
+  model claims. A defect in how an age is compared, such as ignoring
+  `MinRetiredObjectAge`, passes the simulation; a wrong `LIMIT` of a
+  retirement passes too, because the test retires one window at a time.
+  `coldread.qnt` and the catalog tests cover the ages.
+- **Checks of `PublishWindow` that one stream makes redundant.** The
+  generation check alone, the coverage check alone, the digest comparison of
+  a replayed publication, and the claim's refusal of a published key can each
+  be removed without failing the path. The catalog's unit tests detect each.
+- **Faults that are never injected.** The source never fails or disagrees
+  with the export. A retirement never fails or loses its reply. Reading the
+  catalog (`archLoad`) fails but never loses a reply.
+- **Sampling.** The model-based traces are samples of Quint's random
+  simulator from three small instances (at most three attempts, two faults
+  and one crash); they are not coverage-guided, and rare outcomes are thin
+  (in 60 traces of the main instance: one torn and three partial uploads).
+  The kept traces depend on the pinned Quint version and their seeds;
+  `scripts/test_spectrace.py` checks that each exists, not that it is the
+  one the current model gives.
+- **Content of a window.** The path checks that a published object exists,
+  has the recorded checksum and length, decodes, and holds the fixture's
+  number of samples. That it holds the right samples is the subject of the
+  archive tests against the source.
+- **Late orphans.** S-OBJ-3 allows an upload that lands after its key was
+  claimed. If the collector has already forgotten the key, the object stays
+  for good and no record names it (the witness `NeverStrayAfterForget`). Only
+  the age that a claim asks for (`service.orphan_gc_min_age`) prevents it.
 - **Readers.** The race of garbage collection against a query is modeled in
   `coldread.qnt` (S-READ-5) and tested by hand-written tests; the simulation
   does not run `cold.Reader` yet.
 - **Timeouts of single requests.** The simulation passes the deadline of a
   whole attempt. It has no per-request timeout and no retry inside the
   store client, because the directory store has none.
-- **Liveness.** No model states fairness. L-ARCH-1, L-GC-1 and L-READ-1 are
-  unverified; tests show progress only on the runs they make.
+- **Liveness.** No model states fairness. L-ARCH-1 and L-GC-1 are tested by
+  the recovery that ends each simulated run and by the crash tests; L-READ-1
+  is unverified.
 - **Refinement.** R-LIFE-1 is tested on sampled and recorded executions. It
   is not proved. A proof that the Go code refines the model would need the
   code's I/O and SQL in a proof assistant; see the roadmap.
 - **Larger instances.** TLC covers the instances in `specs/lifecycle.qnt`
   (at most two windows, three attempts, two faults, one crash). The Veil
   model removes the bounds for its relational abstraction only, and nothing
-  checks that this abstraction covers the Quint model.
+  checks that this abstraction covers the Quint model: a change to
+  `lifecycle.qnt` does not fail `make test-veil`.
+- **Platforms.** The tests run on Linux with cgo (SQLite, `flock`).
 
 ### Residual risks
 

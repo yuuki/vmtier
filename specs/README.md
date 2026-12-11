@@ -414,7 +414,8 @@ Not verified:
   copies of a PostgreSQL catalog sharing a bucket (ADR 0006's incarnations),
   PostgreSQL failover, and the SQLite directory lock.
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
-- **In `lifecycle`:** empty windows, windows of several packs, several streams,
+- **In `lifecycle`:** collector passes of several batches (the model ends a
+  pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
   multipart uploads, compaction, backfill, the PostgreSQL lease (the TLA+ model
   has the last four) and readers (`coldread`). The age that a key must reach
   before a claim is only an order here: `coldread` checks the timing.

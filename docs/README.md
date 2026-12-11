@@ -55,7 +55,6 @@ tests; older VM revisions do not qualify the current dependency set.
   [object sizes in the ledger](adr/0011-object-sizes-in-the-ledger.md),
   [stream totals](adr/0012-stream-totals.md),
   [Quint models](adr/0013-quint-models.md),
-  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md),
   [retired keys age from the commit](adr/0014-retired-keys-age-from-commit.md),
   [window compaction](adr/0015-window-compaction.md),
   [two-level commands](adr/0016-two-level-commands.md),
@@ -65,7 +64,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [shared HTTP checks and direct source requests](adr/0020-http-checks-and-source-requests.md),
   [lossless normalization of archived windows](adr/0021-lossless-window-normalization.md),
   [binary pack index with label postings](adr/0022-binary-pack-index.md),
-  [manual backfill of published windows](adr/0023-manual-backfill.md).
+  [manual backfill of published windows](adr/0023-manual-backfill.md),
+  [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 

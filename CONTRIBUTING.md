@@ -35,7 +35,7 @@ For runtime changes, run relevant unit tests and, after `make bootstrap`, the
 local pre-PR gate and the remaining repository checks:
 
 ```sh
-make check            # golangci-lint, go mod tidy -diff, actionlint and zizmor, race tests, script tests
+make check            # golangci-lint, go mod tidy -diff, actionlint and zizmor, race tests, script tests, property registry
 make build vet vuln
 ```
 
