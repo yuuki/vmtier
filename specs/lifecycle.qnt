@@ -1243,9 +1243,21 @@ module lifecycle_retire_unrecorded {
 
 // Compaction as implemented: two windows that one pass merges into one span,
 // against the archiver, Cold retention and the collector. Three attempts (two
-// publications and one compaction, or a retry instead), two faults, one
-// crash, one claim.
+// publications and one compaction, or a retry instead), one fault, one crash,
+// one claim. The witnesses are checked on this instance.
 module lifecycle_compact {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+  ).*
+}
+
+// The same with two faults, so that a damaged upload and a lost reply fit in
+// one execution. Safety only: a witness costs a search of the whole instance.
+module lifecycle_compact_two_faults {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,

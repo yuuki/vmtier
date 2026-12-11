@@ -163,6 +163,8 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_compact", "property": "Safety", "expect": "pass",
       "backends": ["simulate", "tlc"],
       "note": "Compaction as implemented, against the archiver, Cold retention and the collector (spec/VmtierPublication_CompactReplay.cfg without the lease)" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_two_faults", "property": "Safety", "expect": "pass",
+      "note": "Compaction with two faults in one execution" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_backfill", "property": "Safety", "expect": "pass",
       "backends": ["simulate", "tlc"],
       "note": "Backfill of a base window as implemented (spec/VmtierPublication_BackfillReplay.cfg without the lease)" },
