@@ -62,7 +62,8 @@ func TestLifecycleTraces(t *testing.T) {
 // replayLifecycleTrace fails the test with a report at the first step whose
 // outcome in the code differs from the trace.
 func replayLifecycleTrace(t *testing.T, file string, trace *simtest.Trace) {
-	w := newLifecycleWorld(t, trace.Params["NUM_WINDOWS"], trace.Params["BATCH"])
+	// A trace of an instance with multipart uploads runs on the S3 store.
+	w := newLifecycleWorld(t, trace.Params["NUM_WINDOWS"], trace.Params["BATCH"], trace.Params["MULTIPART"] == 1)
 	w.target = trace.Params["TARGET"]
 	defer w.close()
 	abs, err := filepath.Abs(file)

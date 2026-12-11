@@ -39,6 +39,14 @@ import (
 // is the run that the seed had before those processes were added. The second
 // ("<seed>-replace") has both, on two to four windows.
 //
+// TestLifecycleSimulationMultipart gives a third run ("<seed>-multipart"):
+// the second run's processes on an S3 endpoint in memory, each with a real
+// S3 client (objectstore.S3) whose every HTTP request is a step, and with an
+// index large enough for a multipart upload. A multipart run uploads about
+// 6 MB for every attempt and takes 4 s (40 s under the race detector), so
+// that test runs one seed for every lifecycleMultipartShare seeds that
+// VMTIER_DST_SEEDS asks for.
+//
 // Environment:
 //
 //	VMTIER_DST_SEED    run this one seed
@@ -79,26 +87,26 @@ func TestLifecycleSimulation(t *testing.T) {
 	if os.Getenv("VMTIER_DST_SEED") == "" {
 		seeds = append(seeds, lifecycleRegressionSeeds...)
 	}
-	mode := os.Getenv("VMTIER_DST_MODE")
-	if mode != "" && mode != "base" && mode != "replace" {
-		t.Fatalf("VMTIER_DST_MODE=%q is neither base nor replace", mode)
+	only := os.Getenv("VMTIER_DST_MODE")
+	if only != "" && only != modeBase && only != modeReplace {
+		t.Fatalf("VMTIER_DST_MODE=%q is neither base nor replace", only)
 	}
 	// The replacements that the runs with compaction and backfill committed
 	// before their recovery, while faults and crashes were possible.
 	underFaults, replaceRuns := 0, 0
 	for _, seed := range seeds {
-		for _, replacements := range []bool{false, true} {
+		for _, mode := range []string{modeBase, modeReplace} {
 			name := strconv.Itoa(seed)
-			if replacements {
-				name += "-replace"
+			if mode != modeBase {
+				name += "-" + mode
 			}
-			if (mode == "base" && replacements) || (mode == "replace" && !replacements) {
+			if only != "" && only != mode {
 				continue
 			}
 			t.Run(name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					run := runLifecycleSimulation(t, uint64(seed), steps, replacements)
-					if replacements {
+					run := runLifecycleSimulation(t, uint64(seed), steps, mode)
+					if mode == modeReplace {
 						replaceRuns++
 						underFaults += run.replacedUnderFaults
 					}
@@ -122,6 +130,98 @@ func TestLifecycleSimulation(t *testing.T) {
 	}
 }
 
+// TestLifecycleSimulationMultipart is the simulation on an S3 endpoint with
+// multipart uploads of the index (see the comment above). It runs
+// VMTIER_DST_SEEDS/lifecycleMultipartShare seeds from VMTIER_DST_BASE, at
+// least one (two by default, one under the race detector), or the one seed
+// of VMTIER_DST_SEED, and then the regression seeds.
+func TestLifecycleSimulationMultipart(t *testing.T) {
+	steps := envInt(t, "VMTIER_DST_STEPS", 60)
+	base, count := envInt(t, "VMTIER_DST_BASE", 1), max(envInt(t, "VMTIER_DST_SEEDS", 40)/lifecycleMultipartShare, 1)
+	// Under the race detector a run takes 40 s, and the tests of a package
+	// must end within ten minutes: one seed, unless the environment asks.
+	if raceDetector && os.Getenv("VMTIER_DST_SEEDS") == "" {
+		count = 1
+	}
+	if one := os.Getenv("VMTIER_DST_SEED"); one != "" {
+		base, count = envInt(t, "VMTIER_DST_SEED", 0), 1
+	}
+	seeds := make([]int, 0, count+len(lifecycleMultipartRegressionSeeds))
+	for seed := base; seed < base+count; seed++ {
+		seeds = append(seeds, seed)
+	}
+	if os.Getenv("VMTIER_DST_SEED") == "" {
+		seeds = append(seeds, lifecycleMultipartRegressionSeeds...)
+	}
+	// What the uploads of the runs met before the recoveries.
+	var met multipartStats
+	for _, seed := range seeds {
+		name := strconv.Itoa(seed) + "-" + modeMultipart
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := runLifecycleSimulation(t, uint64(seed), steps, modeMultipart)
+				met.add(run.multipart)
+				if dir := os.Getenv("VMTIER_DST_TRACES"); dir != "" {
+					if err := simtest.WriteTrace(filepath.Join(dir, "dst-"+name+".json"), run.trace); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+	// The runs must meet what the multipart steps are for: an upload that
+	// completes, one that its client aborts, and one that the collector
+	// aborts while it holds parts.
+	if len(seeds) >= 20 && !t.Failed() && (met.completed == 0 || met.clientAborts == 0 || met.collectorAbortsOfParts == 0) {
+		t.Fatalf("%d multipart runs: %+v; the first four counts must be positive", len(seeds), met)
+	}
+	t.Logf("%d multipart runs: %+v", len(seeds), met)
+}
+
+// lifecycleMultipartRegressionSeeds are seeds of multipart runs that once
+// failed. Add the seed of a failure here, with what it showed; never remove
+// one.
+var lifecycleMultipartRegressionSeeds = []int{}
+
+// The runs of one seed.
+const (
+	modeBase      = "base"
+	modeReplace   = "replace"
+	modeMultipart = "multipart"
+	// lifecycleMultipartShare: TestLifecycleSimulationMultipart runs one
+	// seed for this many seeds of TestLifecycleSimulation.
+	lifecycleMultipartShare = 20
+)
+
+var lifecycleModes = []string{modeBase, modeReplace, modeMultipart}
+
+// multipartStats counts what the multipart uploads of a run met before the
+// recovery.
+type multipartStats struct {
+	// completed: completions that the endpoint accepted.
+	completed int
+	// clientAborts: aborts by the uploading process that the endpoint accepted.
+	clientAborts int
+	// collectorAborts: aborts by the collector that the endpoint accepted,
+	// and those among them of an upload that held parts.
+	collectorAborts, collectorAbortsOfParts int
+	// refused: requests of an upload that the endpoint refused because the
+	// upload was gone, and records of an upload ID that the catalog refused.
+	refused int
+	// replacements: compactions and backfills whose index was a multipart
+	// upload, published before the recovery.
+	replacements int
+}
+
+func (m *multipartStats) add(o multipartStats) {
+	m.completed += o.completed
+	m.clientAborts += o.clientAborts
+	m.collectorAborts += o.collectorAborts
+	m.collectorAbortsOfParts += o.collectorAbortsOfParts
+	m.refused += o.refused
+	m.replacements += o.replacements
+}
+
 // lifecycleRegressionSeeds are seeds of runs that once failed. They run with
 // every TestLifecycleSimulation, after the seeds that the environment asks
 // for. Add the seed of a failure here, with what it showed; never remove one.
@@ -133,13 +233,22 @@ var lifecycleRegressionSeeds = []int{}
 // backfill.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 4, 16, 40} {
-		for _, replacements := range []bool{false, true} {
+		for _, mode := range lifecycleModes {
+			// The multipart run of one seed, with fewer steps, and not
+			// under the race detector: it is ten times slower there.
+			steps := 80
+			if mode == modeMultipart {
+				if seed != 16 || raceDetector {
+					continue
+				}
+				steps = 20
+			}
 			var digests [2]string
 			for i := range digests {
-				synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80, replacements).digest })
+				synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, steps, mode).digest })
 			}
 			if digests[0] != digests[1] {
-				t.Fatalf("seed %d (replacements: %t) gave two different runs: %s and %s", seed, replacements, digests[0], digests[1])
+				t.Fatalf("seed %d (%s) gave two different runs: %s and %s", seed, mode, digests[0], digests[1])
 			}
 		}
 	}
@@ -151,6 +260,7 @@ type simulationRun struct {
 	// replacedUnderFaults counts the compactions and backfills that were
 	// published before the recovery.
 	replacedUnderFaults int
+	multipart           multipartStats
 }
 
 // lifecycleOutcomes lists, for each step, the outcomes other than ok that
@@ -167,6 +277,14 @@ var lifecycleOutcomes = map[string][]simtest.Outcome{
 	"gcDelete":     {simtest.Fail, simtest.Lost},
 	"gcForget":     {simtest.Fail, simtest.Lost},
 	"gcDefer":      {simtest.Fail, simtest.Lost},
+	"gcAbort":      {simtest.Fail, simtest.Lost},
+}
+
+// multipartOutcomes are the outcomes of the steps of a multipart upload,
+// by the suffix of the step.
+var multipartOutcomes = map[string][]simtest.Outcome{
+	"MpCreate": {simtest.Fail, simtest.Lost}, "MpRecord": {simtest.Fail, simtest.Lost}, "MpPart": {simtest.Fail, simtest.Lost},
+	"MpComplete": {simtest.Fail, simtest.Lost, simtest.Torn}, "MpAbort": {simtest.Fail, simtest.Lost},
 }
 
 func init() {
@@ -183,10 +301,18 @@ func init() {
 			storeSteps[prefix+suffix] = true
 		}
 	}
+	// The requests of a multipart upload call the store; the record of the
+	// upload ID calls the catalog.
+	for _, prefix := range []string{"arch", "comp", "bf"} {
+		for suffix, others := range multipartOutcomes {
+			lifecycleOutcomes[prefix+suffix] = others
+			storeSteps[prefix+suffix] = suffix != "MpRecord"
+		}
+	}
 }
 
 // storeSteps are the steps that call the object store.
-var storeSteps = map[string]bool{"archPutData": true, "archPutIndex": true, "archGetData": true, "archGetIndex": true, "gcDelete": true}
+var storeSteps = map[string]bool{"archPutData": true, "archPutIndex": true, "archGetData": true, "archGetIndex": true, "gcDelete": true, "gcAbort": true}
 
 const (
 	maxSimulatedAttempts = 12
@@ -194,12 +320,10 @@ const (
 	maxSimulatedLate = 2
 )
 
-func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements bool) simulationRun {
-	stream := uint64(0x766d74696572)
-	if replacements {
-		// Another schedule than the run without replacements.
-		stream++
-	}
+func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) simulationRun {
+	replacements := mode != modeBase
+	// Another schedule for each run of the seed.
+	stream := uint64(0x766d74696572) + uint64(slices.Index(lifecycleModes, mode))
 	rng := rand.New(rand.NewPCG(seed, stream))
 	windows := 1 + rng.IntN(3)
 	batch := []int{1, 2, 4, 8}[rng.IntN(4)]
@@ -216,22 +340,31 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 	// With the compactor, the backfiller and the late writes there is at
 	// least one bucket of two windows, and twice the steps: a compaction
 	// needs two published windows and twelve calls of its own.
+	asked := steps
 	if replacements {
 		windows++
 		steps *= 2
 	}
+	// A multipart upload has five requests where the other store has one
+	// PUT, so an attempt, a compaction and a backfill need more steps to
+	// finish before the recovery.
+	if mode == modeMultipart {
+		steps *= 2
+	}
 
-	w := newLifecycleWorld(t, windows, batch)
+	w := newLifecycleWorld(t, windows, batch, mode == modeMultipart)
 	defer w.close()
 	w.archiverCount = archivers
 	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: "TestLifecycleSimulation", Seed: strconv.FormatUint(seed, 10),
 		Params: map[string]int{"NUM_WINDOWS": windows, "BATCH": batch, "TARGET": lifecycleTarget}}
-	digest := sha256.New()
-	mode := "base"
-	if replacements {
-		mode = "replace"
+	if mode == modeMultipart {
+		trace.Params["MULTIPART"] = 1
 	}
-	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_MODE="+mode+" VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, steps)
+	digest := sha256.New()
+	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_MODE="+mode+" VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, asked)
+	if mode == modeMultipart {
+		reproduce = fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulationMultipart$' -count=1", seed, asked)
+	}
 	fail := func(step simtest.TraceStep, v *violation) {
 		t.Helper()
 		// The step is among the steps taken unless the code refused it.
@@ -243,8 +376,8 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10)+"-"+mode, "lifecycle", v.property, refused)
 		t.Fatal(w.report(failureReport{
 			Kind: "deterministic simulation", Property: v.property, Detail: v.detail,
-			Seed: fmt.Sprintf("%d (windows=%d batch=%d archivers=%d replacements=%t faults=%d%% crashes=%d%% timeouts=%d%% store outage: %d steps from step %d)",
-				seed, windows, batch, archivers, replacements, faultRate, crashRate, timeoutRate, outageSteps, outageFrom),
+			Seed: fmt.Sprintf("%d (windows=%d batch=%d archivers=%d run=%s faults=%d%% crashes=%d%% timeouts=%d%% store outage: %d steps from step %d)",
+				seed, windows, batch, archivers, mode, faultRate, crashRate, timeoutRate, outageSteps, outageFrom),
 			Trace: kept, Step: number, StepText: step.String(), Observed: w.observe(), Reproduce: reproduce,
 		}))
 	}
@@ -310,9 +443,16 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 			step.Outcome = string(simtest.OK)
 			w.steps[len(w.steps)-1].Outcome = step.Outcome
 		}
+		// The same for a completion that was to store a damaged object: the
+		// endpoint refused it, because the upload was gone.
+		if log := w.sim.Log(); step.Outcome == string(simtest.Torn) && len(log) > calls && log[calls].Name == "CompleteMultipartUpload" && log[calls].Err != nil {
+			step.Outcome = string(simtest.OK)
+			w.steps[len(w.steps)-1].Outcome = step.Outcome
+		}
 		record(step)
 	}
 	replacedUnderFaults := len(w.replaced)
+	underFaults := w.multipartStats()
 	// Recovery: with no more faults, the processes must finish the work.
 	for _, step := range w.recoverySteps(archivers, replacements) {
 		if v := w.apply(step); v != nil {
@@ -328,6 +468,9 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 		fmt.Fprintf(digest, "%s %s %d", w.describe(op), op.Keys, op.At)
 		if data, ok := op.Arg.([]byte); ok {
 			fmt.Fprintf(digest, " %x", sha256.Sum256(data))
+		}
+		if part, ok := op.Arg.(simtest.S3Part); ok {
+			fmt.Fprintf(digest, " %d %x", part.Number, sha256.Sum256(part.Data))
 		}
 		fmt.Fprintln(digest)
 		switch {
@@ -345,7 +488,51 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 	if len(trace.Steps) == 0 {
 		t.Fatalf("seed %d took no step", seed)
 	}
-	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil)), replacedUnderFaults: replacedUnderFaults}
+	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil)), replacedUnderFaults: replacedUnderFaults, multipart: underFaults}
+}
+
+// multipartStats counts what the multipart uploads met so far, from the log
+// of the calls.
+func (w *lifecycleWorld) multipartStats() multipartStats {
+	var m multipartStats
+	if w.s3 == nil {
+		return m
+	}
+	// The parts that each key's upload holds, as the accepted requests left it.
+	parts := map[string]int{}
+	for _, op := range w.sim.Log() {
+		accepted := op.Outcome != simtest.Fail && op.Outcome != "timeout" && (op.Err == nil || errors.Is(op.Err, simtest.ErrLostReply))
+		refused := op.Outcome == simtest.OK && op.Err != nil
+		switch op.Name {
+		case "UploadPart":
+			if accepted {
+				parts[op.Keys[0]]++
+			}
+		case "CompleteMultipartUpload":
+			if accepted {
+				m.completed++
+				delete(parts, op.Keys[0])
+			}
+		case "AbortMultipartUpload":
+			if accepted && op.Task == collectorTask {
+				m.collectorAborts++
+				if parts[op.Keys[0]] > 0 {
+					m.collectorAbortsOfParts++
+				}
+			}
+			if accepted && op.Task != collectorTask {
+				m.clientAborts++
+			}
+			if accepted {
+				delete(parts, op.Keys[0])
+			}
+		}
+		if refused && (op.Name == "UploadPart" || op.Name == "CompleteMultipartUpload" || op.Name == "RecordMultipartUpload") {
+			m.refused++
+		}
+	}
+	m.replacements = len(w.replaced)
+	return m
 }
 
 // enabledSteps lists the steps that the processes can take now, in a fixed
@@ -574,9 +761,19 @@ func (w *lifecycleWorld) checkRecovered(replacements bool) *violation {
 		return violates(propOrphansAreCollected, "after the recovery the ledger still holds %v", state.Ledger)
 	}
 	published := w.publishedKeys()
-	for _, key := range storedObjects(w.t, w.blobDir) {
+	for _, key := range w.storedKeys() {
 		if !published[key] && !w.strays[key] {
 			return violates(propOrphansAreCollected, "after the recovery the unpublished object %s (key %d) is still stored", key, w.modelKey[key])
+		}
+	}
+	// No multipart upload holds parts. An upload without a part can stay:
+	// one whose creation lost its reply, or whose record and abort failed
+	// (the witness NeverEmptyUploadLeft of specs/lifecycle.qnt).
+	if w.s3 != nil {
+		for _, upload := range w.s3.Uploads() {
+			if upload.Parts > 0 {
+				return violates(propOrphansAreCollected, "after the recovery the multipart upload %s of %s (key %d) still holds %d parts", upload.ID, upload.Key, w.modelKey[upload.Key], upload.Parts)
+			}
 		}
 	}
 	return nil

@@ -73,7 +73,7 @@ func openCrashWorld(t *testing.T, cfg Config, root string, create bool) *lifecyc
 		t.Fatal(err)
 	}
 	return &lifecycleWorld{t: t, cfg: cfg, repo: repo, blobs: blobs, blobDir: blobDir, ledger: ledger, windows: 2,
-		modelKey: map[string]int{}, implKey: map[int]string{}, strays: map[string]bool{}}
+		modelKey: map[string]int{}, implKey: map[int]string{}, strays: map[string]bool{}, packs: map[[2]string][]coldSample{}}
 }
 
 func (w *lifecycleWorld) closeStores() {

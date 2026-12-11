@@ -26,6 +26,9 @@ MBT_SEED ?= 0x5eed
 MBT_TRACES ?= 60
 MBT_STEPS ?= 40
 MBT_REPLACE_STEPS ?= 60
+# The instances with multipart uploads: every attempt of a replayed trace
+# uploads about 6 MB, so they are sampled a third as often.
+MBT_MULTIPART_TRACES ?= $(shell expr $(MBT_TRACES) / 3)
 DST_SEEDS ?= 400
 DST_BASE ?= 1
 DST_STEPS ?= 60
@@ -119,7 +122,9 @@ properties:
 # testdata, against the code. The instances with compaction and backfill are
 # sampled with the model's `sampleStep` and MBT_REPLACE_STEPS steps: a
 # compaction needs about thirty calls that succeed, which the uniform choice
-# of `step` does not reach. Needs Node.js 20+.
+# of `step` does not reach. The instances with multipart uploads are sampled
+# in the same way, MBT_MULTIPART_TRACES times each, and replayed on the S3
+# endpoint of internal/simtest. Needs Node.js 20+.
 test-mbt:
 	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
 	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
@@ -130,6 +135,10 @@ test-mbt:
 		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
+	@set -e; for main in lifecycle_multipart lifecycle_multipart_compact; do \
+		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) \
+			--samples $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
+	done
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
 # Rewrite the kept traces of testdata: one for every witness of
@@ -137,19 +146,23 @@ test-mbt:
 lifecycle-witnesses:
 	$(PYTHON) scripts/spectrace.py witnesses
 # Deterministic simulation: DST_SEEDS seeds from DST_BASE, DST_STEPS steps
-# each, and the check that a seed gives the same run twice. One seed:
+# each, a twentieth as many seeds on the S3 endpoint with multipart uploads
+# (TestLifecycleSimulationMultipart), and the check that a seed gives the
+# same run twice. One seed:
 # VMTIER_DST_SEED=n go test ./internal/archive -run 'TestLifecycleSimulation$'.
 test-dst:
 	VMTIER_DST_SEEDS=$(DST_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) \
 		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
-# Trace validation: record TV_SEEDS simulated runs of the code and ask Quint
-# whether specs/lifecycle.qnt allows each. Needs Node.js 20+.
+# Trace validation: record the simulated runs of TV_SEEDS seeds of the code
+# (two for each seed, and one run with multipart uploads for every twenty
+# seeds, at least one) and ask Quint whether specs/lifecycle.qnt allows each.
+# Needs Node.js 20+.
 test-trace-validation:
 	rm -rf "$(VERIFY_ARTIFACTS)/dst-traces"
 	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/dst-traces" \
 		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
-		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation$$' ./internal/archive
+		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart)?$$' ./internal/archive
 	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property.

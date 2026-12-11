@@ -16,6 +16,11 @@ is an error of the mutation run, never a detection.
 
 A mutant that every suite passes has survived: the script fails, because a
 check that the suites are relied on for does not hold.
+
+Every suite runs on every mutant, except a suite that the manifest marks
+"when": "expected": it runs only on the mutants that expect a detection of
+it. That is for a slow suite about one mechanism, which says nothing about
+the mutants of the other mechanisms.
 """
 
 from __future__ import annotations
@@ -51,6 +56,12 @@ def load(path: pathlib.Path) -> dict:
         for suite in mutant["expect"]:
             if suite not in data["suites"]:
                 raise MutationError(f"mutant {mutant['id']} names the unknown suite {suite}")
+    for name, suite in data["suites"].items():
+        if suite.get("when", "always") not in ("always", "expected"):
+            raise MutationError(f"suite {name}: \"when\" is neither always nor expected")
+        # A suite that no mutant expects would never run.
+        if suite.get("when") == "expected" and not any(name in m["expect"] for m in data["mutants"]):
+            raise MutationError(f"suite {name} runs only on the mutants that expect it, and none does")
     return data
 
 
@@ -147,6 +158,8 @@ def main(argv: list[str]) -> int:
                 lines, invalid, bad, detected = [], [], False, False
                 for name, suite in data["suites"].items():
                     expected = mutant["expect"].get(name)
+                    if expected is None and suite.get("when") == "expected":
+                        continue
                     start = time.monotonic()
                     code, output = go_test(suite, overlay, args.go, args.timeout)
                     verdict, detail = classify(code, output, expected)
