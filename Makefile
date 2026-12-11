@@ -31,6 +31,8 @@ DST_BASE ?= 1
 DST_STEPS ?= 60
 DST_TIMEOUT ?= 120m
 TV_SEEDS ?= 3
+# Mutants that `make test-mutation` builds and tests at the same time.
+MUTATION_JOBS ?= 2
 # An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
 override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
@@ -152,7 +154,7 @@ test-trace-validation:
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property.
 test-mutation:
-	$(PYTHON) scripts/mutate.py --go $(GO) --report "$(VERIFY_ARTIFACTS)/mutation.json"
+	$(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json"
 # Veil: the inductive invariant of the object life cycle for any number of
 # keys (spec/veil). Needs elan on PATH; the first run builds Veil.
 test-veil:

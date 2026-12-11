@@ -498,7 +498,7 @@ four-core machine. Times are wall-clock.
 | `make test-dst DST_SEEDS=2000 DST_STEPS=120` (4,000 runs) | no property violated; every run recovers | 1,257 s |
 | `make test-trace-validation` (3 seeds, 6 runs) | every run, its recovery included, is an execution of the model and keeps the model's invariants | 129 s |
 | `scripts/spectrace.py validate` of both runs of seeds 1 to 12 | 24 of 24 runs are executions of the model | 378 s |
-| `make test-mutation` | 31 of 31 mutants detected through the named property | 1,313 s while the model checking ran; the whole `verify` CI job, with this and the three rows above it at their defaults, took 14 min |
+| `make test-mutation` | 31 of 31 mutants detected through the named property | 568 s, two mutants at a time; the whole `verify` CI job, with this and the three rows above it at their defaults, took 12 to 24 min in four runs before the mutants ran two at a time (limit 30) |
 | `make test-properties` | 32 properties, 13 assumptions: every reference exists | under 1 s |
 
 Several of these ran while other checks used the machine, so the times are

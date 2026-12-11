@@ -21,6 +21,7 @@ check that the suites are relied on for does not hold.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -117,6 +118,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--go", default=os.environ.get("GO", "go"))
     parser.add_argument("--timeout", type=float, default=600, help="seconds allowed for one suite")
     parser.add_argument("--report", type=pathlib.Path, help="write the results as JSON")
+    parser.add_argument("--jobs", type=int, default=1, help="mutants to run at the same time")
     args = parser.parse_args(argv)
     try:
         data = load(args.manifest)
@@ -133,14 +135,16 @@ def main(argv: list[str]) -> int:
                 raise MutationError(f"suite {name} fails on the unchanged code; mutation results would mean nothing")
             print(f"ok   baseline {name}: passes on the unchanged code, {time.monotonic() - start:.1f}s", flush=True)
         with tempfile.TemporaryDirectory() as tmp:
-            for mutant in mutants:
+            def run_mutant(mutant: dict) -> tuple[dict, list[str], list[str], bool]:
+                """Run the suites on one mutant; return its row, the lines to
+                print, the output of invalid runs, and whether it failed."""
                 original = REPO / mutant["file"]
                 mutated = pathlib.Path(tmp) / (mutant["id"] + ".go")
                 mutated.write_text(mutate(original.read_text(), mutant))
                 overlay = pathlib.Path(tmp) / (mutant["id"] + ".overlay.json")
                 overlay.write_text(json.dumps({"Replace": {str(original): str(mutated)}}))
                 row = {"id": mutant["id"], "class": mutant["class"], "model": mutant.get("model"), "suites": {}}
-                detected = False
+                lines, invalid, bad, detected = [], [], False, False
                 for name, suite in data["suites"].items():
                     expected = mutant["expect"].get(name)
                     start = time.monotonic()
@@ -151,19 +155,28 @@ def main(argv: list[str]) -> int:
                     # A suite of which nothing is required may pass or fail.
                     ok = verdict == "detected" or (expected is None and verdict in ("survived", "unexpected"))
                     detected = detected or verdict == "detected"
-                    if not ok:
-                        failed = True
+                    bad = bad or not ok
                     label = {"detected": f"detected, names {detail}", "survived": "survived" + ("" if expected else " (not required of this suite)"),
                              "unexpected": (f"fails and names {detail} (not required of this suite)" if expected is None
                                             else f"failed, but names {detail}; expected {expected}"),
                              "invalid": f"INVALID: {detail}"}[verdict]
-                    print(f"{'ok  ' if ok else 'FAIL'} {mutant['id']} / {name}: {label}, {row['suites'][name]['seconds']}s", flush=True)
+                    lines.append(f"{'ok  ' if ok else 'FAIL'} {mutant['id']} / {name}: {label}, {row['suites'][name]['seconds']}s")
                     if verdict == "invalid":
-                        print(output[-3000:], file=sys.stderr)
+                        invalid.append(output[-3000:])
                 if not detected:
-                    failed = True
-                    print(f"FAIL {mutant['id']}: no suite detected it", flush=True)
-                results.append(row)
+                    bad = True
+                    lines.append(f"FAIL {mutant['id']}: no suite detected it")
+                return row, lines, invalid, bad
+
+            # Mutants are independent builds and test runs; their results
+            # are printed in the order of the manifest.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                for row, lines, invalid, bad in pool.map(run_mutant, mutants):
+                    print("\n".join(lines), flush=True)
+                    for output in invalid:
+                        print(output, file=sys.stderr)
+                    failed = failed or bad
+                    results.append(row)
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps({"mutants": results}, indent=1) + "\n")
