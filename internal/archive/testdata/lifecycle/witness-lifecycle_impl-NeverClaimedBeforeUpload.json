@@ -1,0 +1,181 @@
+{
+ "spec": "lifecycle.qnt",
+ "main": "lifecycle_impl",
+ "source": "quint",
+ "seed": "0x5eed",
+ "note": "reaches the situation that NeverClaimedBeforeUpload denies",
+ "params": {
+  "NUM_WINDOWS": 2,
+  "BATCH": 4
+ },
+ "steps": [
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "archCrash",
+   "who": 1,
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    }
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "upto": 1,
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GDeleting",
+     "next": 1
+    }
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GDeleting",
+     "next": 1
+    }
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": {},
+    "objects": {},
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting",
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GDeleting",
+     "next": 1
+    }
+   }
+  }
+ ]
+}

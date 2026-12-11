@@ -1,0 +1,276 @@
+package archive
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"testing"
+	"testing/synctest"
+
+	"github.com/yuuki/vmtier/internal/simtest"
+)
+
+// Deterministic simulation of the object life cycle.
+//
+// A seed decides everything that the code does not: which process takes the
+// next step, whether a call fails, loses its reply or stores a damaged
+// object, when a process crashes, when the object store is unavailable for a
+// while, when the deadline of an attempt passes, how old a key must be for
+// the collector, and when Cold retention retires a window. The processes are the real
+// Archiver and Collector on a real SQLite catalog and a real directory
+// store; the clock is virtual (testing/synctest) and the source is served in
+// process. After every step the test checks the safety properties on the
+// catalog, the ledger and the store.
+//
+// The same seed gives the same run: TestLifecycleSimulationIsDeterministic
+// checks it. internal/simtest states what the simulation does not control.
+//
+// Environment:
+//
+//	VMTIER_DST_SEED    run this one seed
+//	VMTIER_DST_SEEDS   the number of seeds to run (default 40)
+//	VMTIER_DST_BASE    the first seed (default 1)
+//	VMTIER_DST_STEPS   the steps of one run (default 60)
+//	VMTIER_DST_TRACES  write each run as a trace to this directory, for
+//	                   scripts/spectrace.py validate
+//	VMTIER_VERIFY_ARTIFACTS  keep the trace of a failed run in this directory
+
+func envInt(t *testing.T, name string, fallback int) int {
+	t.Helper()
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 0 {
+		t.Fatalf("%s=%q is not a nonnegative integer", name, value)
+	}
+	return n
+}
+
+func TestLifecycleSimulation(t *testing.T) {
+	steps := envInt(t, "VMTIER_DST_STEPS", 60)
+	base, count := envInt(t, "VMTIER_DST_BASE", 1), envInt(t, "VMTIER_DST_SEEDS", 40)
+	if one := os.Getenv("VMTIER_DST_SEED"); one != "" {
+		base, count = envInt(t, "VMTIER_DST_SEED", 0), 1
+	}
+	for seed := base; seed < base+count; seed++ {
+		t.Run(strconv.Itoa(seed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := runLifecycleSimulation(t, uint64(seed), steps)
+				if dir := os.Getenv("VMTIER_DST_TRACES"); dir != "" {
+					if err := simtest.WriteTrace(filepath.Join(dir, fmt.Sprintf("dst-%d.json", seed)), run.trace); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The same seed must give the same calls, with the same arguments and
+// results, and the same states.
+func TestLifecycleSimulationIsDeterministic(t *testing.T) {
+	for _, seed := range []uint64{3, 17, 4242} {
+		var digests [2]string
+		for i := range digests {
+			synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80).digest })
+		}
+		if digests[0] != digests[1] {
+			t.Fatalf("seed %d gave two different runs: %s and %s", seed, digests[0], digests[1])
+		}
+	}
+}
+
+type simulationRun struct {
+	trace  *simtest.Trace
+	digest string
+}
+
+// lifecycleOutcomes lists, for each step, the outcomes other than ok that
+// the model allows.
+var lifecycleOutcomes = map[string][]simtest.Outcome{
+	"archLoad":     {simtest.Fail},
+	"archRecord":   {simtest.Fail, simtest.Lost},
+	"archPutData":  {simtest.Fail, simtest.Lost, simtest.Torn, simtest.Partial},
+	"archPutIndex": {simtest.Fail, simtest.Lost, simtest.Torn, simtest.Partial},
+	"archGetData":  {simtest.Fail},
+	"archGetIndex": {simtest.Fail},
+	"archPublish":  {simtest.Fail, simtest.Lost},
+	"gcClaim":      {simtest.Fail, simtest.Lost},
+	"gcDelete":     {simtest.Fail, simtest.Lost},
+	"gcForget":     {simtest.Fail, simtest.Lost},
+	"gcDefer":      {simtest.Fail, simtest.Lost},
+}
+
+// storeSteps are the steps that call the object store.
+var storeSteps = map[string]bool{"archPutData": true, "archPutIndex": true, "archGetData": true, "archGetIndex": true, "gcDelete": true}
+
+const maxSimulatedAttempts = 12
+
+func runLifecycleSimulation(t *testing.T, seed uint64, steps int) simulationRun {
+	rng := rand.New(rand.NewPCG(seed, 0x766d74696572))
+	windows := 1 + rng.IntN(3)
+	batch := []int{1, 2, 4, 8}[rng.IntN(4)]
+	archivers := 1
+	if rng.IntN(4) == 0 {
+		archivers = 2
+	}
+	// How often a call is failed and a process crashed, in percent.
+	faultRate, crashRate := []int{0, 10, 25}[rng.IntN(3)], []int{0, 4, 10}[rng.IntN(3)]
+	// An outage of the object store: for these steps every call on it fails.
+	outageFrom, outageSteps := rng.IntN(steps+1), []int{0, 0, 5, 15}[rng.IntN(4)]
+	// How often the deadline of the attempts in flight passes, in percent.
+	timeoutRate := []int{0, 0, 3}[rng.IntN(3)]
+
+	w := newLifecycleWorld(t, windows, batch)
+	defer w.close()
+	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: "TestLifecycleSimulation", Seed: strconv.FormatUint(seed, 10),
+		Params: map[string]int{"NUM_WINDOWS": windows, "BATCH": batch}}
+	digest := sha256.New()
+	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, steps)
+	fail := func(step simtest.TraceStep, v *violation) {
+		t.Helper()
+		kept := w.saveFailure("dst", strconv.FormatUint(seed, 10), "lifecycle", v.property)
+		t.Fatal(w.report(failureReport{
+			Kind: "deterministic simulation", Property: v.property, Detail: v.detail,
+			Seed: fmt.Sprintf("%d (windows=%d batch=%d archivers=%d faults=%d%% crashes=%d%% timeouts=%d%% store outage: %d steps from step %d)",
+				seed, windows, batch, archivers, faultRate, crashRate, timeoutRate, outageSteps, outageFrom),
+			Trace: kept, Step: len(w.steps) + 1, StepText: step.String(), Observed: w.observe(), Reproduce: reproduce,
+		}))
+	}
+
+	record := func(step simtest.TraceStep) {
+		t.Helper()
+		if v := w.checkInvariants(); v != nil {
+			fail(step, v)
+		}
+		observed, err := json.Marshal(w.observe())
+		if err != nil {
+			t.Fatal(err)
+		}
+		step.State = observed
+		trace.Steps = append(trace.Steps, step)
+		fmt.Fprintf(digest, "%s %s\n", step, observed)
+	}
+	for i := range steps {
+		state := w.observe()
+		if rng.IntN(100) < timeoutRate {
+			timedOut, v := w.timeOut()
+			if v != nil {
+				fail(simtest.TraceStep{Name: "timeout"}, v)
+			}
+			// Each failed call is one step; only the last has the state
+			// that the code shows now.
+			for j, step := range timedOut {
+				if j == len(timedOut)-1 {
+					record(step)
+				} else {
+					trace.Steps = append(trace.Steps, step)
+				}
+			}
+			continue
+		}
+		choices := w.enabledSteps(state, archivers, rng.IntN(100) < crashRate)
+		if len(choices) == 0 {
+			break
+		}
+		step := choices[rng.IntN(len(choices))]
+		if others := lifecycleOutcomes[step.Name]; len(others) > 0 {
+			step.Outcome = string(simtest.OK)
+			if rng.IntN(100) < faultRate {
+				step.Outcome = string(others[rng.IntN(len(others))])
+			}
+			if storeSteps[step.Name] && i >= outageFrom && i < outageFrom+outageSteps {
+				step.Outcome = string(simtest.Fail)
+			}
+		}
+		calls := len(w.sim.Log())
+		if v := w.apply(step); v != nil {
+			fail(step, v)
+		}
+		// A reply can be lost only when the call took effect; the call that
+		// failed on its own ended as a call without an injected outcome.
+		if log := w.sim.Log(); step.Outcome == string(simtest.Lost) && len(log) > calls && !errors.Is(log[calls].Err, simtest.ErrLostReply) {
+			step.Outcome = string(simtest.OK)
+			w.steps[len(w.steps)-1].Outcome = step.Outcome
+		}
+		record(step)
+	}
+	var faults, crashes, timeouts int
+	for _, op := range w.sim.Log() {
+		fmt.Fprintf(digest, "%s\n", w.describe(op))
+		switch {
+		case op.Name == "Crash":
+			crashes++
+		case op.Outcome == "timeout":
+			timeouts++
+		case op.Outcome != simtest.OK:
+			faults++
+		}
+	}
+	status, _ := w.plan()
+	t.Logf("seed %d: %d steps, %d calls, %d failed or lost, %d timed out, %d crashes; generation %d of %d windows",
+		seed, len(trace.Steps), len(w.sim.Log()), faults, timeouts, crashes, status.Generation, windows)
+	if len(trace.Steps) == 0 {
+		t.Fatalf("seed %d took no step", seed)
+	}
+	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil))}
+}
+
+// enabledSteps lists the steps that the processes can take now, in a fixed
+// order. Outcomes are chosen afterwards.
+func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash bool) []simtest.TraceStep {
+	var out []simtest.TraceStep
+	for a := 1; a <= archivers; a++ {
+		pending := w.sim.Pending(archiverTask(a))
+		switch {
+		case pending != nil && crash:
+			out = append(out, simtest.TraceStep{Name: "archCrash", Who: a})
+		case pending != nil:
+			// A running process is the likeliest to move.
+			for range 3 {
+				out = append(out, simtest.TraceStep{Name: stepNameOf(pending), Who: a})
+			}
+		case state.Coverage < w.windows && w.attempts < maxSimulatedAttempts:
+			out = append(out, simtest.TraceStep{Name: "archLoad", Who: a})
+		}
+	}
+	pending := w.sim.Pending(collectorTask)
+	switch {
+	case pending != nil && crash:
+		out = append(out, simtest.TraceStep{Name: "gcCrash"})
+	case pending != nil:
+		for range 3 {
+			out = append(out, simtest.TraceStep{Name: stepNameOf(pending)})
+		}
+	default:
+		// A claim that takes no pending or retired key, and one for each
+		// record time that such a key has.
+		out = append(out, simtest.TraceStep{Name: "gcClaim"})
+		keys := make([]int, 0, len(state.Ledger))
+		for key, rec := range state.Ledger {
+			if rec != "Deleting" {
+				k, _ := strconv.Atoi(key)
+				keys = append(keys, k)
+			}
+		}
+		sort.Ints(keys)
+		for _, k := range keys {
+			if k%2 == 1 {
+				out = append(out, simtest.TraceStep{Name: "gcClaim", Upto: k})
+			}
+		}
+	}
+	if state.Start < state.Coverage {
+		out = append(out, simtest.TraceStep{Name: "retire"})
+	}
+	return out
+}
