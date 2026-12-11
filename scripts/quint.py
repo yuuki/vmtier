@@ -64,6 +64,7 @@ class Check:
     steps: int
     note: str
     simulate_steps: int = 40
+    simulate_step: str = "step"
 
     @property
     def label(self) -> str:
@@ -99,7 +100,7 @@ def parse_manifest(data: dict) -> list[Check]:
         if steps < 1 or simulate_steps < 1:
             raise ValueError(f"{where}: steps and simulateSteps must be positive")
         checks.append(Check(spec, main, tuple(props), expect, backends, steps, item.get("note", ""),
-                            simulate_steps))
+                            simulate_steps, str(item.get("simulateStep", defaults.get("simulateStep", "step")))))
     if not checks:
         raise ValueError("manifest has no checks")
     return checks
@@ -250,12 +251,39 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+MODULE_RE = re.compile(r"^module\s+(\w+)\s*\{", re.M)
+
+
+def isolated(text: str, main: str) -> str:
+    """The text of a model file with only the modules that `main` needs.
+
+    A model file holds one module with the model and one small module for
+    each instance. Quint's work before a check grows with the number of
+    modules in the file: with 27 instances in lifecycle.qnt a check of nine
+    states took 54 seconds, and 12 with only its own two modules. The modules
+    are kept whole and in their order, so the check is of the same model.
+    """
+    starts = [(m.start(), m.group(1)) for m in MODULE_RE.finditer(text)]
+    if main not in [name for _, name in starts]:
+        raise ValueError(f"no module {main}")
+    bodies = {name: text[start:(starts[i + 1][0] if i + 1 < len(starts) else len(text))]
+              for i, (start, name) in enumerate(starts)}
+    needed, todo = set(), [main]
+    while todo:
+        name = todo.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        todo += [other for other in bodies if other not in needed and re.search(r"\b" + re.escape(other) + r"\b", bodies[name])]
+    return text[:starts[0][0]] + "".join(body for name, body in bodies.items() if name in needed)
+
+
 def command(quint: pathlib.Path, backend: str, check: Check, seed: str, samples: int,
-            port: int = 0, apalache_version: str = "") -> list[str]:
+            port: int = 0, apalache_version: str = "", spec: str = "") -> list[str]:
     base = [str(quint)]
     if backend == "simulate":
         cmd = base + ["run", "--backend", "typescript", "--seed", seed, "--max-samples", str(samples),
-                      "--max-steps", str(check.simulate_steps)]
+                      "--max-steps", str(check.simulate_steps), "--step", check.simulate_step]
     else:
         # The pinned Apalache and a private server, also for TLC.
         cmd = base + ["verify", "--apalache-version", apalache_version,
@@ -264,7 +292,7 @@ def command(quint: pathlib.Path, backend: str, check: Check, seed: str, samples:
             cmd += ["--backend", "tlc"]
         else:
             cmd += ["--max-steps", str(check.steps)]
-    cmd += ["--main", check.main, check.spec]
+    cmd += ["--main", check.main, spec or check.spec]
     if len(check.properties) == 1:
         cmd += ["--invariant", check.properties[0]]
     else:
@@ -325,9 +353,18 @@ def main(argv: list[str]) -> int:
         for backend in check.backends:
             if args.backend and backend not in args.backend:
                 continue
-            cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version)
+            # The whole file was type-checked above; the check runs on a copy
+            # with the modules of this instance only, next to the file so
+            # that its imports resolve.
+            with tempfile.NamedTemporaryFile("w", dir=specs, prefix=".check-", suffix=".qnt", delete=False) as f:
+                f.write(isolated((specs / check.spec).read_text(), check.main))
+                copy = pathlib.Path(f.name)
+            cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version, copy.name)
             start = time.monotonic()
-            status, output = run(cmd, specs, env, args.timeout)
+            try:
+                status, output = run(cmd, specs, env, args.timeout)
+            finally:
+                copy.unlink()
             seconds = time.monotonic() - start
             ran += 1
             if status is None:
