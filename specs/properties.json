@@ -84,7 +84,8 @@
    ],
    "code": [
     "internal/catalog/sqlite.go:useSQLiteObjectKey",
-    "internal/catalog/postgres.go:consumePending"
+    "internal/catalog/postgres.go:consumePending",
+    "internal/catalog/sqlite_compact.go:applyCompaction"
    ],
    "methods": [
     "model-checking",
@@ -103,13 +104,14 @@
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "A compaction and a backfill consume the pending records of their new keys in the same way (mutant replace-keeps-records)."
   },
   {
    "id": "S-OBJ-3",
    "name": "StoredObjectsAccounted",
    "class": "invariant",
-   "statement": "Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement and a collector pass leave nothing else behind.",
+   "statement": "Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement, a compaction, a backfill and a collector pass leave nothing else behind: the keys of superseded windows are recorded as retired.",
    "formal": [
     {
      "tool": "quint",
@@ -130,7 +132,8 @@
    "code": [
     "internal/archive/pipeline.go:uploadPackReadBack",
     "internal/catalog/sqlite_pending.go:retireWindow",
-    "internal/archive/gc.go:RunPass"
+    "internal/archive/gc.go:RunPass",
+    "internal/catalog/sqlite_compact.go:applyCompaction"
    ],
    "methods": [
     "model-checking",
@@ -256,7 +259,7 @@
    "id": "S-COV-1",
    "name": "CoverageContiguous",
    "class": "invariant",
-   "statement": "The published windows of a stream are exactly the windows from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.",
+   "statement": "The published windows and compacted spans of a stream partition the range from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.",
    "formal": [
     {
      "tool": "quint",
@@ -301,7 +304,7 @@
    "id": "S-COV-2",
    "name": "GenerationCounts",
    "class": "invariant",
-   "statement": "The catalog generation counts the committed publications and compactions.",
+   "statement": "The catalog generation counts the committed publications, compactions and backfills, each once, also when the reply to its commit was lost.",
    "formal": [
     {
      "tool": "quint",
@@ -315,13 +318,15 @@
     }
    ],
    "code": [
-    "internal/catalog/sqlite.go:PublishWindow"
+    "internal/catalog/sqlite.go:PublishWindow",
+    "internal/catalog/sqlite_compact.go:replaceWindows"
    ],
    "methods": [
     "model-checking",
     "mbt",
     "dst",
-    "trace-validation"
+    "trace-validation",
+    "mutation"
    ],
    "tests": [
     "internal/archive:TestLifecycleTraces",
@@ -331,7 +336,7 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "With one stream and no compaction, as in the life-cycle model, this follows from S-COV-1 and the generation check; no mutant is required to be detected through it."
+   "note": "The Quint statement is an equality: the generation is the number of published base windows plus the number of committed replacements. The TLA+ statement is that equality without compaction and a lower bound with it. The Go tests count the replacements from the windows that they saw published, not from the generation. Mutant replace-uncounted."
   },
   {
    "id": "S-COV-3",
@@ -340,25 +345,78 @@
    "statement": "A published span leaves the catalog only by an atomic compaction replacement, by a backfill's replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past it and never back.",
    "formal": [
     {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "WindowsAppendOnly"
+    },
+    {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
      "name": "WindowsAppendOnly"
     }
    ],
    "code": [
-    "internal/catalog/sqlite_compact.go:CompactWindows",
+    "internal/catalog/sqlite_compact.go:replaceWindows",
+    "internal/catalog/compact.go:checkCompactionMatch",
+    "internal/catalog/compact.go:checkBackfillMatch",
     "internal/catalog/sqlite_pending.go:RetireWindowBatch"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
    ],
    "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
     "internal/catalog:TestRetireWindows"
    ],
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "In the TLA+ model this is a property of every step. In specs/lifecycle.qnt every action writes its next state through one function that evaluates the same step predicate and remembers a failure in a history variable; the invariant on that variable holds exactly when every step from a reachable state satisfies the predicate. The Quint window has no generation and no fencing token, which the TLA+ rows have. The Go tests evaluate the predicate on the windows of two consecutive checks. Mutant backfill-changes-bounds."
+  },
+  {
+   "id": "S-COV-4",
+   "name": "ReplacementsKeepSamples",
+   "class": "safety",
+   "statement": "A compaction or a backfill never removes a sample that Cold stores: the span or window that replaces published windows holds every sample that they held. A backfill only adds samples.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "ReplacementsKeepSamples"
+    }
+   ],
+   "code": [
+    "internal/catalog/compact.go:checkCompactionMatch",
+    "internal/archive/compact.go:loadSourceSpan",
+    "internal/archive/backfill.go:mergeBackfill",
+    "internal/archive/backfill.go:checkStoredKept"
+   ],
+   "methods": [
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestBackfillNeverRemovesOrChangesStoredSamples",
+    "internal/archive:TestCheckStoredKept"
+   ],
+   "assumes": [
+    "A-CAT-1",
+    "A-STORE-1"
+   ],
+   "status": "checked",
+   "note": "The model has one late sample for each base window and leaves the other samples out: it checks that the replacement transaction refuses a plan whose source windows changed (the expected digests), not the merge of samples. The Go tests compare every sample timestamp of the packs before and after each step. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The TLA+ model has no statement of this property."
   },
   {
    "id": "S-LEASE-1",
@@ -415,7 +473,7 @@
    "id": "R-LIFE-1",
    "name": "LifecycleRefinement",
    "class": "refinement",
-   "statement": "Every call that the archiver, the collector and Cold retention make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
+   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
    "formal": [
     {
      "tool": "quint",
@@ -427,7 +485,10 @@
     "internal/archive/sqlite.go:RunPass",
     "internal/archive/gc.go:RunPass",
     "internal/catalog/sqlite.go:PublishWindow",
-    "internal/catalog/sqlite_pending.go:RecordPendingObjects"
+    "internal/catalog/sqlite_pending.go:RecordPendingObjects",
+    "internal/archive/compact.go:RunPass",
+    "internal/archive/backfill.go:Run",
+    "internal/catalog/sqlite_compact.go:replaceWindows"
    ],
    "methods": [
     "mbt",
@@ -444,7 +505,7 @@
     "A-STORE-1"
    ],
    "status": "tested",
-   "note": "Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3, multipart uploads, compaction or backfill."
+   "note": "Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run."
   },
   {
    "id": "S-READ-1",
@@ -1017,6 +1078,29 @@
    ],
    "status": "tested",
    "note": "Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans."
+  },
+  {
+   "id": "L-REPL-1",
+   "name": "ReplacementsComplete",
+   "class": "liveness",
+   "statement": "A compaction pass merges every complete bucket that holds several windows, and a backfill adds every late sample that the source holds for a published window, also after a pass crashed or lost the reply to its commit.",
+   "formal": [],
+   "code": [
+    "internal/archive/compact.go:RunPass",
+    "internal/archive/backfill.go:Run"
+   ],
+   "methods": [
+    "dst",
+    "mutation"
+   ],
+   "tests": [
+    "internal/archive:TestLifecycleSimulation"
+   ],
+   "assumes": [
+    "A-FAIR-1"
+   ],
+   "status": "tested",
+   "note": "Not model-checked. After the recovery that ends every simulated run with compaction and backfill, no complete bucket may hold several windows and no published window may lack a late sample of the source. Mutant compact-merges-nothing."
   },
   {
    "id": "L-READ-1",
