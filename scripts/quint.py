@@ -35,6 +35,7 @@ library, Node.js (20 or later) and a Java runtime (17 or later) are needed.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import dataclasses
 import hashlib
 import json
@@ -324,6 +325,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--seed", default="0x5eed", help="simulation seed, for reproducible runs")
     parser.add_argument("--samples", type=int, default=2000, help="simulation samples per check")
     parser.add_argument("--timeout", type=float, default=1800, help="seconds allowed for one run")
+    parser.add_argument("--jobs", type=int, default=1, help="checks to run at the same time")
     args = parser.parse_args(argv)
 
     manifest = args.manifest.resolve()
@@ -358,48 +360,54 @@ def main(argv: list[str]) -> int:
         if proc.returncode != 0:
             failed.append(f"typecheck {spec}")
             print(proc.stdout + proc.stderr, file=sys.stderr)
-    for check in checks:
-        for backend in check.backends:
-            if args.backend and backend not in args.backend:
-                continue
-            if backend == "trace":
-                import spectrace  # scripts/spectrace.py imports this module
-                start = time.monotonic()
-                problem = spectrace.reaches_witness(quint, env, check.spec, check.main, check.properties[0], KEPT_TRACES[check.spec])
-                ran += 1
-                ok = problem is None
-                result = "situation reached (the kept trace is an execution of the instance and ends in it)" if ok else problem
-                print(f"{'ok  ' if ok else 'FAIL'} {check.label}: expected reachable, {result}, {time.monotonic() - start:.1f}s", flush=True)
-                if not ok:
-                    failed.append(f"{check.label} [trace]")
-                continue
-            # The whole file was type-checked above; the check runs on a copy
-            # with the modules of this instance only, next to the file so
-            # that its imports resolve.
-            with tempfile.NamedTemporaryFile("w", dir=specs, prefix=".check-", suffix=".qnt", delete=False) as f:
-                f.write(isolated((specs / check.spec).read_text(), check.main))
-                copy = pathlib.Path(f.name)
-            cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version, copy.name)
+    def one(job: tuple[Check, str]) -> tuple[bool, str, str, str]:
+        """Run one check on one backend: (ok, the line to print, the name of
+        the run, the output to show when it failed)."""
+        check, backend = job
+        if backend == "trace":
+            import spectrace  # scripts/spectrace.py imports this module
             start = time.monotonic()
-            try:
-                status, output = run(cmd, specs, env, args.timeout)
-            finally:
-                copy.unlink()
-            seconds = time.monotonic() - start
+            problem = spectrace.reaches_witness(quint, env, check.spec, check.main, check.properties[0], KEPT_TRACES[check.spec])
+            ok = problem is None
+            result = "situation reached (the kept trace is an execution of the instance and ends in it)" if ok else problem
+            return ok, f"{check.label}: expected reachable, {result}, {time.monotonic() - start:.1f}s", f"{check.label} [trace]", ""
+        # The whole file was type-checked above; the check runs on a copy
+        # with the modules of this instance only, next to the file so
+        # that its imports resolve.
+        with tempfile.NamedTemporaryFile("w", dir=specs, prefix=".check-", suffix=".qnt", delete=False) as f:
+            f.write(isolated((specs / check.spec).read_text(), check.main))
+            copy = pathlib.Path(f.name)
+        cmd = command(quint, backend, check, args.seed, args.samples, free_port(), args.apalache_version, copy.name)
+        start = time.monotonic()
+        try:
+            status, output = run(cmd, specs, env, args.timeout)
+        finally:
+            copy.unlink()
+        seconds = time.monotonic() - start
+        if status is None:
+            ok, result = False, f"timed out after {args.timeout:.0f}s ({backend})"
+        elif not outcome_matches(backend, check.expect, status, output):
+            ok, result = False, f"did not end as expected ({backend})"
+        elif check.expect == "pass" and not made_progress(backend, output):
+            ok, result = False, f"passed without taking a step ({backend})"
+        else:
+            ok, result = True, describe(backend, check.expect, check, output)
+        return (ok, f"{check.label}: expected {check.expect}, {result}, {seconds:.1f}s", f"{check.label} [{backend}]",
+                "" if ok else "\n".join(output.splitlines()[-80:]))
+
+    jobs = [(check, backend) for check in checks for backend in check.backends
+            if not args.backend or backend in args.backend]
+    # The runs are independent processes; their results are printed in the
+    # order of the manifest. Most of a small check is the start of Quint and
+    # of the Java machine, which several runs can do at the same time.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(args.jobs, 1)) as pool:
+        for ok, line, name, output in pool.map(one, jobs):
             ran += 1
-            if status is None:
-                ok, result = False, f"timed out after {args.timeout:.0f}s ({backend})"
-            elif not outcome_matches(backend, check.expect, status, output):
-                ok, result = False, f"did not end as expected ({backend})"
-            elif check.expect == "pass" and not made_progress(backend, output):
-                ok, result = False, f"passed without taking a step ({backend})"
-            else:
-                ok, result = True, describe(backend, check.expect, check, output)
-            print(f"{'ok  ' if ok else 'FAIL'} {check.label}: expected {check.expect}, {result}, {seconds:.1f}s",
-                  flush=True)
+            print(f"{'ok  ' if ok else 'FAIL'} {line}", flush=True)
             if not ok:
-                failed.append(f"{check.label} [{backend}]")
-                print("\n".join(output.splitlines()[-80:]), file=sys.stderr)
+                failed.append(name)
+                if output:
+                    print(output, file=sys.stderr)
     if ran == 0:
         print("no check ran: the filters exclude every backend of the selected checks", file=sys.stderr)
         return 1

@@ -36,6 +36,7 @@ DST_TIMEOUT ?= 120m
 TV_SEEDS ?= 3
 # Mutants that `make test-mutation` builds and tests at the same time.
 MUTATION_JOBS ?= 2
+QUINT_JOBS ?= 2
 # An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
 override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
@@ -105,11 +106,12 @@ test-tla:
 # Quint models of the read path and shared resources in specs/: type checks,
 # simulation, Apalache (bounded) and TLC (exhaustive), each check ending as
 # specs/checks.json expects. QUINT_SPEC runs the checks of one .qnt file,
-# QUINT_ONLY those of matching modules.
+# QUINT_ONLY those of matching modules. QUINT_JOBS checks run at the same
+# time: most of a small check is the start of Quint and of the Java machine.
 test-quint:
 	$(PYTHON) scripts/quint.py specs/checks.json --java $(JAVA) --quint-home $(QUINT_HOME) \
 		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) \
-		$(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
+		--jobs $(QUINT_JOBS) $(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
 # The property registry: every formal statement, code symbol, test and
 # mutant that specs/properties.json names exists, and docs/properties.md is
 # its rendering. `make properties` writes that page.
