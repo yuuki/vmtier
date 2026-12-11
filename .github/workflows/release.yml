@@ -1,8 +1,8 @@
 name: release
 # A pushed version tag builds the archive and its .deb and .rpm packages twice on
 # separate runners, requires identical checksums, qualifies the packaged binary
-# with the stock-VM suites, attests provenance and the SBOM of each package, and
-# saves a draft release. Publishing the
+# with the stock-VM suites, verifies the object life cycle of the tagged commit,
+# attests provenance and the SBOM of each package, and saves a draft release. Publishing the
 # draft is a separate maintainer action (docs/releasing.md). workflow_dispatch
 # runs the same gates without attesting or creating a release.
 #
@@ -167,6 +167,8 @@ jobs:
   # seeds than a pull request: every safety property of the life cycle, the
   # crash tests, and every kept regression trace (docs/verification.md).
   verification:
+    # After reproducibility, like qualify: it downloads and runs test tools.
+    needs: reproducibility
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

@@ -30,7 +30,9 @@ DST_BASE ?= 1
 DST_STEPS ?= 60
 DST_TIMEOUT ?= 120m
 TV_SEEDS ?= 3
+# An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
+override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
 BENCHTIME ?= 1s
 BENCH_COUNT ?= 6
 # Build go-run tools with this module's toolchain (go.mod), not the one of the
@@ -113,12 +115,12 @@ properties:
 # specs/lifecycle.qnt with MBT_SEED and replay them, and the kept traces in
 # testdata, against the code. Needs Node.js 20+.
 test-mbt:
-	rm -rf $(VERIFY_ARTIFACTS)/mbt-traces
+	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
 	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
 		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
-			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out $(VERIFY_ARTIFACTS)/mbt-traces; \
+			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
-	VMTIER_MBT_TRACES=$(VERIFY_ARTIFACTS)/mbt-traces VMTIER_VERIFY_ARTIFACTS=$(VERIFY_ARTIFACTS)/failures \
+	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
 # Rewrite the kept traces of testdata: one for every witness of
 # specs/lifecycle.qnt in specs/checks.json. Run it after the model changed.
@@ -129,19 +131,20 @@ lifecycle-witnesses:
 # VMTIER_DST_SEED=n go test ./internal/archive -run 'TestLifecycleSimulation$'.
 test-dst:
 	VMTIER_DST_SEEDS=$(DST_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) \
-		VMTIER_VERIFY_ARTIFACTS=$(VERIFY_ARTIFACTS)/failures \
+		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
 # Trace validation: record TV_SEEDS simulated runs of the code and ask Quint
 # whether specs/lifecycle.qnt allows each. Needs Node.js 20+.
 test-trace-validation:
-	rm -rf $(VERIFY_ARTIFACTS)/dst-traces
-	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES=$(VERIFY_ARTIFACTS)/dst-traces \
+	rm -rf "$(VERIFY_ARTIFACTS)/dst-traces"
+	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/dst-traces" \
+		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation$$' ./internal/archive
-	$(PYTHON) scripts/spectrace.py validate $(VERIFY_ARTIFACTS)/dst-traces/*.json
+	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property.
 test-mutation:
-	$(PYTHON) scripts/mutate.py --go $(GO) --report $(VERIFY_ARTIFACTS)/mutation.json
+	$(PYTHON) scripts/mutate.py --go $(GO) --report "$(VERIFY_ARTIFACTS)/mutation.json"
 # Veil: the inductive invariant of the object life cycle for any number of
 # keys (spec/veil). Needs elan on PATH; the first run builds Veil.
 test-veil:

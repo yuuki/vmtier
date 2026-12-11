@@ -102,12 +102,12 @@ jobs:
   # against the model, and the mutants that these checks must detect. The Go
   # test run of the mvp job replays the kept traces, runs the fixed simulation
   # seeds and the crash tests. A pull request uses fixed seeds; the weekly run
-  # uses many seeds derived from its run number. A failure keeps its trace as
-  # an artifact; copy it to internal/archive/testdata/lifecycle to make it a
-  # regression test.
+  # and a run on demand use many seeds derived from the run number. A failure
+  # keeps its trace as an artifact; docs/verification.md says how to keep it
+  # as a regression.
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 30 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 30 }}
     env:
       DEEP: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       RUN_NUMBER: ${{ github.run_number }}
@@ -139,6 +139,7 @@ jobs:
           name: verification
           path: |
             .cache/verify/failures/
+            .cache/verify/dst-traces/
             .cache/verify/mutation.json
           if-no-files-found: ignore
           retention-days: 30
