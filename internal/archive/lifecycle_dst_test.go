@@ -51,6 +51,7 @@ import (
 //
 //	VMTIER_DST_SEED    run this one seed
 //	VMTIER_DST_MODE    "base" or "replace": only that run of every seed
+//	                   (TestLifecycleSimulation only)
 //	VMTIER_DST_SEEDS   the number of seeds to run (default 40)
 //	VMTIER_DST_BASE    the first seed (default 1)
 //	VMTIER_DST_STEPS   the steps of one run (default 60)
@@ -173,7 +174,7 @@ func TestLifecycleSimulationMultipart(t *testing.T) {
 	// completes, one that its client aborts, and one that the collector
 	// aborts while it holds parts.
 	if len(seeds) >= 20 && !t.Failed() && (met.completed == 0 || met.clientAborts == 0 || met.collectorAbortsOfParts == 0) {
-		t.Fatalf("%d multipart runs: %+v; the first four counts must be positive", len(seeds), met)
+		t.Fatalf("%d multipart runs: %+v; completed, clientAborts and collectorAbortsOfParts must be positive", len(seeds), met)
 	}
 	t.Logf("%d multipart runs: %+v", len(seeds), met)
 }
@@ -205,6 +206,10 @@ type multipartStats struct {
 	// collectorAborts: aborts by the collector that the endpoint accepted,
 	// and those among them of an upload that held parts.
 	collectorAborts, collectorAbortsOfParts int
+	// collectorAbortFailures: aborts by the collector that failed or lost
+	// their reply while the upload held parts. tornCompletions: completions
+	// that stored a damaged object.
+	collectorAbortFailures, tornCompletions int
 	// refused: requests of an upload that the endpoint refused because the
 	// upload was gone, and records of an upload ID that the catalog refused.
 	refused int
@@ -218,6 +223,8 @@ func (m *multipartStats) add(o multipartStats) {
 	m.clientAborts += o.clientAborts
 	m.collectorAborts += o.collectorAborts
 	m.collectorAbortsOfParts += o.collectorAbortsOfParts
+	m.collectorAbortFailures += o.collectorAbortFailures
+	m.tornCompletions += o.tornCompletions
 	m.refused += o.refused
 	m.replacements += o.replacements
 }
@@ -230,7 +237,8 @@ var lifecycleRegressionSeeds = []int{}
 // The same seed must give the same calls, with the same keys, uploaded
 // bytes, times and results, and the same states. Seeds 1 and 33 include
 // timeouts, 14 crashes. Each seed is checked without and with compaction and
-// backfill.
+// backfill, and seed 16 also on the S3 endpoint, with 20 steps asked instead
+// of 80 and not under the race detector.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 4, 16, 40} {
 		for _, mode := range lifecycleModes {
@@ -355,7 +363,11 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 	w := newLifecycleWorld(t, windows, batch, mode == modeMultipart)
 	defer w.close()
 	w.archiverCount = archivers
-	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: "TestLifecycleSimulation", Seed: strconv.FormatUint(seed, 10),
+	source := "TestLifecycleSimulation"
+	if mode == modeMultipart {
+		source = "TestLifecycleSimulationMultipart"
+	}
+	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: source, Seed: strconv.FormatUint(seed, 10),
 		Params: map[string]int{"NUM_WINDOWS": windows, "BATCH": batch, "TARGET": lifecycleTarget}}
 	if mode == modeMultipart {
 		trace.Params["MULTIPART"] = 1
@@ -509,6 +521,9 @@ func (w *lifecycleWorld) multipartStats() multipartStats {
 				parts[op.Keys[0]]++
 			}
 		case "CompleteMultipartUpload":
+			if accepted && op.Outcome == simtest.Torn {
+				m.tornCompletions++
+			}
 			if accepted {
 				m.completed++
 				delete(parts, op.Keys[0])
@@ -522,6 +537,9 @@ func (w *lifecycleWorld) multipartStats() multipartStats {
 			}
 			if accepted && op.Task != collectorTask {
 				m.clientAborts++
+			}
+			if op.Task == collectorTask && parts[op.Keys[0]] > 0 && (op.Outcome == simtest.Fail || op.Outcome == simtest.Lost) {
+				m.collectorAbortFailures++
 			}
 			if accepted {
 				delete(parts, op.Keys[0])

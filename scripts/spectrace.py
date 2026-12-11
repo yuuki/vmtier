@@ -55,7 +55,7 @@ CODE_PARAMS = ("NUM_WINDOWS", "BATCH", "TARGET")
 LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONSUME_PENDING", "CHECK_GENERATION", "CLAIM_MARKS",
                       "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
                       "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS",
-                      "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS")
+                      "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS", "ABORT_BEFORE_DELETE")
 # The processes that only some instances of the model have. A recorded run
 # may hold their steps, so `validate` checks it against a model with both.
 PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
@@ -301,6 +301,8 @@ def witnesses(args) -> int:
         if stale.name not in wanted:
             stale.unlink()
     for main, definition in witness_checks(args.spec):
+        if args.only and definition not in args.only:
+            continue
         # A seed of its own for each witness, so that the kept traces are
         # different executions and not prefixes of one.
         seed = hex(int(args.seed, 0) + zlib.crc32(witness_name(main, definition).encode()))
@@ -441,7 +443,7 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None,
     steps = trace["steps"]
     whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1}
                   | {int(a) for s in steps for a in s.get("state", {}).get("arch", {})})
-    keys = [int(k) for s in steps for part in ("objects", "ledger") for k in s.get("state", {}).get(part, {})]
+    keys = [int(k) for s in steps for part in ("objects", "ledger", "mpu") for k in s.get("state", {}).get(part, {})]
     attempts = max([attempts_taken(steps)] + [(k + 1) // 2 for k in keys] + [1])
     faults = sum(1 for s in steps if s.get("outcome", "ok") != "ok")
     crashes = sum(1 for s in steps if s["name"].endswith("Crash"))
@@ -529,6 +531,17 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
                 raise TraceError(f"{path}: step {i}: {field} is not a number")
         if not state["arch"]:
             raise TraceError(f"{path}: step {i} names no archiver, so none would be compared")
+        # The open uploads and the recorded upload IDs are copied into the
+        # model's text too: keys and counts must be numbers, and an upload
+        # belongs to a key that the state names (its ledger record, or its
+        # object after the collector forgot the key of an empty upload).
+        mpu, uploads = state.get("mpu", {}), state.get("uploads", [])
+        if not isinstance(mpu, dict) or not all(k.isdigit() and type(n) is int and n >= 0 for k, n in mpu.items()):
+            raise TraceError(f"{path}: step {i}: mpu does not map keys to numbers of parts")
+        if not isinstance(uploads, list) or not all(type(k) is int for k in uploads):
+            raise TraceError(f"{path}: step {i}: uploads is not a list of keys")
+        if any(str(k) not in state["ledger"] for k in uploads):
+            raise TraceError(f"{path}: step {i}: uploads names a key without a ledger record")
         for name in ("comp", "bf"):
             if "pc" not in state[name] or (state[name]["pc"] == "RSelected" and type(state[name].get("next")) is not int):
                 raise TraceError(f"{path}: step {i}: {name} lacks its pc or the key that it reads next")
@@ -654,6 +667,7 @@ def main(argv: list[str]) -> int:
     wit.add_argument("--steps", type=int, default=60)
     wit.add_argument("--samples", type=int, default=200000, help="executions to sample at most")
     wit.add_argument("--out", type=pathlib.Path, default=REPO / "internal" / "archive" / "testdata" / "lifecycle")
+    wit.add_argument("--only", action="append", help="write only the trace of this witness definition (repeatable)")
     wit.set_defaults(run=witnesses)
     val = sub.add_parser("validate", help="check traces that the code recorded against the model")
     val.add_argument("traces", type=pathlib.Path, nargs="+")

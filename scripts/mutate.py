@@ -159,6 +159,8 @@ def main(argv: list[str]) -> int:
                 for name, suite in data["suites"].items():
                     expected = mutant["expect"].get(name)
                     if expected is None and suite.get("when") == "expected":
+                        row["suites"][name] = {"verdict": "not run", "detail": "", "required": False, "seconds": 0}
+                        lines.append(f"     {mutant['id']} / {name}: not run (the suite runs only where a detection is expected of it)")
                         continue
                     start = time.monotonic()
                     code, output = go_test(suite, overlay, args.go, args.timeout)
@@ -193,8 +195,11 @@ def main(argv: list[str]) -> int:
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps({"mutants": results}, indent=1) + "\n")
-        killed = sum(1 for r in results if any(s["verdict"] == "detected" for s in r["suites"].values()))
-        print(f"{killed} of {len(results)} mutants detected through the property that the manifest names")
+        # A mutant counts when every suite that the manifest requires of it
+        # named its property.
+        killed = sum(1 for r in results if all(s["verdict"] == "detected" for s in r["suites"].values() if s["required"])
+                     and any(s["verdict"] == "detected" for s in r["suites"].values()))
+        print(f"{killed} of {len(results)} mutants detected through the property that the manifest names, in every suite that it requires")
         return 1 if failed else 0
     except MutationError as err:
         print(err, file=sys.stderr)

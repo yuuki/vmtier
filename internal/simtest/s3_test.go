@@ -25,7 +25,7 @@ func newS3Client(t *testing.T, f *S3, task string) *objectstore.S3 {
 	http.DefaultTransport = f
 	defer func() { http.DefaultTransport = previous }()
 	client, err := objectstore.NewS3(objectstore.S3Config{
-		Endpoint: f.Endpoint(task, "s3.simtest.invalid"), Bucket: f.Bucket(), MaxObjectBytes: 64 << 20,
+		Endpoint: f.Endpoint(task, "s3.simtest.invalid"), Bucket: f.Bucket(), Prefix: f.Prefix(), MaxObjectBytes: 64 << 20,
 		MultipartThresholdBytes: objectstore.MinMultipartPartBytes, MultipartPartBytes: objectstore.MinMultipartPartBytes,
 		MaxAttempts: 1, Timeout: time.Hour,
 	})

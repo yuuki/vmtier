@@ -37,19 +37,20 @@ import (
 // Property identifiers of specs/properties.json. A failure names the
 // property that it violates.
 const (
-	propPublishedObjectsDurable   = "S-OBJ-1 PublishedObjectsDurable"
-	propPublishedKeysUnrecorded   = "S-OBJ-2 PublishedKeysUnrecorded"
-	propStoredObjectsAccounted    = "S-OBJ-3 StoredObjectsAccounted"
-	propMultipartUploadsAccounted = "S-OBJ-5 MultipartUploadsAccounted"
-	propCollectorSparesPublished  = "S-GC-1 CollectorSparesPublished"
-	propCoverageContiguous        = "S-COV-1 CoverageContiguous"
-	propGenerationCounts          = "S-COV-2 GenerationCounts"
-	propWindowsAppendOnly         = "S-COV-3 WindowsAppendOnly"
-	propReplacementsKeepSamples   = "S-COV-4 ReplacementsKeepSamples"
-	propLifecycleRefinement       = "R-LIFE-1 LifecycleRefinement"
-	propWindowsArePublished       = "L-ARCH-1 EligibleWindowsArePublished"
-	propOrphansAreCollected       = "L-GC-1 OrphansAreCollected"
-	propReplacementsComplete      = "L-REPL-1 ReplacementsComplete"
+	propPublishedObjectsDurable      = "S-OBJ-1 PublishedObjectsDurable"
+	propPublishedKeysUnrecorded      = "S-OBJ-2 PublishedKeysUnrecorded"
+	propStoredObjectsAccounted       = "S-OBJ-3 StoredObjectsAccounted"
+	propMultipartUploadsAccounted    = "S-OBJ-5 MultipartUploadsAccounted"
+	propCollectedUploadsLeaveNothing = "S-OBJ-6 CollectedUploadsLeaveNothing"
+	propCollectorSparesPublished     = "S-GC-1 CollectorSparesPublished"
+	propCoverageContiguous           = "S-COV-1 CoverageContiguous"
+	propGenerationCounts             = "S-COV-2 GenerationCounts"
+	propWindowsAppendOnly            = "S-COV-3 WindowsAppendOnly"
+	propReplacementsKeepSamples      = "S-COV-4 ReplacementsKeepSamples"
+	propLifecycleRefinement          = "R-LIFE-1 LifecycleRefinement"
+	propWindowsArePublished          = "L-ARCH-1 EligibleWindowsArePublished"
+	propOrphansAreCollected          = "L-GC-1 OrphansAreCollected"
+	propReplacementsComplete         = "L-REPL-1 ReplacementsComplete"
 )
 
 // lifecycleQuantum is the virtual time between two steps. It exceeds
@@ -388,7 +389,7 @@ func (w *lifecycleWorld) store(task string) simStore {
 	http.DefaultTransport = simS3Router{w.s3}
 	defer func() { http.DefaultTransport = previous }()
 	client, err := objectstore.NewS3(objectstore.S3Config{
-		Endpoint: w.s3.Endpoint(task, lifecycleS3Hosts), Bucket: w.s3.Bucket(), MaxObjectBytes: 64 << 20,
+		Endpoint: w.s3.Endpoint(task, lifecycleS3Hosts), Bucket: w.s3.Bucket(), Prefix: w.s3.Prefix(), MaxObjectBytes: 64 << 20,
 		MultipartThresholdBytes: lifecyclePartBytes, MultipartPartBytes: lifecyclePartBytes,
 		MaxAttempts: 1, Timeout: lifecycleS3Timeout,
 	})
@@ -845,10 +846,15 @@ func (w *lifecycleWorld) timeOut() ([]simtest.TraceStep, *violation) {
 		if !strings.HasSuffix(x.step, "MpAbort") {
 			steps = append(steps, simtest.TraceStep{Name: x.step, Who: x.a, Outcome: string(simtest.Fail)})
 		}
-		if pending := w.sim.Pending(x.task); pending != nil && pending.Name == "AbortMultipartUpload" {
+		pending := w.sim.Pending(x.task)
+		if pending != nil && pending.Name == "AbortMultipartUpload" {
 			abort := w.stepNameOf(pending)
 			w.sim.Step(x.task, simtest.Fail)
 			steps = append(steps, simtest.TraceStep{Name: abort, Who: x.a, Outcome: string(simtest.Fail)})
+		} else if strings.Contains(x.step, "Mp") && !strings.HasSuffix(x.step, "MpCreate") {
+			// The client knows the upload ID: it must try to abort the
+			// upload although the deadline of its attempt has passed.
+			return nil, violates(propLifecycleRefinement, "%s made no abort of its multipart upload after the deadline of its attempt failed %s", x.task, x.step)
 		}
 		if w.sim.Running(x.task) {
 			return nil, violates(propLifecycleRefinement, "%s still waits at %s after its attempt's deadline passed", x.task, w.stepNameOf(w.sim.Pending(x.task)))
@@ -1420,6 +1426,19 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	for _, key := range w.storedKeys() {
 		if _, recorded := rows[key]; !published[key] && !recorded && !w.strays[key] {
 			return violates(propStoredObjectsAccounted, "stored object %s (key %d) is neither published nor recorded in the ledger", key, w.modelKey[key])
+		}
+	}
+	// S-OBJ-6: the collector leaves no object of an upload that it
+	// collected. On the S3 endpoint every index is a multipart upload, and
+	// the collector aborts an upload before it deletes the object, so no
+	// completion can store an index after its key was forgotten: a stored
+	// index is published or has a ledger record. (A payload is one PUT,
+	// which can land late: the strays of S-OBJ-3.)
+	if w.s3 != nil {
+		for _, key := range w.storedKeys() {
+			if _, recorded := rows[key]; !strings.HasSuffix(key, ".pack") && !published[key] && !recorded {
+				return violates(propCollectedUploadsLeaveNothing, "the index %s (key %d) is stored, and its key is neither published nor recorded: the collector forgot the key and the object of its upload is left", key, w.modelKey[key])
+			}
 		}
 	}
 	// S-OBJ-5: an open multipart upload that holds parts is one that the

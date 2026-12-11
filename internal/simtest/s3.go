@@ -40,8 +40,9 @@ import (
 // the client gives the abort that follows a failed request a few seconds,
 // and a test's steps are minutes of virtual time apart, so an abort that
 // ended with its context could never be granted. An abort waits for its
-// grant whatever its context says: it stands for a request that was sent in
-// time and answered late. The endpoint's state after it is the one of an
+// grant whatever its context says, unless the context had ended before the
+// request was made: it stands for a request that was sent in time and
+// answered late. The endpoint's state after it is the one of an
 // abort in time; the client may report the deadline's error for it.
 //
 // The log names the object requests as the Store wrapper does (Put, Get,
@@ -75,8 +76,13 @@ type S3Upload struct {
 	Parts int
 }
 
-// s3Bucket is the bucket of every client of the endpoint.
-const s3Bucket = "sim"
+// s3Bucket is the bucket of every client of the endpoint, and s3Prefix the
+// prefix of every object key: a request for a key outside the prefix is
+// refused, so that a client which drops its prefix does not pass.
+const (
+	s3Bucket = "sim"
+	s3Prefix = "cold/tier"
+)
 
 // S3 returns a new, empty endpoint.
 func (s *Sim) S3() *S3 {
@@ -85,6 +91,11 @@ func (s *Sim) S3() *S3 {
 
 // Bucket is the bucket that the clients of the endpoint must use.
 func (f *S3) Bucket() string { return s3Bucket }
+
+// Prefix is the key prefix that the clients of the endpoint must use. The
+// keys of Keys, Object and Uploads, and of the calls in the log, are the
+// keys without it.
+func (f *S3) Prefix() string { return s3Prefix }
 
 // Endpoint returns the endpoint URL for the client of the task. The host
 // name is under prefix, which the test chooses so that it can route the
@@ -169,7 +180,12 @@ func (f *S3) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "UploadPart":
 		op.Arg = S3Part{Number: req.part, Data: req.body}
 	case "AbortMultipartUpload":
-		// See S3: an abort waits for its grant past its deadline.
+		// See S3: an abort waits for its grant past its deadline. One whose
+		// context had ended before it was made is never sent: the client
+		// must give its abort a context that outlives the failed attempt.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		ctx = context.WithoutCancel(ctx)
 	}
 	outcome, err := f.sim.enter(ctx, task, op)
@@ -230,9 +246,9 @@ var s3Requests = []struct {
 }
 
 func parseS3Request(r *http.Request) (s3Request, error) {
-	key, ok := strings.CutPrefix(r.URL.Path, "/"+s3Bucket+"/")
+	key, ok := strings.CutPrefix(r.URL.Path, "/"+s3Bucket+"/"+s3Prefix+"/")
 	if !ok || key == "" {
-		return s3Request{}, fmt.Errorf("simtest: S3 request outside the bucket: %s", r.URL.Path)
+		return s3Request{}, fmt.Errorf("simtest: S3 request outside the bucket and the prefix: %s", r.URL.Path)
 	}
 	req := s3Request{key: key, header: r.Header}
 	if r.Body != nil {
