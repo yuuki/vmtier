@@ -761,12 +761,18 @@ module lifecycle {
   // The backfiller
 
   // An administrator writes a sample to the source for base window i, after
-  // the window was published (ADR 0023). vmtier makes no call.
+  // the window was published (ADR 0023). vmtier makes no call. No attempt of
+  // an archiver for that window is in flight: an attempt compares its export
+  // with the source after its read back, so a write under it ends it without
+  // the publication call. That needs a second archiver whose attempt is
+  // stale, and the model leaves it out (a recorded run of the code showed
+  // it; docs/verification.md).
   action lateWrite(i: int): bool = all {
     BACKFILL,
     s.late.size() < MAX_LATE,
     not(s.late.contains(i)),
     s.start <= i, i < s.coverage,
+    s.arch.keys().forall(a => s.arch.get(a).pc == AIdle or s.arch.get(a).idx != i),
     s' = stepTo({ ...s, late: s.late.union(Set(i)) }),
     last' = didAt("lateWrite", i, i + 1, "ok"),
   }

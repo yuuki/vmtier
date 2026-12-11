@@ -207,6 +207,10 @@ type lifecycleWorld struct {
 	replaced  map[int]bool
 	// late holds the base windows that gained a late sample in the source.
 	late map[int]bool
+	// attemptWindow is the base window that each archiver's pass archives.
+	attemptWindow map[int]int
+	// archiverCount is the number of archivers that the run may start.
+	archiverCount int
 	// lateUpload is the key of the pending PUT when its record is already
 	// claimed or forgotten.
 	lateUpload string
@@ -282,7 +286,7 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 		modelKey: map[string]int{}, implKey: map[int]string{}, intended: map[string]string{},
 		recorded: map[string]bool{}, strays: map[string]bool{},
 		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
-		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{},
+		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{}, attemptWindow: map[int]int{},
 	}
 	return w
 }
@@ -539,9 +543,24 @@ func (w *lifecycleWorld) lateWrite(i int) *violation {
 	if w.late[i] {
 		return violates(propLifecycleRefinement, "lateWrite: base window %d has its late sample already", i)
 	}
+	if w.attempted(i) {
+		return violates(propLifecycleRefinement, "lateWrite: an archiver's attempt for base window %d is in flight", i)
+	}
 	w.late[i] = true
 	w.source.set(lifecycleJob, w.lateTimestamp(i), 9)
 	return nil
+}
+
+// attempted reports whether an archiver's pass for base window i is in
+// flight. The model allows no late write then (lateWrite in
+// specs/lifecycle.qnt).
+func (w *lifecycleWorld) attempted(i int) bool {
+	for a, window := range w.attemptWindow {
+		if window == i && w.sim.Pending(archiverTask(a)) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *lifecycleWorld) lateTimestamp(i int) int64 {
@@ -681,6 +700,8 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		a, _ := strconv.Atoi(strings.TrimPrefix(task, "archiver-"))
 		w.attempts++
 		w.attempt[a] = w.attempts
+		// The window of the pass is the first that the catalog lacks now.
+		w.attemptWindow[a] = w.published().coverage
 	}
 	// A compactor or a backfiller takes its attempt when it has read its
 	// sources and is about to record the keys of the new pack: the code has
@@ -925,6 +946,10 @@ func (w *lifecycleWorld) observe() lifecycleState {
 	for _, created := range times {
 		sort.Ints(byTime[created])
 		st.Order = append(st.Order, byTime[created])
+	}
+	// Every archiver of the run, also one that has not started a pass.
+	for a := 1; a <= max(w.archiverCount, 1); a++ {
+		st.Arch[strconv.Itoa(a)] = "AIdle"
 	}
 	for a := range w.attempt {
 		st.Arch[strconv.Itoa(a)] = "AIdle"

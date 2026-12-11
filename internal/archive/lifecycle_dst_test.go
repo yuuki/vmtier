@@ -223,6 +223,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, replacements b
 
 	w := newLifecycleWorld(t, windows, batch)
 	defer w.close()
+	w.archiverCount = archivers
 	trace := &simtest.Trace{Spec: lifecycleSpec, Main: "lifecycle", Source: "TestLifecycleSimulation", Seed: strconv.FormatUint(seed, 10),
 		Params: map[string]int{"NUM_WINDOWS": windows, "BATCH": batch, "TARGET": lifecycleTarget}}
 	digest := sha256.New()
@@ -430,7 +431,7 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 	}
 	// A late sample for a published window that has none.
 	for i := state.Start; i < state.Coverage && len(state.Late) < maxSimulatedLate; i++ {
-		if !w.late[i] {
+		if !w.late[i] && !w.attempted(i) {
 			out = append(out, simtest.TraceStep{Name: "lateWrite", Lo: i, Hi: i + 1})
 		}
 	}

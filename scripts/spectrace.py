@@ -391,7 +391,8 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None) -> str:
     a state that differs from a step that the model cannot take.
     """
     steps = trace["steps"]
-    whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1})
+    whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1}
+                  | {int(a) for s in steps for a in s.get("state", {}).get("arch", {})})
     keys = [int(k) for s in steps for part in ("objects", "ledger") for k in s.get("state", {}).get(part, {})]
     attempts = max([attempts_taken(steps)] + [(k + 1) // 2 for k in keys] + [1])
     faults = sum(1 for s in steps if s.get("outcome", "ok") != "ok")
