@@ -136,6 +136,8 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_impl", "property": "NeverBadIndexCaught", "expect": "reachable" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_impl", "property": "NeverStrayAfterForget", "expect": "reachable" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_impl", "property": "NeverReclaimed", "expect": "reachable" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_impl", "property": "NeverPayloadPutError", "expect": "reachable",
+      "note": "Its kept trace detects the Go mutant swallow-put-error" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_two_archivers", "property": "NeverStalePublication", "expect": "reachable" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_no_read_back", "property": "PublishedObjectsDurable", "expect": "violation",
       "note": "Go mutant no-read-back fails TestLifecycleTraces" },

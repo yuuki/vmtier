@@ -1012,6 +1012,12 @@ module lifecycle {
   val NeverBadIndexCaught =
     not(last.name == "archGetIndex" and last.outcome == "ok" and s.arch.get(last.who).pc == AIdle
         and KEYS.exists(k => k % 2 == 1 and s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  // A payload upload that returned an error: the attempt ends with it and
+  // makes no further call. (The kept trace of this witness is the one that
+  // detects an uploadPack which ignores the error of the PUT.)
+  val NeverPayloadPutError =
+    not(last.name == "archPutData" and last.outcome != "ok" and last.outcome != "torn"
+        and s.arch.get(last.who).pc == AIdle)
   // A claim that asks for no pending or retired key and still returns keys:
   // the ones that an earlier pass claimed and did not forget.
   val NeverReclaimed = not(last.name == "gcClaim" and last.outcome == "ok" and last.t == 0 and s.gc.todo.size() > 0)
