@@ -188,8 +188,13 @@
    "id": "S-OBJ-5",
    "name": "MultipartUploadsAccounted",
    "class": "invariant",
-   "statement": "Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash.",
+   "statement": "Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash. The upload ID is recorded before the first part, only on a pending record, and the collector aborts the recorded upload of a claimed key before it deletes the object and forgets the key.",
    "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "MultipartUploadsAccounted"
+    },
     {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
@@ -198,19 +203,29 @@
    ],
    "code": [
     "internal/objectstore/multipart.go:PutRecorded",
-    "internal/catalog/postgres_pending.go:RecordMultipartUpload"
+    "internal/objectstore/multipart.go:putMultipart",
+    "internal/catalog/sqlite_pending.go:RecordMultipartUpload",
+    "internal/catalog/postgres_pending.go:RecordMultipartUpload",
+    "internal/archive/gc.go:deleteClaimed"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
    ],
    "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulationMultipart",
     "internal/archive:TestCollectorClaimBeforeRecordMultipartUploadAbortsAttempt"
    ],
    "assumes": [
+    "A-STORE-3",
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "Not in the Quint life-cycle model or the simulation: the simulated store has no multipart upload."
+   "note": "The Go tests run the real S3 client (objectstore.S3) against an S3 endpoint in memory (internal/simtest), with the SQLite catalog. An upload without a part is outside the property: one can stay after a creation whose reply was lost, or after a failed record of the upload ID whose abort also failed, and vmtier never aborts it (the witness NeverEmptyUploadLeft). The PostgreSQL ledger is in the TLA+ model only."
   },
   {
    "id": "S-GC-1",
@@ -473,7 +488,7 @@
    "id": "R-LIFE-1",
    "name": "LifecycleRefinement",
    "class": "refinement",
-   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
+   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
    "formal": [
     {
      "tool": "quint",
@@ -488,7 +503,8 @@
     "internal/catalog/sqlite_pending.go:RecordPendingObjects",
     "internal/archive/compact.go:RunPass",
     "internal/archive/backfill.go:Run",
-    "internal/catalog/sqlite_compact.go:replaceWindows"
+    "internal/catalog/sqlite_compact.go:replaceWindows",
+    "internal/objectstore/multipart.go:putMultipart"
    ],
    "methods": [
     "mbt",
@@ -497,15 +513,17 @@
    ],
    "tests": [
     "internal/archive:TestLifecycleTraces",
-    "internal/archive:TestLifecycleSimulation"
+    "internal/archive:TestLifecycleSimulation",
+    "internal/archive:TestLifecycleSimulationMultipart"
    ],
    "assumes": [
     "A-SIM-1",
     "A-CAT-1",
-    "A-STORE-1"
+    "A-STORE-1",
+    "A-STORE-3"
    ],
    "status": "tested",
-   "note": "Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates."
+   "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. It is not a proof of refinement, and it does not cover PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates."
   },
   {
    "id": "S-READ-1",
@@ -1071,13 +1089,14 @@
    ],
    "tests": [
     "internal/archive:TestLifecycleSimulation",
-    "internal/archive:TestLifecycleProcessCrash"
+    "internal/archive:TestLifecycleProcessCrash",
+    "internal/archive:TestLifecycleSimulationMultipart"
    ],
    "assumes": [
     "A-FAIR-1"
    ],
    "status": "tested",
-   "note": "Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans."
+   "note": "Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans. On the S3 endpoint, no multipart upload may hold parts then."
   },
   {
    "id": "L-REPL-1",
@@ -1127,6 +1146,10 @@
   {
    "id": "A-STORE-2",
    "statement": "A PUT or DELETE of one key changes no other key."
+  },
+  {
+   "id": "A-STORE-3",
+   "statement": "S3 multipart uploads: a part or a completion of an upload that was aborted or completed fails with NoSuchUpload, an abort frees the parts of the upload, and a completion stores the parts in the order of their numbers. A part whose request overlaps an abort is not accepted after it; where a provider accepts one, a bucket lifecycle rule for incomplete uploads is the remedy."
   },
   {
    "id": "A-CAT-1",

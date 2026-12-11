@@ -42,12 +42,15 @@ METHODS = {
     "crash-test": "a real process killed with SIGKILL, then recovery",
     "unit-test": "Go test of chosen executions",
 }
-# The test that applies each method of the life-cycle path.
+# The tests that apply each method of the life-cycle path: a property that
+# lists the method names one of them. The simulation has a test for the
+# directory store and one for the S3 endpoint with multipart uploads.
+SIMULATIONS = ("TestLifecycleSimulation", "TestLifecycleSimulationMultipart")
 METHOD_TESTS = {
-    "mbt": "TestLifecycleTraces",
-    "dst": "TestLifecycleSimulation",
-    "trace-validation": "TestLifecycleSimulation",
-    "crash-test": "TestLifecycleProcessCrash",
+    "mbt": ("TestLifecycleTraces",),
+    "dst": SIMULATIONS,
+    "trace-validation": SIMULATIONS,
+    "crash-test": ("TestLifecycleProcessCrash",),
 }
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
@@ -161,10 +164,10 @@ def problems(repo: pathlib.Path) -> list[str]:
                 out.append(f"{where}: {path} has no function {symbol}")
         # A method needs its evidence: the test that applies it.
         named = {ref.partition(":")[2] for ref in prop.get("tests", [])}
-        for method, test in METHOD_TESTS.items():
-            if method in prop.get("methods", []) and test not in named:
-                out.append(f"{where}: lists the method {method} without the test {test}")
-        if "unit-test" in prop.get("methods", []) and not named - set(METHOD_TESTS.values()):
+        for method, tests in METHOD_TESTS.items():
+            if method in prop.get("methods", []) and not named & set(tests):
+                out.append(f"{where}: lists the method {method} without the test {' or '.join(tests)}")
+        if "unit-test" in prop.get("methods", []) and not named - {test for tests in METHOD_TESTS.values() for test in tests}:
             out.append(f"{where}: lists the method unit-test without a test")
         if "mutation" in prop.get("methods", []) and pid not in required_by_mutants:
             out.append(f"{where}: lists the method mutation, but no mutant of specs/mutants.json requires it")

@@ -256,15 +256,16 @@ Every stored object is published, recorded in the ledger, or an acknowledged lat
 
 ### S-OBJ-5 MultipartUploadsAccounted
 
-Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash.
+Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash. The upload ID is recorded before the first part, only on a pending record, and the collector aborts the recorded upload of a claimed key before it deletes the object and forgets the key.
 
 - Status: **checked**
-- Formal statement: `MultipartUploadsAccounted` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
-- Code: `PutRecorded` (`internal/objectstore/multipart.go`), `RecordMultipartUpload` (`internal/catalog/postgres_pending.go`)
-- Checked by: `model-checking`
-- Tests: `TestCollectorClaimBeforeRecordMultipartUploadAbortsAttempt`
-- Assumes: A-CAT-1
-- Note: Not in the Quint life-cycle model or the simulation: the simulated store has no multipart upload.
+- Formal statement: `MultipartUploadsAccounted` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `MultipartUploadsAccounted` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
+- Code: `PutRecorded` (`internal/objectstore/multipart.go`), `putMultipart` (`internal/objectstore/multipart.go`), `RecordMultipartUpload` (`internal/catalog/sqlite_pending.go`), `RecordMultipartUpload` (`internal/catalog/postgres_pending.go`), `deleteClaimed` (`internal/archive/gc.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulationMultipart`, `TestCollectorClaimBeforeRecordMultipartUploadAbortsAttempt`
+- Code mutants that a suite must detect through it: `multipart-parts-before-record` (s3), `record-upload-on-claimed-key` (s3), `collector-skips-abort` (s3)
+- Assumes: A-STORE-3, A-CAT-1
+- Note: The Go tests run the real S3 client (objectstore.S3) against an S3 endpoint in memory (internal/simtest), with the SQLite catalog. An upload without a part is outside the property: one can stay after a creation whose reply was lost, or after a failed record of the upload ID whose abort also failed, and vmtier never aborts it (the witness NeverEmptyUploadLeft). The PostgreSQL ledger is in the TLA+ model only.
 
 ### S-COV-1 CoverageContiguous
 
@@ -367,10 +368,10 @@ Every recorded key that no window references is eventually deleted and forgotten
 - Formal statement: none
 - Code: `RunPass` (`internal/archive/gc.go`)
 - Checked by: `dst`, `crash-test`, `mutation`
-- Tests: `TestLifecycleSimulation`, `TestLifecycleProcessCrash`
+- Tests: `TestLifecycleSimulation`, `TestLifecycleProcessCrash`, `TestLifecycleSimulationMultipart`
 - Code mutants that a suite must detect through it: `claim-skips-claimed` (dst), `claim-skips-pending` (dst)
 - Assumes: A-FAIR-1
-- Note: Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans.
+- Note: Not model-checked. After the recovery that ends every simulated run, the ledger must be empty and nothing may be stored but published objects and late orphans. On the S3 endpoint, no multipart upload may hold parts then.
 
 ### L-REPL-1 ReplacementsComplete
 
@@ -399,16 +400,16 @@ Every query ends within the request cap with a complete result or an error.
 
 ### R-LIFE-1 LifecycleRefinement
 
-Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
+Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
 
 - Status: **tested**
 - Formal statement: `Safety` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
-- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`)
+- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`), `putMultipart` (`internal/objectstore/multipart.go`)
 - Checked by: `mbt`, `trace-validation`, `mutation`
-- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`
-- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt), `compact-misaligned-buckets` (dst), `compact-swallows-commit-error` (mbt), `compact-swallows-commit-error` (dst), `backfill-exports-first-base-window` (mbt)
-- Assumes: A-SIM-1, A-CAT-1, A-STORE-1
-- Note: Checked on sampled and recorded executions only, on the SQLite catalog and the directory store. It is not a proof of refinement, and it does not cover PostgreSQL, S3 or multipart uploads. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates.
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleSimulationMultipart`
+- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt), `compact-misaligned-buckets` (dst), `compact-swallows-commit-error` (mbt), `compact-swallows-commit-error` (dst), `backfill-exports-first-base-window` (mbt), `multipart-parts-before-record` (mbt), `record-upload-on-claimed-key` (mbt), `collector-skips-abort` (mbt), `multipart-no-abort-after-error` (mbt), `multipart-swallows-completion-error` (mbt), `multipart-repeats-first-part` (mbt)
+- Assumes: A-SIM-1, A-CAT-1, A-STORE-1, A-STORE-3
+- Note: Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. It is not a proof of refinement, and it does not cover PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates.
 
 ## Assumptions about the environment
 
@@ -418,6 +419,7 @@ No tool checks these. A property that lists one holds only while it holds.
 |---|---|
 | A-STORE-1 | The object store returns, for a key, the bytes of the last acknowledged PUT, or an error. It does not return other bytes as a success. An object lost or changed outside vmtier is a fault: reads then fail (checksum or not found). |
 | A-STORE-2 | A PUT or DELETE of one key changes no other key. |
+| A-STORE-3 | S3 multipart uploads: a part or a completion of an upload that was aborted or completed fails with NoSuchUpload, an abort frees the parts of the upload, and a completion stores the parts in the order of their numbers. A part whose request overlaps an abort is not accepted after it; where a provider accepts one, a bucket lifecycle rule for incomplete uploads is the remedy. |
 | A-CAT-1 | A catalog transaction is atomic, isolated and durable once it returns success: SQLite with one owner process, WAL and synchronous=FULL; PostgreSQL with synchronous commit. A reply may be lost after a commit. |
 | A-CAT-2 | A SQLite catalog directory has one owner process (the directory flock). |
 | A-KEY-1 | The 16 random bytes of an attempt's key prefix never repeat. |
