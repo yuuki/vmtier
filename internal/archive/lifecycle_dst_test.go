@@ -98,10 +98,10 @@ var lifecycleRegressionSeeds = []int{}
 
 // The same seed must give the same calls, with the same keys, uploaded
 // bytes, times and results, and the same states. Seeds 1 and 33 include
-// timeouts, 14 crashes. The even seeds run compaction and backfill; 14, 4242
-// and the last three commit replacements.
+// timeouts, 14 crashes. The even seeds run compaction and backfill; 14, 4,
+// 16 and 40 commit replacements.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
-	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 2, 8, 40} {
+	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 4, 16, 40} {
 		var digests [2]string
 		for i := range digests {
 			synctest.Test(t, func(t *testing.T) { digests[i] = runLifecycleSimulation(t, seed, 80).digest })
