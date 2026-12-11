@@ -163,9 +163,47 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # The verification of the object life cycle on the tagged commit, with more
+  # seeds than a pull request: every safety property of the life cycle, the
+  # crash tests, and every kept regression trace (docs/verification.md).
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.2'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - run: make bootstrap
+      - name: Kept regression traces and crash tests
+        run: go test -mod=vendor -count=1 -run '^TestLifecycle' ./internal/archive
+      - run: make verify MBT_TRACES=300
+      - run: make test-dst DST_SEEDS=2000
+      - run: make test-quint JAVA="$JAVA_HOME_21_X64/bin/java" QUINT_SPEC=lifecycle.qnt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-verification
+          path: |
+            .cache/verify/failures/
+            .cache/verify/mutation.json
+          if-no-files-found: ignore
+
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [reproducibility, qualify]
+    needs: [reproducibility, qualify, verification]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release

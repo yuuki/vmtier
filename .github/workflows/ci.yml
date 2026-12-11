@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        spec: [admission.qnt, coldread.qnt, s3budget.qnt, sharedread.qnt]
+        spec: [admission.qnt, coldread.qnt, lifecycle.qnt, s3budget.qnt, sharedread.qnt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +95,53 @@ jobs:
       - run: make test-quint JAVA="$JAVA_HOME_21_X64/bin/java" QUINT_SPEC="$SPEC"
         env:
           SPEC: ${{ matrix.spec }}
+
+  # Connects the life-cycle model (specs/lifecycle.qnt) to the code, as
+  # docs/verification.md describes: the property registry, traces of the
+  # model replayed against the code, simulated runs of the code checked
+  # against the model, and the mutants that these checks must detect. The Go
+  # test run of the mvp job replays the kept traces, runs the fixed simulation
+  # seeds and the crash tests. A pull request uses fixed seeds; the weekly run
+  # uses many seeds derived from its run number. A failure keeps its trace as
+  # an artifact; copy it to internal/archive/testdata/lifecycle to make it a
+  # regression test.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 30 }}
+    env:
+      DEEP: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      RUN_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.2'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - run: make bootstrap
+      - name: Registry, model traces, trace validation and mutants (fixed seeds)
+        if: env.DEEP != 'true'
+        run: make verify
+      - name: The same with many seeds
+        if: env.DEEP == 'true'
+        run: make test-properties verify-deep MBT_SEED="$RUN_NUMBER" DST_BASE="$((RUN_NUMBER * 100000))"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verification
+          path: |
+            .cache/verify/failures/
+            .cache/verify/mutation.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   # Checks the Lean proofs of the timing contract in spec/lean. elan is a
   # pinned release; it installs the toolchain spec/lean/lean-toolchain pins.
@@ -116,6 +163,29 @@ jobs:
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: make test-lean
+
+  # Checks the inductive invariant of the object life cycle for any number of
+  # keys (spec/veil): Veil proves each condition with cvc5 and the Lean kernel
+  # checks the reconstructed proofs; two broken variants must be rejected.
+  # lake-manifest.json pins Veil and its dependencies.
+  veil:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ELAN_VERSION: v4.2.4
+      ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install elan
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/elan.tar.gz" "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: make test-veil
 
   mvp:
     runs-on: ubuntu-24.04
