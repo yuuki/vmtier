@@ -110,6 +110,42 @@
    }
   },
   {
+   "name": "compLoad",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
@@ -188,43 +224,6 @@
   {
    "name": "archGetIndex",
    "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AGotIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "compLoad",
    "outcome": "ok",
    "state": {
     "generation": 0,

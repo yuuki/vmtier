@@ -102,7 +102,13 @@
  * streams, multipart uploads, the lease, readers; a compaction pass of several
  * spans (the tests set MaxSpans to 1) and its subdivision at the sample
  * limit; a backfill of a range of several stored windows, a backfill whose
- * source disagrees with a stored sample, and a dry run.
+ * source disagrees with a stored sample, and a dry run. A backfill is asked
+ * for the bounds of a window that is stored at that moment: a range that
+ * cuts a span, or one outside the published range, which the code refuses
+ * after its read of the catalog, is not a step here (a compaction or a
+ * retirement between bfLoad and bfSelect gives the same calls). A pass that
+ * ends without a call for a reason that the model has not (the time check of
+ * a backfill, the compactor's own verification) has no step.
  */
 module lifecycle {
   const ARCHIVERS: Set[int]
@@ -155,6 +161,9 @@ module lifecycle {
   const REPLACE_RECORDS: bool
   // A replacement advances the generation.
   const COUNT_REPLACEMENTS: bool
+  // The pack of a backfill holds the stored samples of its window and the
+  // added ones (mergeBackfill, checkStoredKept).
+  const BACKFILL_KEEPS_STORED: bool
 
   type Obj = Absent | Good | Bad
   type Entry = NoRec | Pending | Retired | Deleting
@@ -270,7 +279,9 @@ module lifecycle {
 
   // P: the retained start never moves back, and a published window stays,
   // is retired, is replaced by a wider span that covers it (compaction), or
-  // is replaced by a window of the same bounds (backfill).
+  // is replaced by a window of the same bounds (backfill). The TLA+ model
+  // allows the last only together with compaction, because its backfill
+  // requires compaction; here an instance may have backfill alone.
   def keepsWindows(a: State, b: State): bool = and {
     a.start <= b.start,
     a.windows.forall(x => or {
@@ -805,11 +816,48 @@ module lifecycle {
     val commits = o != "fail" and matched and canReplace(s, x.att)
     all {
       o == "lost" implies commits,
-      val w = { lo: x.lo, hi: x.hi, att: x.att, fill: x.src.map(v => v.fill).flatten().union(x.adds) }
+      // The variant builds the pack from the added samples alone.
+      val stored = if (BACKFILL_KEEPS_STORED) x.src.map(v => v.fill).flatten() else Set()
+      val w = { lo: x.lo, hi: x.hi, att: x.att, fill: stored.union(x.adds) }
       val after = if (commits) noteLost(replaced(s, existing, w), x.att, o) else s
       s' = stepTo({ ...charge(after, o), bf: idleRep }),
       last' = did("bfCommit", 0, o, 0),
     },
+  }
+
+  action compStep = {
+    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
+    any {
+      compLoad(o),
+      compSelect(o),
+      compGet(o),
+      compRecord(o),
+      compPutData(o),
+      compPutIndex(o),
+      compGetData(o),
+      compGetIndex(o),
+      compCommit(o),
+      compCrash,
+    }
+  }
+
+  action bfStep = {
+    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
+    nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
+    nondet hi = 1.to(NUM_WINDOWS).oneOf()
+    any {
+      lateWrite(lo),
+      bfLoad(lo, hi, o),
+      bfSelect(o),
+      bfGet(o),
+      bfRecord(o),
+      bfPutData(o),
+      bfPutIndex(o),
+      bfGetData(o),
+      bfGetIndex(o),
+      bfCommit(o),
+      bfCrash,
+    }
   }
 
   action step = any {
@@ -835,35 +883,10 @@ module lifecycle {
       gcDefer(o),
       gcCrash,
     },
-    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
-    any {
-      compLoad(o),
-      compSelect(o),
-      compGet(o),
-      compRecord(o),
-      compPutData(o),
-      compPutIndex(o),
-      compGetData(o),
-      compGetIndex(o),
-      compCommit(o),
-      compCrash,
-    },
-    nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
-    nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
-    nondet hi = 1.to(NUM_WINDOWS).oneOf()
-    any {
-      lateWrite(lo),
-      bfLoad(lo, hi, o),
-      bfSelect(o),
-      bfGet(o),
-      bfRecord(o),
-      bfPutData(o),
-      bfPutIndex(o),
-      bfGetData(o),
-      bfGetIndex(o),
-      bfCommit(o),
-      bfCrash,
-    },
+    // The constant comes first, so that an instance without the process does
+    // not pay for the choice of its arguments in every state.
+    all { COMPACT, compStep },
+    all { BACKFILL, bfStep },
   }
 
   // ---------------------------------------------------------------------------
@@ -874,10 +897,11 @@ module lifecycle {
   // about thirty-five calls that succeed, with no retirement in between;
   // 200,000 samples of `step` did not find one. scripts/spectrace.py therefore
   // samples the kept traces and the traces of the replacement instances with
-  // `sampleStep`: the same steps, of which a call that succeeds and that is
-  // useful is chosen three times as often. Every execution of `sampleStep` is
-  // an execution of `step`, so the traces are traces of the model. TLC checks
-  // `step`.
+  // `sampleStep`: seven times out of eight it takes a step of `progress`,
+  // which holds the calls that succeed and are useful and a few chosen
+  // faults (a lost commit, a failed record, a damaged upload, a retirement
+  // under a compaction). Every execution of `sampleStep` is an execution of
+  // `step`, so the traces are traces of the model. TLC checks `step`.
   action progress = any {
     nondet a = ARCHIVERS.oneOf()
     any {
@@ -889,7 +913,9 @@ module lifecycle {
       all { s.comp.pc == RIdle, selectable(s.coverage, s.start), s.windows.size() >= 2, compLoad("ok") },
       compSelect("ok"), compGet("ok"), compRecord("ok"), compPutData("ok"), compPutIndex("ok"),
       compGetData("ok"), compGetIndex("ok"), compCommit("ok"),
-      // A commit that loses its reply, and the pass that follows it.
+      // A commit that loses its reply, and the pass that follows it; a
+      // record that fails and an upload that is damaged.
+      compRecord("fail"), compPutData("torn"),
       compCommit("lost"),
       all { s.lost.size() > 0, compLoad("ok") },
     },
@@ -913,11 +939,13 @@ module lifecycle {
       all { KEYS.exists(k => s.ledger.get(k) == Retired), gcClaim(t, "ok") },
       gcDelete("ok"), gcForget("ok"), gcDefer("ok"),
     },
-    // A retirement under a pass that has selected its sources and read none.
-    all { s.comp.pc == RSelected, s.comp.n == 0, retire },
+    // A retirement under a pass that has selected its sources and read none,
+    // at one such step in eight: more often, and few sampled passes commit.
+    nondet r = 0.to(7).oneOf()
+    all { r == 0, s.comp.pc == RSelected, s.comp.n == 0, retire },
   }
 
-  action sampleStep = any { step, progress, progress, progress }
+  action sampleStep = any { step, progress, progress, progress, progress, progress, progress, progress }
 
   // ---------------------------------------------------------------------------
   // Safety
@@ -1032,8 +1060,8 @@ module lifecycle {
         }))
   // --- Replacements
 
-  // A compaction committed: one span holds both base windows.
-  val NeverCompacted = not(last.name == "compCommit" and last.outcome == "ok" and s.replacements > 0)
+  // A compaction committed: a span of several base windows is published.
+  val NeverCompacted = not(last.name == "compCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1))
   // A backfill committed and its window holds a late sample.
   val NeverBackfilled = not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.fill.size() > 0))
   // A backfill of a compacted span is staged (the witness of the TLA+ model).
@@ -1049,22 +1077,25 @@ module lifecycle {
   // the new window and finds nothing to add.
   val NeverBackfillRerunAfterLostReply =
     not(last.name == "bfGet" and last.outcome == "ok" and s.bf.pc == RIdle
-        and s.windows.exists(w => s.lost.contains(w.att) and w.lo == last.lo and w.fill.size() > 0))
+        and s.windows.exists(w => s.lost.contains(w.att) and w.fill.size() > 0))
   // A compaction refused although nothing was injected, because a backfill
-  // replaced one of its source windows after the pass selected them.
+  // replaced one of its source windows after the pass selected them. The
+  // collector made no claim, so the new keys are pending: only the
+  // comparison of the digests refuses the commit.
   val NeverStaleCompactionRefused =
     not(last.name == "compCommit" and last.outcome == "ok" and s.replacements == 1
         and s.windows.exists(w => w.hi - w.lo == 1 and w.fill.size() > 0)
-        and KEYS.forall(k => s.ledger.get(k) != Deleting))
+        and s.claims == 0)
   // A backfill refused although nothing was injected, because a compaction
   // merged its window into a span after the run selected it. The window is
   // the first of the span, so that the span starts in the backfill's range:
-  // only the comparison of the bounds and of the digest refuses it.
+  // with no claim of the collector, only the comparison of the bounds and of
+  // the digest refuses it.
   val NeverStaleBackfillRefused =
     not(last.name == "bfCommit" and last.outcome == "ok" and s.replacements == 1
         and s.windows.exists(w => w.hi - w.lo > 1 and w.fill.size() == 0)
         and s.late.contains(0)
-        and KEYS.forall(k => s.ledger.get(k) != Deleting))
+        and s.claims == 0)
   // The collector deleted the object of a superseded key: nothing is
   // retired, so the retired key came from a replacement.
   val NeverCollectedSuperseded =
@@ -1075,6 +1106,30 @@ module lifecycle {
   val NeverRetiredSpan = not(last.name == "retire" and not(BACKFILL) and s.replacements > 0 and s.start == 2)
   // A pass found a source object missing: its window was retired and the
   // collector deleted the object after the pass selected the window.
+  // A backfill committed for a window that held a late sample already: the
+  // new pack must hold that sample too.
+  val NeverBackfilledFilledWindow =
+    not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.fill.size() > 1))
+  // A publication refused although nothing was injected and no key was
+  // claimed: a compaction advanced the generation after the archiver's pass
+  // read it.
+  val NeverPublicationRefusedByCompaction =
+    not(last.name == "archPublish" and last.outcome == "ok" and s.claims == 0 and s.replacements > 0
+        and s.coverage < NUM_WINDOWS and s.attempts > s.coverage + s.replacements and s.faults == 0 and s.crashes == 0
+        and s.arch.keys().forall(a => s.arch.get(a).pc == AIdle) and s.comp.pc == RIdle)
+  // A backfill of a span committed the late sample of its second base
+  // window: the export of every base window of the span is in the pack.
+  val NeverBackfilledSecondWindowOfSpan =
+    not(last.name == "bfCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1 and w.fill.contains(1)))
+  // The read back of a compacted pack found a damaged upload and ended the
+  // pass, with nothing injected into the read itself.
+  val NeverCompactionReadBackCaught =
+    not(last.name == "compGetData" and last.outcome == "ok" and s.comp.pc == RIdle
+        and KEYS.exists(k => s.objects.get(k) == Bad and s.ledger.get(k) == Pending))
+  // The record of the keys of a compacted pack failed: the pass ends before
+  // any upload.
+  val NeverCompactionRecordError =
+    not(last.name == "compRecord" and last.outcome == "fail" and s.comp.pc == RIdle)
   val NeverSourceGone =
     not(last.name == "compGet" and last.outcome == "ok" and s.comp.pc == RIdle and s.replacements == 0 and s.start > 0)
 }
@@ -1088,7 +1143,7 @@ module lifecycle_impl {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1101,7 +1156,7 @@ module lifecycle_two_archivers {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1113,7 +1168,7 @@ module lifecycle_batch_one {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1127,7 +1182,7 @@ module lifecycle_no_read_back {
     RECORD_BEFORE_PUT = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1140,7 +1195,7 @@ module lifecycle_record_after_put {
     READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1153,7 +1208,7 @@ module lifecycle_claim_without_mark {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1167,7 +1222,7 @@ module lifecycle_publish_claimed_keys {
     RECORD_BEFORE_PUT = true, READ_BACK = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1181,7 +1236,7 @@ module lifecycle_publish_keeps_records {
     RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1193,7 +1248,7 @@ module lifecycle_publish_keeps_records_unchecked {
     RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1207,7 +1262,7 @@ module lifecycle_no_generation_check {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1220,7 +1275,7 @@ module lifecycle_forget_undeleted {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1233,7 +1288,7 @@ module lifecycle_retire_unrecorded {
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1251,7 +1306,7 @@ module lifecycle_compact {
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1263,7 +1318,7 @@ module lifecycle_compact_two_faults {
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1275,7 +1330,7 @@ module lifecycle_backfill {
     COMPACT = false, BACKFILL = true, RETAIN = true, TARGET = 2, MAX_LATE = 1,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1290,7 +1345,7 @@ module lifecycle_replace {
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1306,7 +1361,7 @@ module lifecycle_compact_unrecorded {
     REPLACE_RECORDS = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1319,7 +1374,7 @@ module lifecycle_backfill_unrecorded {
     REPLACE_RECORDS = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1333,7 +1388,7 @@ module lifecycle_replace_keeps_records {
     REPLACE_CONSUMES = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1347,7 +1402,7 @@ module lifecycle_backfill_changes_bounds {
     BACKFILL_MATCHES = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1361,7 +1416,7 @@ module lifecycle_compact_stale_sources {
     CHECK_DIGESTS = false,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
-    BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
+    BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
   ).*
 }
 
@@ -1371,9 +1426,52 @@ module lifecycle_replace_uncounted {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    COUNT_REPLACEMENTS = false,
+    COUNT_REPLACEMENTS = false, BACKFILL_KEEPS_STORED = true,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
+  ).*
+}
+
+// Three windows, so that the archiver works on the third while the first two
+// are compacted: a compaction changes the generation under an attempt, and
+// the third window is alone in a bucket that the coverage does not complete.
+// Four attempts, no fault, no crash, one claim.
+module lifecycle_compact_three {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 3, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill of a window that holds a late sample already: the first window
+// is backfilled, both are compacted, the second gains a late sample, and the
+// span is backfilled. Five attempts, two late samples, no fault, no crash, no
+// claim, no retirement. ReplacementsKeepSamples says something about a
+// backfill only here: in the other instances a backfilled window held no
+// late sample before.
+module lifecycle_backfill_span {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+  ).*
+}
+
+// A backfill whose pack holds only the added samples: the late sample that
+// the span held is lost.
+module lifecycle_backfill_drops_stored {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
+    BACKFILL_KEEPS_STORED = false,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
   ).*
 }
