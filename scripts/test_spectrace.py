@@ -148,6 +148,8 @@ class ValidationTest(unittest.TestCase):
         self.assertIn(', gcClaim(s.at.get(1), "lost") }', text)
         self.assertIn("action step6 = retire\n", text)
         self.assertIn("s.comp.pc == RIdle", text)
+        # Every compared state must also keep the model's invariants.
+        self.assertIn("s.late == Set(), Safety }", text)
         # The diagnosis of a failure at step 4: the first three steps, then
         # the state after them as an expectation.
         short = spectrace.lifecycle_module(self.trace(), "trace_x", upto=3)
@@ -197,6 +199,12 @@ class ValidationTest(unittest.TestCase):
                     dict(base, steps=[{"name": "gcClaim", "outcome": "ok", "state": deleting}])):
             with self.assertRaises(spectrace.TraceError):
                 spectrace.check_recorded(path, bad)
+        for bad_state in (dict(state, generation="s.generation"), dict(state, arch={}), dict(state, comp={"pc": "RSelected"})):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(path, dict(base, steps=[{"name": "archLoad", "who": 1, "outcome": "ok", "state": bad_state}]))
+        # A step without an outcome cannot be one that a timeout failed.
+        with self.assertRaises(spectrace.TraceError):
+            spectrace.check_recorded(path, dict(base, steps=[{"name": "retire", "outcome": "fail"}] + good["steps"]))
         # Calls that one timeout failed share the state after the last.
         spectrace.check_recorded(path, dict(base, steps=[{"name": "archRecord", "who": 1, "outcome": "fail"}] + good["steps"]))
 

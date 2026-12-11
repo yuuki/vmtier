@@ -54,7 +54,8 @@ CODE_PARAMS = ("NUM_WINDOWS", "BATCH", "TARGET")
 # `validate` checks a recorded trace against.
 LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONSUME_PENDING", "CHECK_GENERATION", "CLAIM_MARKS",
                       "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
-                      "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS")
+                      "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS",
+                      "BACKFILL_KEEPS_STORED")
 # The processes that only some instances of the model have. A recorded run
 # may hold their steps, so `validate` checks it against a model with both.
 PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
@@ -329,6 +330,10 @@ def lifecycle_expectation(state: dict) -> str:
         if rep.get("pc") == "RSelected":
             parts.append(f"sourceKey(s.{name}) == Set({rep.get('next', 0)})")
     parts.append(f"s.late == {quint_set(state.get('late', []))}")
+    # The recorded run may be longer and wider than any instance that TLC
+    # checked: the model's invariants must hold in every state of it, the
+    # history variables of the step properties among them.
+    parts.append("Safety")
     return "and { " + ", ".join(parts) + " }"
 
 
@@ -459,12 +464,21 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
         state = step.get("state")
         if state is None:
             # Several calls that one timeout failed share the state after the last.
-            if i < len(trace["steps"]) and step.get("outcome") == "fail":
+            if i < len(trace["steps"]) and step.get("outcome") == "fail" and step["name"] not in NO_OUTCOME:
                 continue
             raise TraceError(f"{path}: step {i} has no observed state")
         missing = [f for f in STATE_FIELDS if f not in state]
         if missing or "pc" not in state["gc"]:
             raise TraceError(f"{path}: the state of step {i} lacks {', '.join(missing) or 'gc.pc'}")
+        # A value that is not a number would be copied into the model's text.
+        for field in ("generation", "coverage", "start"):
+            if type(state[field]) is not int:
+                raise TraceError(f"{path}: step {i}: {field} is not a number")
+        if not state["arch"]:
+            raise TraceError(f"{path}: step {i} names no archiver, so none would be compared")
+        for name in ("comp", "bf"):
+            if "pc" not in state[name] or (state[name]["pc"] == "RSelected" and type(state[name].get("next")) is not int):
+                raise TraceError(f"{path}: step {i}: {name} lacks its pc or the key that it reads next")
         ordered = sorted(k for group in state["order"] for k in group)
         if ordered != sorted(int(k) for k in state["ledger"]):
             raise TraceError(f"{path}: step {i} orders the keys {ordered}, but the ledger holds {sorted(state['ledger'])}")
