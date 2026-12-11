@@ -907,6 +907,14 @@ module lifecycle {
       bfCommit("lost"),
       all { s.lost.size() > 0, bfLoad(lo, hi, "ok") },
     },
+    // The collector, when a retired or superseded key waits for it.
+    nondet t = 0.to(s.seq).oneOf()
+    any {
+      all { KEYS.exists(k => s.ledger.get(k) == Retired), gcClaim(t, "ok") },
+      gcDelete("ok"), gcForget("ok"), gcDefer("ok"),
+    },
+    // A retirement under a pass that has selected its sources and read none.
+    all { s.comp.pc == RSelected, s.comp.n == 0, retire },
   }
 
   action sampleStep = any { step, progress, progress, progress }
@@ -1229,11 +1237,11 @@ module lifecycle_retire_unrecorded {
 
 // Compaction as implemented: two windows that one pass merges into one span,
 // against the archiver, Cold retention and the collector. Three attempts (two
-// publications and one compaction, or a retry instead), one fault, one crash,
-// one claim.
+// publications and one compaction, or a retry instead), two faults, one
+// crash, one claim.
 module lifecycle_compact {
   import lifecycle(
-    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
+    ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
@@ -1242,10 +1250,10 @@ module lifecycle_compact {
 }
 
 // Backfill as implemented: one window, one late sample, three attempts (the
-// publication, a backfill and a retry), one fault, one crash, one claim.
+// publication, a backfill and a retry), two faults, one crash, one claim.
 module lifecycle_backfill {
   import lifecycle(
-    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
+    ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = true, RETAIN = true, TARGET = 2, MAX_LATE = 1,
     RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
