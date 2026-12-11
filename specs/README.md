@@ -36,7 +36,9 @@ start, the published windows with their keys, the object ledger, an open
 retirement transaction), the object store, the cache, a collector's claimed
 key, the gateway clock `now` and the catalog clock `now + skew`, and per query
 its range, begin time, deadline, plan and the objects read so far. Steps:
-publication; a retirement's begin and commit; settling a retired key; the
+publication; a retirement's begin and commit; a compaction's or a manual
+backfill's begin and commit (one replacement transaction, ADR 0015 and
+ADR 0023); settling a retired key; the
 collector's claim, delete, forget and abandon; a query's begin, plan (one step,
 or two reads without a snapshot), object reads, success and timeout; the clock
 ticks, catalog clock jumps, catalog outages, storage faults and cache
@@ -201,6 +203,8 @@ executions of 40 steps each):
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
 | `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |
 | `coldread_compact_record_before_commit` `PlanObjectsReadable` | violation | | | counterexample (101,687 distinct states): aging superseded keys before commit breaks pre-compaction readers |
+| `coldread_backfill_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 32,212,343 distinct states, no violation |
+| `coldread_backfill_record_before_commit` `PlanObjectsReadable` | violation | | | counterexample (116,876 distinct states): aging superseded keys before commit breaks readers of the replaced window |
 | `coldread_clock_jump` `Safety` | pass | | | 10,777,645 distinct states, no violation |
 | `coldread_clock_jump` `PlanObjectsReadable` | violation | | | counterexample (see below) |
 | `coldread_clock_jump_within_margin` `PlanObjectsReadable` | pass | | | 5,262,546 distinct states, no violation |

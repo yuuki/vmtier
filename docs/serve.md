@@ -317,7 +317,8 @@ Cold retention retires a compacted span only once its entire interval ends at or
 before the retention boundary.
 vmtier does not enforce ingestion lateness or shorten Hot retention. Expired source
 history, late writes into published windows, backfill, and deletion are not repaired
-automatically. Missing required Cold coverage makes the relevant query fail.
+automatically. An administrator can add late samples that Hot still holds with
+[`vmtier backfill`](operations.md#manual-backfill). Missing required Cold coverage makes the relevant query fail.
 
 ## Query work admission
 

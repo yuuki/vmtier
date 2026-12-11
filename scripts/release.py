@@ -1007,6 +1007,13 @@ def smoke(args):
         compacted = json.loads(run([binary, 'compact', '-config', tmp / 'grown.json', '-window', '2h', '-min-age', '0s'], capture=True))
         if compacted.get('spans') != 0 or compacted.get('replaced_windows') != 0:
             raise ReleaseError(f'unexpected compact result on empty catalog {compacted}')
+        # Nothing is published yet: backfill prints an empty result and refuses the range.
+        refused = subprocess.run([str(binary), 'backfill', '-config', str(tmp / 'grown.json'), '-tenant', '1:2',
+                                  '-start', '3600000', '-end', '7200000'],
+                                 check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if refused.returncode == 0 or 'outside the published range' not in refused.stderr \
+                or json.loads(refused.stdout).get('replaced_windows') != 0:
+            raise ReleaseError(f'unexpected backfill result on empty catalog: {refused.stdout} {refused.stderr}')
         if args.install_to:
             target = Path(args.install_to)
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/yuuki/vmtier/internal/pack"
@@ -33,6 +34,36 @@ type Compaction struct {
 // object ledger; superseded keys enter the ledger as retired.
 type Compactor interface {
 	CompactWindows(ctx context.Context, c Compaction) (uint64, error)
+}
+
+// Backfill replaces one stored window or compacted span [Start, End) of one
+// configured stream with Packs, which hold every sample of the stored window
+// and the samples that an administrator added to the source afterwards (ADR
+// 0023). ExpectedDigest is the stored digest of that window; a concurrent
+// retirement, compaction or backfill fails with ErrConflict. The bounds of the
+// window, the coverage and the other windows do not change, and the
+// superseded pack object keys move to the object ledger as retired for
+// deferred deletion.
+type Backfill struct {
+	Tenant         string    `json:"tenant"`
+	SourceID       string    `json:"source_id"`
+	Start          int64     `json:"start_ms"`
+	End            int64     `json:"end_ms"`
+	ExpectedDigest string    `json:"expected_digest"`
+	Packs          []PackRef `json:"packs"`
+}
+
+// Backfiller atomically replaces one published window with packs that hold
+// its samples and added ones. Every new pack's keys must already be recorded
+// as pending in the object ledger; superseded keys enter the ledger as
+// retired. The caller must have verified that the new packs hold every sample
+// of the replaced window.
+type Backfiller interface {
+	BackfillWindow(ctx context.Context, b Backfill) (uint64, error)
+}
+
+func (b Backfill) compaction() Compaction {
+	return Compaction{Tenant: b.Tenant, SourceID: b.SourceID, Start: b.Start, End: b.End, ExpectedDigests: []string{b.ExpectedDigest}, Packs: b.Packs}
 }
 
 // PublicationDigest computes the canonical digest of a valid single or
@@ -137,3 +168,28 @@ func checkCompactionMatch(existing []compactedSourceWindow, comp Compaction, new
 	}
 	return false, nil
 }
+
+// checkBackfillMatch verifies that existing is exactly one stored window with
+// the bounds of comp, and either already holds the new packs (replayed=true)
+// or still has the expected digest. A window that a compaction merged into a
+// wider span, or that retention retired, is a conflict.
+func checkBackfillMatch(existing []compactedSourceWindow, comp Compaction, newDigest string) (bool, error) {
+	if len(comp.Packs) == 0 {
+		// A backfill adds samples, so its result always holds a pack.
+		return false, errors.New("backfill replacement holds no packs")
+	}
+	if len(existing) != 1 || existing[0].start != comp.Start || existing[0].end != comp.End {
+		return false, ErrConflict
+	}
+	if existing[0].digest == newDigest {
+		return true, nil
+	}
+	if existing[0].digest != comp.ExpectedDigests[0] {
+		return false, ErrConflict
+	}
+	return false, nil
+}
+
+// replacementMatch decides whether the stored windows of a span allow a
+// replacement, and whether they already are its result.
+type replacementMatch func(existing []compactedSourceWindow, comp Compaction, newDigest string) (bool, error)

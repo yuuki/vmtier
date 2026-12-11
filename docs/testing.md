@@ -179,6 +179,17 @@ Set `GO_BIN` or put Go on `PATH` to record its version.
 - After a clean stop, run `catalog backup` and `verify`. Compact to two-hour
   windows with `compact`, delete the superseded objects, and repeat `verify`,
   the 360 comparisons, and the metadata comparison.
+- After the compaction, write late samples for one tenant to the reference and
+  to Hot, which holds recent data only: a new series, and new timestamps of a
+  stored series, across a compacted span and a window. Repeat `backfill
+  -dry-run` until Hot serves all of them to the export, then run `backfill`.
+  Require the two replacements with the stored bounds, unchanged coverage and
+  an unchanged other tenant, the superseded keys in the retired ledger, and,
+  after those objects are removed, a passing `verify`, exact comparisons
+  through the Cold-only frontend (which prove that Cold holds the added
+  samples and kept the stored ones) and through the tiered frontend. A second
+  run must write nothing, and a run after Hot received another value for a
+  stored sample must fail and leave the catalog unchanged.
 - Require zero conditional-request rejections, at least one removed ETag, and
   valid Content-MD5 on every PUT in the S3 proxy counters. Validate each MD5 against
   its request body.
@@ -485,6 +496,32 @@ VMTIER_INDEX_MEASUREMENT_REPORT=$PWD/docs/results/selective-index/measurement.js
 
 See the [selective index report](selective-index-validation.md) for the
 recorded results and their limits.
+
+## Manual backfill
+
+The [manual backfill](operations.md#manual-backfill) is covered by Go tests, by
+the formal models, and by the last step of the [service suite](#service-suite-checks)
+against stock VM.
+
+- `internal/archive/backfill_test.go` runs the command's pipeline against a
+  source whose samples change between passes: added samples and series reach
+  Cold and nothing else changes; a run without new samples, and a dry run,
+  write nothing; a source that serves another value for a stored sample is
+  refused, and a second row that the deduplicator drops is ignored; every
+  stored sample is checked in the read-back packs apart from the merge; a source that lost a series does not remove it from Cold; a failure
+  before the commit leaves the window and only recorded orphans; a compacted
+  span is replaced whole and a range that cuts it is refused; ranges outside
+  the published windows, windows that Hot no longer holds and the sample limit
+  are refused.
+- `internal/catalog/backfill_test.go` checks the replacement transaction on
+  SQLite and, with `VMTIER_TEST_POSTGRES_DSN`, on PostgreSQL: unrecorded keys,
+  a stale digest, a range that is not one stored window, the idempotent
+  replay, the retired ledger records, unchanged coverage, and PostgreSQL's
+  lease requirement and fencing.
+- `cmd/vmtier/backfill_test.go` runs the command on a SQLite catalog.
+- `make test-tla` checks `VmtierPublication_Backfill*.cfg` (a base window, and
+  a compacted span with a witness that the span is reached), and `make
+  test-quint` the `coldread_backfill_*` modules.
 
 ## Natural Hot retention transition
 

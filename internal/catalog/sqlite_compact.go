@@ -9,12 +9,24 @@ import (
 )
 
 var _ Compactor = (*SQLite)(nil)
+var _ Backfiller = (*SQLite)(nil)
 
 // CompactWindows atomically replaces contiguous stored windows in [c.Start,
 // c.End) with a single compacted span referencing c.Packs. New pack keys must
 // be pending in the object ledger and are consumed; superseded pack keys move
 // to the ledger as retired for deferred deletion after MinRetiredObjectAge.
 func (s *SQLite) CompactWindows(ctx context.Context, c Compaction) (uint64, error) {
+	return s.replaceWindows(ctx, c, checkCompactionMatch)
+}
+
+// BackfillWindow atomically replaces the stored window [b.Start, b.End) with
+// b.Packs. It consumes the new pending keys and retires the superseded ones
+// exactly as CompactWindows does.
+func (s *SQLite) BackfillWindow(ctx context.Context, b Backfill) (uint64, error) {
+	return s.replaceWindows(ctx, b.compaction(), checkBackfillMatch)
+}
+
+func (s *SQLite) replaceWindows(ctx context.Context, c Compaction, match replacementMatch) (uint64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -34,7 +46,7 @@ func (s *SQLite) CompactWindows(ctx context.Context, c Compaction) (uint64, erro
 	if err != nil {
 		return 0, err
 	}
-	replayed, err := checkCompactionMatch(existing, c, newDigest)
+	replayed, err := match(existing, c, newDigest)
 	if err != nil {
 		return 0, err
 	}
