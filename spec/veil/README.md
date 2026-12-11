@@ -144,8 +144,11 @@ Left out:
   (`lifecycle_impl`): every switch is true. The two variants below remove one
   mechanism each.
 - Everything that the Quint model leaves out: empty windows as a special
-  case, several packs per window, multipart uploads, compaction, backfill,
-  the lease and readers.
+  case, several packs per window, multipart uploads, the lease and readers.
+- Compaction and backfill, which the Quint model has since
+  [ADR 0025](../../docs/adr/0025-compaction-and-backfill-in-the-lifecycle-model.md):
+  this model has neither, and its invariant has no clause for
+  `WindowsAppendOnly` or `ReplacementsKeepSamples`.
 
 One restriction is kept because safety needs it: an attempt sends the PUT of
 a key once (`sent`). The Quint model has the same restriction in its program

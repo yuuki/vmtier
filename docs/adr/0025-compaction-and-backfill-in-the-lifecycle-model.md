@@ -41,8 +41,12 @@ catalog, and both processes run on it.
   no replacement loses a stored sample. The TLA+ model gives a replaced
   window and its replacement the same content and cannot state it. The Quint
   model has one late sample for each base window, which is enough to tell a
-  compaction that commits a plan built from a superseded source window. The
-  Go tests compare every sample of the packs before and after each step.
+  compaction that commits a plan built from a superseded source window, and
+  in one instance (`lifecycle_backfill_span`) a backfill that drops the late
+  sample that its window held. In the instances without a late sample the
+  invariant says nothing. The Go tests compare the series, the timestamp and
+  the value of every sample of the packs before and after each step, on a
+  fixture of one series.
 - **`GenerationCounts` as an equality.** The generation is the number of
   published base windows plus the number of committed replacements. The TLA+
   model has a lower bound when compaction runs.
@@ -52,19 +56,34 @@ catalog, and both processes run on it.
   accepts one never runs on this path. What the model checks about a lost
   reply is that the replacement counts once and that the next pass finds
   nothing to do.
-- **Biased sampling for traces.** `sampleStep` chooses a call that succeeds
-  three times as often as `step` does. The kept traces and the fresh traces of
+- **Biased sampling for traces.** `sampleStep` takes seven steps in eight
+  from a list of calls that succeed and a few chosen faults. The kept traces and the fresh traces of
   the three new instances are sampled with it, because 200,000 uniform samples
   did not reach a compaction. Every execution of `sampleStep` is an execution
   of `step`; TLC checks `step`.
-- **The code side.** The compactor and the backfiller run in the simulation
-  for the even seeds. Production code is unchanged.
+- **The code side.** Every seed of the simulation has a second run with the
+  compactor and the backfiller; the first run is the one that the seed had
+  before. Production code is unchanged.
+- **One file, checked module by module.** The instances stay in
+  `specs/lifecycle.qnt`. `scripts/quint.py` runs each check on a copy of the
+  file with the modules of its instance only: with all instances in the file
+  Quint needed 54 seconds before a check of nine states and 12 without the
+  others, and the CI job passed its limit of 45 minutes. The step groups of
+  the two processes are guarded by their constants, so that an instance
+  without them does not pay for them in TLC.
+- **Witnesses by their kept traces.** A witness on TLC costs a search of
+  nearly the whole instance. A claim that a situation is reachable needs one
+  execution: `scripts/quint.py` lets Quint run the kept trace of a witness as
+  an execution of its instance and requires the final state to be the
+  situation. The witnesses that this change adds are checked that way; the
+  ones that existed stay on TLC. The CI job then takes 24 of its 45 minutes.
 
 ## Alternatives
 
 | Alternative | Reason not selected |
 | --- | --- |
-| One larger `lifecycle_impl` with both processes | It has 8.8 million states already; the four new instances have between 0.6 and 2.2 million each |
+| One larger `lifecycle_impl` with both processes | It has 8.8 million states already; the six new instances have between 28,000 and 2.2 million each |
+| A second model file for the new instances | The CI job is a matrix over the model files in the workflow, and a change must not edit the workflows to be accepted; one file, checked module by module, needs no such edit |
 | A sibling model file for replacements | The upload steps, the ledger and the collector would be stated twice; the switches keep one statement |
 | Check `WindowsAppendOnly` as a temporal property | `scripts/quint.py` and the route from Quint to TLC check invariants; the history variable gives the same statement without a second route |
 | Kept traces from TLC's counterexamples | Quint 0.35 writes no trace file for a counterexample of TLC; the simulator does |
@@ -75,7 +94,7 @@ catalog, and both processes run on it.
 
 A change to `CompactWindows`, `BackfillWindow`, the compactor or the
 backfiller that breaks a life-cycle property fails a named check, as a change
-to the archiver does. Seven mutants of that code are in `specs/mutants.json`.
+to the archiver does. Thirteen mutants of that code are in `specs/mutants.json`.
 The first run of them found that the regenerated kept traces no longer
 detected an older mutant; the situation is now a witness of the model.
 

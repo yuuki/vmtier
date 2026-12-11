@@ -80,8 +80,11 @@ on the catalog or the store (the header of the model lists them), each with an
 outcome (success, failure, a lost reply, a damaged upload), a crash of each
 process, and an administrator's late write to the source. Compaction and
 backfill run in separate small instances (`lifecycle_compact`,
-`lifecycle_backfill`, `lifecycle_replace`), so that the main instance keeps
-its size. `WindowsAppendOnly`, a property of steps, is an invariant over a
+`lifecycle_compact_two_faults`, `lifecycle_compact_three`,
+`lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
+the main instance keeps its size. `make test-quint` runs each check on a copy
+of the file with the modules of its instance only, and checks the witnesses
+of these instances by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
 history variable here; the model says why it is as strong. Unlike the other
 models, this one is also a test model: `scripts/spectrace.py` turns its traces
 into schedules that `TestLifecycleTraces` replays against the code.
