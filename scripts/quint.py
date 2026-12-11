@@ -97,13 +97,13 @@ def parse_manifest(data: dict) -> list[Check]:
         backends = tuple(item.get("backends", defaults.get("backends", ["tlc"])))
         if not backends or any(b not in BACKENDS for b in backends):
             raise ValueError(f"{where}: backends must be a nonempty subset of {', '.join(BACKENDS)}")
-        if "trace" in backends and (expect != "reachable" or spec not in KEPT_TRACES or len(props) != 1):
-            raise ValueError(f"{where}: the backend trace is for one reachable property of a model with kept traces")
         if expect != "pass" and "simulate" in backends:
             raise ValueError(f"{where}: random simulation cannot be relied on to find a {expect}")
         spec, main = item.get("spec"), item.get("main")
         if not isinstance(spec, str) or not spec.endswith(".qnt") or not isinstance(main, str):
             raise ValueError(f"{where}: spec must be a .qnt file and main a module name")
+        if "trace" in backends and (expect != "reachable" or spec not in KEPT_TRACES):
+            raise ValueError(f"{where}: the backend trace is for a reachable property of a model with kept traces")
         steps = int(item.get("steps", defaults.get("steps", 10)))
         simulate_steps = int(item.get("simulateSteps", defaults.get("simulateSteps", 40)))
         if steps < 1 or simulate_steps < 1:
