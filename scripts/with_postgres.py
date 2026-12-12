@@ -8,8 +8,9 @@ variable for the command, and removes the server afterwards:
 
   1. with the `initdb` and `pg_ctl` of a local PostgreSQL installation (on
      PATH or under /usr/lib/postgresql), in a temporary directory, listening
-     on a free loopback port with a random password; as root, the server
-     runs as the user `postgres`, because PostgreSQL refuses to run as root;
+     on a Unix socket in that directory only, which no other user can
+     enter; as root, the server runs as the user `postgres`, because
+     PostgreSQL refuses to run as root;
   2. otherwise in a container, when `docker` is there.
 
 Without either the script fails: a check that needs the database must not
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 VARIABLE = "VMTIER_TEST_POSTGRES_DSN"
 IMAGE = "postgres:17"
@@ -78,15 +80,10 @@ def start_local(binaries: pathlib.Path) -> tuple[str, callable]:
     if os.geteuid() == 0:
         shutil.chown(work, "postgres")
     port = free_port()
-    data, log, pwfile = work / "data", work / "server.log", work / "password"
-    # A password, not trust: the port is open to every user of the machine,
-    # and the role is a superuser.
-    password = secrets.token_hex(16)
-    pwfile.write_text(password + "\n")
-    pwfile.chmod(0o600)
-    if os.geteuid() == 0:
-        shutil.chown(pwfile, "postgres")
-    env = dict(os.environ, PGPASSWORD=password)
+    data, log = work / "data", work / "server.log"
+    # No TCP port: the role is a superuser without a password, so the only
+    # way in is the socket in the directory, which mkdtemp made for its
+    # owner alone (and root).
 
     def stop() -> None:
         subprocess.run(as_postgres([str(binaries / "pg_ctl"), "-D", str(data), "-m", "immediate", "-w", "stop"]), capture_output=True)
@@ -94,19 +91,19 @@ def start_local(binaries: pathlib.Path) -> tuple[str, callable]:
 
     try:
         for cmd in (
-            [str(binaries / "initdb"), "-D", str(data), "-U", "vmtier", "--auth=scram-sha-256", f"--pwfile={pwfile}", "-E", "UTF8"],
+            [str(binaries / "initdb"), "-D", str(data), "-U", "vmtier", "--auth=trust", "-E", "UTF8"],
             [str(binaries / "pg_ctl"), "-D", str(data), "-l", str(log), "-w", "-o",
-             f"-p {port} -k {work} -c listen_addresses=127.0.0.1 -c fsync=off", "start"],
-            [str(binaries / "createdb"), "-h", "127.0.0.1", "-p", str(port), "-U", "vmtier", "vmtier_test"],
+             f"-p {port} -k {work} -c listen_addresses='' -c fsync=off", "start"],
+            [str(binaries / "createdb"), "-h", str(work), "-p", str(port), "-U", "vmtier", "vmtier_test"],
         ):
-            proc = subprocess.run(as_postgres(cmd), capture_output=True, text=True, env=env)
+            proc = subprocess.run(as_postgres(cmd), capture_output=True, text=True)
             if proc.returncode != 0:
                 detail = log.read_text()[-2000:] if log.exists() else ""
                 raise SetupError(f"{pathlib.Path(cmd[0]).name} failed:\n{proc.stdout}{proc.stderr}{detail}")
     except BaseException:
         stop()
         raise
-    return f"postgres://vmtier:{password}@127.0.0.1:{port}/vmtier_test?sslmode=disable", stop
+    return f"postgres://vmtier@/vmtier_test?host={urllib.parse.quote(str(work), safe='/')}&port={port}&sslmode=disable", stop
 
 
 def start_container() -> tuple[str, callable]:

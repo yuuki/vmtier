@@ -936,7 +936,8 @@ were found on the way:
   - `scripts/properties.py` accepted S-LEASE-1 with an instance that has no
     lease; it now requires one with the lease.
   - The temporary PostgreSQL server had trust authentication on the loopback
-    interface, and a terminated run left it behind.
+    interface, and a terminated run left it behind. It now listens on a
+    Unix socket in a private directory only.
   - Two checks of `make test-quint` that start at the same time could both
     fail to create Apalache's output directory (a failed CI job showed it);
     the script creates it first.

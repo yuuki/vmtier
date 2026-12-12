@@ -79,7 +79,7 @@ no lease.
   report the skip). `scripts/with_postgres.py` runs a command with the
   variable: it starts a temporary server from a local installation, or a
   container, when the variable is not set, and fails when it can do neither.
-  The server has a random password and is removed also when the script is
+  The server listens on a Unix socket in a private directory only and is removed also when the script is
   terminated. `make test-mbt`, `make test-dst`, `make test-trace-validation`
   and `make test-mutation` use it, so `make verify` checks the lease or
   fails; the CI job that has no database service relies on the PostgreSQL
