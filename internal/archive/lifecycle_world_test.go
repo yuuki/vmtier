@@ -31,7 +31,8 @@ import (
 // The tests in this file and in lifecycle_mbt_test.go, lifecycle_dst_test.go
 // run the archiver, the collector, Cold retention, the compactor and the
 // backfiller of this package against a real SQLite catalog and a real
-// directory store, one call at a time, in the vocabulary of
+// directory store (or an S3 endpoint in memory, or a real PostgreSQL catalog
+// with the archiver lease), one call at a time, in the vocabulary of
 // specs/lifecycle.qnt. docs/verification.md describes them.
 
 // Property identifiers of specs/properties.json. A failure names the
@@ -42,6 +43,8 @@ const (
 	propStoredObjectsAccounted       = "S-OBJ-3 StoredObjectsAccounted"
 	propMonotoneFencing              = "S-LEASE-1 MonotoneFencing"
 	propTokensUnique                 = "S-LEASE-2 TokensUnique"
+	propCommitsUnderLease            = "S-LEASE-3 CommitsUnderLease"
+	propLeaseExclusive               = "S-LEASE-4 LeaseExclusive"
 	propMultipartUploadsAccounted    = "S-OBJ-5 MultipartUploadsAccounted"
 	propCollectedUploadsLeaveNothing = "S-OBJ-6 CollectedUploadsLeaveNothing"
 	propCollectorSparesPublished     = "S-GC-1 CollectorSparesPublished"
@@ -267,6 +270,16 @@ type lifecycleWorld struct {
 	// that the pass of each task runs under.
 	leases    map[int]catalog.Lease
 	passLease map[string]int
+	// draining holds the processes whose renewal failed: such a process
+	// starts no pass, keeps its lease and releases it when its passes have
+	// ended (runArchiveLeadership).
+	draining map[int]bool
+	// passProcess is the archiver process whose lease the pass of a task
+	// runs under.
+	passProcess map[string]int
+	// drainedReleases counts the releases of a live lease by a process
+	// that drained.
+	drainedReleases int
 	// passOwner is the archiver process whose lease the compactor's pass
 	// runs under.
 	passOwner int
@@ -292,6 +305,10 @@ const lifecyclePostgresDSN = "VMTIER_TEST_POSTGRES_DSN"
 // lifecycleLeaseTTL is the lease's time to live on the database's real
 // clock. No test runs that long: a lease expires only when a step says so.
 const lifecycleLeaseTTL = time.Hour
+
+// lifecycleLeaseSlack is the real time that may pass between a lease call
+// and the test's read of the expiry.
+const lifecycleLeaseSlack = 5 * time.Minute
 
 var lifecycleSchemas int
 
@@ -347,9 +364,10 @@ func fillerJob(i int) string {
 	return b.String()
 }
 
-// newLifecycleWorld makes the world of a run. With multipart, the store is an
-// S3 endpoint in memory, and every process has a real S3 client. It must run
-// inside a synctest bubble.
+// newLifecycleWorld makes the world of a run. With the kind worldS3, the
+// store is an S3 endpoint in memory, and every process has a real S3 client;
+// with worldPostgres, the catalog is a real PostgreSQL catalog with the
+// archiver lease. It must run inside a synctest bubble.
 func newLifecycleWorld(t *testing.T, windows, batch int, kind string) *lifecycleWorld {
 	t.Helper()
 	multipart := kind == worldS3
@@ -416,7 +434,7 @@ func newLifecycleWorld(t *testing.T, windows, batch int, kind string) *lifecycle
 		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
 		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{}, attemptWindow: map[int]int{},
 		parts: map[string][]byte{}, packs: map[[2]string][]coldSample{}, sums: map[string]storedSum{},
-		pg: pg, schema: schema, leases: map[int]catalog.Lease{}, passLease: map[string]int{}, tokenOwner: map[uint64]string{},
+		pg: pg, schema: schema, leases: map[int]catalog.Lease{}, passLease: map[string]int{}, draining: map[int]bool{}, passProcess: map[string]int{}, tokenOwner: map[uint64]string{},
 	}
 	if pg != nil {
 		w.admin = ledger
@@ -453,6 +471,9 @@ func newLifecyclePostgres(t *testing.T, cfg Config, blobDir string) (*catalog.Po
 		t.Fatal(err)
 	}
 	admin.SetMaxOpenConns(1)
+	// Also when the setup fails: an open handle keeps a goroutine that the
+	// bubble of the test would wait for.
+	t.Cleanup(func() { _ = admin.Close() })
 	if _, err := admin.ExecContext(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE; CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create the schema of the test in PostgreSQL: %v", err)
 	}
@@ -465,19 +486,19 @@ func newLifecyclePostgres(t *testing.T, cfg Config, blobDir string) (*catalog.Po
 
 // catalogOf returns the view of the catalog for a task. With the lease it
 // carries the lease of archiver process a (Postgres.Fenced), which is what a
-// leader gives its archive work; a process without a lease gets a view that
-// refuses to publish.
+// leader gives its archive work. Only a process that holds a lease starts a
+// pass (startArchiver, startCompactor).
 func (w *lifecycleWorld) catalogOf(task string, a int) *simtest.Catalog {
 	if w.pg == nil {
 		return w.sim.Catalog(task, w.repo)
 	}
 	lease, held := w.leases[a]
-	w.passLease[task] = int(lease.Token)
+	w.passLease[task], w.passProcess[task] = int(lease.Token), a
 	if task == compactorTask {
 		w.passOwner = a
 	}
 	if !held {
-		return w.sim.Catalog(task, w.pg)
+		w.t.Fatalf("%s starts a pass, and archiver %d holds no lease", task, a)
 	}
 	return w.sim.Catalog(task, w.pg.Fenced(lease))
 }
@@ -508,6 +529,59 @@ func (w *lifecycleWorld) leaseRow() *lifecycleLease {
 	return out
 }
 
+// leaseExpiry reads the expiry of the lease row and the time that is left
+// until it on the database's clock.
+func (w *lifecycleWorld) leaseExpiry() (time.Time, time.Duration) {
+	var expires time.Time
+	var left float64
+	if err := w.admin.QueryRowContext(context.Background(), `SELECT expires_at, extract(epoch FROM expires_at - clock_timestamp()) FROM archive_lease WHERE singleton = 1`).Scan(&expires, &left); err != nil {
+		w.t.Fatal(err)
+	}
+	return expires, time.Duration(left * float64(time.Second))
+}
+
+// leaseReference compares one lease call that met no injected fault with
+// what the model's step gives: the error, the row afterwards, and the time
+// to live, which the model does not have. A granted or renewed lease lives
+// for the time asked; the retry of a live owner does not extend it.
+func (w *lifecycleWorld) leaseReference(step simtest.TraceStep, err error, held, got catalog.Lease, before, after lifecycleLease, expiredBefore time.Time) *violation {
+	a := step.Who
+	expires, left := w.leaseExpiry()
+	fresh := left > lifecycleLeaseTTL-lifecycleLeaseSlack && left <= lifecycleLeaseTTL
+	switch step.Name {
+	case "leaseAcquire":
+		refused := before.Live && before.Owner != a
+		switch {
+		case refused && (!errors.Is(err, catalog.ErrLeaseHeld) || after != before):
+			return violates(propLifecycleRefinement, "leaseAcquire of archiver %d against the live lease %+v returned %v and left %+v", a, before, err, after)
+		case refused:
+		case err != nil:
+			return violates(propLifecycleRefinement, "leaseAcquire of archiver %d against %+v failed: %v", a, before, err)
+		case before.Live && (after != before || int(got.Token) != before.Token || !expires.Equal(expiredBefore)):
+			return violates(propLifecycleRefinement, "leaseAcquire of archiver %d, which held %+v, returned %+v and left %+v with the expiry %s (before: %s)", a, before, got, after, expires, expiredBefore)
+		case !before.Live && (after != lifecycleLease{Owner: a, Token: before.Token + 1, Live: true} || int(got.Token) != after.Token || !fresh):
+			return violates(propLifecycleRefinement, "leaseAcquire of archiver %d against %+v returned %+v and left %+v with %s to live", a, before, got, after, left)
+		}
+	case "leaseRenew":
+		valid := before.Live && before.Owner == a && before.Token == int(held.Token)
+		switch {
+		case !valid && (!errors.Is(err, catalog.ErrLeaseLost) || after != before):
+			return violates(propLifecycleRefinement, "leaseRenew of archiver %d with the token %d against %+v returned %v and left %+v", a, held.Token, before, err, after)
+		case valid && (err != nil || after != before || got.Token != held.Token || !fresh || !expires.After(expiredBefore)):
+			return violates(propLifecycleRefinement, "leaseRenew of archiver %d with the token %d returned %+v, %v and left %+v with %s to live", a, held.Token, got, err, after, left)
+		}
+	case "leaseRelease":
+		mine := before.Token == int(held.Token) && (before.Owner == a || before.Owner == 0)
+		switch {
+		case !mine && (!errors.Is(err, catalog.ErrLeaseLost) || after != before):
+			return violates(propLifecycleRefinement, "leaseRelease of archiver %d with the token %d against %+v returned %v and left %+v", a, held.Token, before, err, after)
+		case mine && (err != nil || after != lifecycleLease{Token: before.Token}):
+			return violates(propLifecycleRefinement, "leaseRelease of archiver %d with the token %d against %+v returned %v and left %+v", a, held.Token, before, err, after)
+		}
+	}
+	return nil
+}
+
 // leaseStep makes the one call of a lease step as a task of its own.
 func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outcome) *violation {
 	a, task := step.Who, leaseTask(step.Who)
@@ -517,6 +591,8 @@ func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outco
 	leases := w.sim.Leases(task, w.pg)
 	held, holds := w.leases[a]
 	var got catalog.Lease
+	before := w.leaseRow()
+	expiredBefore, _ := w.leaseExpiry()
 	// A process acquires and releases only when its archive work has
 	// drained (runArchiveLeadership).
 	if step.Name != "leaseRenew" && !w.drained(a) {
@@ -535,6 +611,9 @@ func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outco
 		if !holds {
 			return violates(propLifecycleRefinement, "%s: archiver %d holds no token", step.Name, a)
 		}
+		if step.Name == "leaseRenew" && w.draining[a] {
+			return violates(propLifecycleRefinement, "leaseRenew: archiver %d drains after a failed renewal", a)
+		}
 		w.sim.Go(task, func() (err error) {
 			if step.Name == "leaseRenew" {
 				got, err = leases.RenewLease(context.Background(), held, lifecycleLeaseTTL)
@@ -547,12 +626,45 @@ func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outco
 	if w.sim.Running(task) {
 		return violates(propLifecycleRefinement, "step %s: the lease call did not return", step)
 	}
+	after := w.leaseRow()
+	// S-LEASE-2, on the row: also the token of an acquisition whose reply
+	// was lost belongs to one owner.
+	if after.Owner != 0 {
+		if owner, seen := w.tokenOwner[uint64(after.Token)]; seen && owner != leaseOwner(after.Owner) {
+			return violates(propTokensUnique, "the token %d is in the row for %s and was handed to %s", after.Token, leaseOwner(after.Owner), owner)
+		}
+		w.tokenOwner[uint64(after.Token)] = leaseOwner(after.Owner)
+	}
+	// S-LEASE-4: a live lease ends only by its owner's release (the expiry
+	// is a step of its own), and a lease that ended becomes live only with
+	// a newer token.
+	released := *after == lifecycleLease{Token: before.Token} && before.Owner == a
+	if before.Live && *after != *before && !released {
+		return violates(propLeaseExclusive, "%s of archiver %d changed the live lease %+v to %+v", step.Name, a, *before, *after)
+	}
+	if !before.Live && after.Live && after.Token <= before.Token {
+		return violates(propLeaseExclusive, "%s of archiver %d made the ended lease %+v live as %+v", step.Name, a, *before, *after)
+	}
+	if outcome == simtest.OK {
+		if v := w.leaseReference(step, op.Err, held, got, *before, *after, expiredBefore); v != nil {
+			return v
+		}
+	}
 	switch {
 	case step.Name == "leaseRelease":
+		// A process that drained after a failed renewal gave up a lease
+		// that was still its own.
+		if w.draining[a] && before.Live && before.Owner == a && !after.Live {
+			w.drainedReleases++
+		}
 		delete(w.leases, a)
+		delete(w.draining, a)
+	case op.Err != nil && step.Name == "leaseRenew":
+		// After a refused or failed renewal, or one whose reply was lost,
+		// the process drains: it keeps its lease until it releases it.
+		w.draining[a] = true
 	case op.Err != nil:
-		// A refused or failed acquisition gives no token; after a refused
-		// or failed renewal the process gives its token up.
+		// A refused or failed acquisition gives no token.
 		delete(w.leases, a)
 	default:
 		if got.Owner != leaseOwner(a) || got.Token == 0 {
@@ -917,8 +1029,8 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 		return violates(propLifecycleRefinement, "archLoad: archiver %d still runs its previous pass and waits at %s", a, w.stepNameOf(w.sim.Pending(name)))
 	}
 	arch := w.archivers[a]
-	if _, held := w.leases[a]; w.pg != nil && !held {
-		return violates(propLifecycleRefinement, "archLoad: archiver %d holds no lease", a)
+	if _, held := w.leases[a]; w.pg != nil && (!held || w.draining[a]) {
+		return violates(propLifecycleRefinement, "archLoad: archiver %d holds no lease, or drains", a)
 	}
 	if arch == nil || w.pg != nil {
 		// A new process: it keeps nothing of the one that crashed. With the
@@ -939,8 +1051,8 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 // startCompactor starts a compaction pass of at most one span. Every window
 // is old enough to compact.
 func (w *lifecycleWorld) startCompactor(who int) *violation {
-	if _, held := w.leases[who]; w.pg != nil && !held {
-		return violates(propLifecycleRefinement, "compLoad: archiver %d holds no lease for the pass", who)
+	if _, held := w.leases[who]; w.pg != nil && (!held || w.draining[who]) {
+		return violates(propLifecycleRefinement, "compLoad: archiver %d holds no lease for the pass, or drains", who)
 	}
 	if w.sim.Running(compactorTask) {
 		return violates(propLifecycleRefinement, "compLoad: the compactor still runs its previous pass and waits at %s", w.stepNameOf(w.sim.Pending(compactorTask)))
@@ -1156,6 +1268,12 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 			token := w.passLease[task]
 			if token < w.maxToken {
 				return violates(propMonotoneFencing, "%s committed with the token %d after a commit with the token %d", task, token, w.maxToken)
+			}
+			// S-LEASE-3: the commit happened while the row was live and
+			// named the process and the token of the pass. No call ran
+			// between the commit and this read of the row.
+			if row := w.leaseRow(); !row.Live || row.Owner != w.passProcess[task] || row.Token != token {
+				return violates(propCommitsUnderLease, "%s of archiver %d committed with the token %d while the lease was %+v", task, w.passProcess[task], token, *row)
 			}
 			w.maxToken = token
 		}

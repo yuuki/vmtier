@@ -50,6 +50,11 @@ func TestLifecycleTraces(t *testing.T) {
 			}
 			replayed++
 			t.Run(filepath.Base(file), func(t *testing.T) {
+				// The skip of a trace with the lease must be the subtest's:
+				// a skip inside the bubble reports the subtest as passed.
+				if trace.Params["LEASE"] == 1 && os.Getenv(lifecyclePostgresDSN) == "" {
+					t.Skip("set " + lifecyclePostgresDSN + " to a disposable PostgreSQL database (make verify starts one)")
+				}
 				synctest.Test(t, func(t *testing.T) { replayLifecycleTrace(t, file, trace) })
 			})
 		}

@@ -48,6 +48,13 @@ import (
 // that test runs one seed for every lifecycleMultipartShare seeds that
 // VMTIER_DST_SEEDS asks for.
 //
+// TestLifecycleSimulationLease gives a fourth run ("<seed>-lease"): two
+// archiver processes and the compactor on a real PostgreSQL catalog, with
+// the archiver lease. The seed also decides the lease calls and the moment
+// at which the lease expires; these runs have no collector, no retention, no
+// backfill, no crash and no attempt deadline. The test runs one seed for
+// every lifecycleLeaseShare seeds and needs VMTIER_TEST_POSTGRES_DSN.
+//
 // Environment:
 //
 //	VMTIER_DST_SEED    run this one seed
@@ -59,6 +66,8 @@ import (
 //	VMTIER_DST_TRACES  write each run as a trace to this directory, for
 //	                   scripts/spectrace.py validate
 //	VMTIER_VERIFY_ARTIFACTS  keep the trace of a failed run in this directory
+//	VMTIER_TEST_POSTGRES_DSN  a disposable PostgreSQL database for the runs
+//	                   with the lease; without it they are skipped
 
 func envInt(t *testing.T, name string, fallback int) int {
 	t.Helper()
@@ -224,8 +233,8 @@ func TestLifecycleSimulationLease(t *testing.T) {
 	}
 	// The runs must meet what the lease is for: a lease that changes hands,
 	// and a commit that the catalog refuses for the lease alone.
-	if len(seeds) >= 20 && !t.Failed() && (met.takeovers == 0 || met.fenced == 0 || met.commits == 0) {
-		t.Fatalf("%d runs with the lease: %+v; takeovers, fenced and commits must be positive", len(seeds), met)
+	if len(seeds) >= 20 && !t.Failed() && (met.takeovers == 0 || met.fenced == 0 || met.commits == 0 || met.drained == 0) {
+		t.Fatalf("%d runs with the lease: %+v; takeovers, fenced, commits and drained must be positive", len(seeds), met)
 	}
 	t.Logf("%d runs with the lease: %+v", len(seeds), met)
 }
@@ -237,7 +246,8 @@ var lifecycleLeaseRegressionSeeds = []int{}
 
 // leaseStats counts what the lease of a run met before the recovery.
 type leaseStats struct {
-	// takeovers: acquisitions that returned a token above 1.
+	// takeovers: tokens above 1 that an acquisition returned. The same
+	// process may be the one that acquired again.
 	takeovers int
 	// fenced: publications and compactions that the catalog refused with
 	// ErrLeaseLost.
@@ -246,6 +256,8 @@ type leaseStats struct {
 	commits int
 	// held: acquisitions refused because another process held the lease.
 	held int
+	// drained: releases of a live lease by a process whose renewal failed.
+	drained int
 }
 
 func (m *leaseStats) add(o leaseStats) {
@@ -253,6 +265,7 @@ func (m *leaseStats) add(o leaseStats) {
 	m.fenced += o.fenced
 	m.commits += o.commits
 	m.held += o.held
+	m.drained += o.drained
 }
 
 // leaseStats counts what the lease met so far, from the log of the calls.
@@ -273,6 +286,7 @@ func (w *lifecycleWorld) leaseStats() leaseStats {
 			}
 		}
 	}
+	m.drained = w.drainedReleases
 	for token := range w.tokenOwner {
 		if token > 1 {
 			m.takeovers++
@@ -348,7 +362,8 @@ var lifecycleRegressionSeeds = []int{}
 // bytes, times and results, and the same states. Seeds 1 and 33 include
 // timeouts, 14 crashes. Each seed is checked without and with compaction and
 // backfill, and seed 16 also on the S3 endpoint, with 20 steps asked instead
-// of 80 and not under the race detector.
+// of 80 and not under the race detector. With a PostgreSQL database every
+// seed is also checked with the lease.
 func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 	for _, seed := range []uint64{1, 3, 14, 17, 33, 4242, 4, 16, 40} {
 		for _, mode := range lifecycleModes {
@@ -357,6 +372,9 @@ func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 			steps := 80
 			// The run with the lease needs a PostgreSQL database.
 			if mode == modeLease && os.Getenv(lifecyclePostgresDSN) == "" {
+				if seed == 1 {
+					t.Log("the runs with the lease are left out: " + lifecyclePostgresDSN + " is not set")
+				}
 				continue
 			}
 			if mode == modeMultipart {
@@ -797,19 +815,20 @@ func (w *lifecycleWorld) enabledLeaseSteps(state lifecycleState, archivers int) 
 				out = append(out, simtest.TraceStep{Name: "leaseAcquire", Who: a})
 			}
 		default:
-			if state.Coverage < w.windows && w.attempts < maxSimulatedAttempts {
+			if state.Coverage < w.windows && w.attempts < maxSimulatedAttempts && !w.draining[a] {
 				out = append(out, simtest.TraceStep{Name: "archLoad", Who: a}, simtest.TraceStep{Name: "archLoad", Who: a})
 			}
 			// A renewal and a release at one step in four: a lease that
 			// changes hands at every step lets no pass finish.
-			if len(w.steps)%4 == a%4 {
+			if len(w.steps)%4 == a%4 && !w.draining[a] {
 				out = append(out, simtest.TraceStep{Name: "leaseRenew", Who: a})
 			}
 			// A release when no pass under the lease is in flight.
-			if len(w.steps)%4 == (a+2)%4 && w.drained(a) {
+			// A process that drains releases as soon as it can.
+			if (len(w.steps)%4 == (a+2)%4 || w.draining[a]) && w.drained(a) {
 				out = append(out, simtest.TraceStep{Name: "leaseRelease", Who: a})
 			}
-			if compacting == nil && w.compactable(state) {
+			if compacting == nil && w.compactable(state) && !w.draining[a] {
 				out = append(out, simtest.TraceStep{Name: "compLoad", Who: a}, simtest.TraceStep{Name: "compLoad", Who: a})
 			}
 		}
@@ -900,7 +919,7 @@ func (w *lifecycleWorld) recoverySteps(archivers int, replacements bool) func(fu
 			// other process expires, and it acquires a new one.
 			_, holds := w.leases[1]
 			work := state.Coverage < w.windows || (replacements && w.compactable(state))
-			valid := holds && state.Lease != nil && state.Lease.Live && state.Lease.Owner == 1 && state.Lease.Token == state.Held["1"]
+			valid := holds && !w.draining[1] && state.Lease != nil && state.Lease.Live && state.Lease.Owner == 1 && state.Lease.Token == state.Held["1"]
 			switch {
 			case w.pg != nil && work && !valid:
 				next := simtest.TraceStep{Name: "leaseAcquire", Who: 1, Outcome: ok}
