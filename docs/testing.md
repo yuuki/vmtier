@@ -634,8 +634,8 @@ Both reports retain their original revisions and dependency pins.
 The [test workflow](../.github/workflows/ci.yml) builds vmtier, the ingress
 gate and stock VM once for five parallel E2E jobs. The Go tests and catalog
 qualification run separately. Each job packages its available `.cache/ci-*`
-work directories even after a failure. The `mvp` job combines the parts into
-`e2e-evidence.tar.gz` and uploads it as `e2e-evidence`. It fails if any
+work directories even after a failure. The `Go and E2E checks` job combines
+the parts into `e2e-evidence.tar.gz` and uploads it as `e2e-evidence`. It fails if any
 prerequisite failed or a successful suite left no evidence directory.
 The intermediate binaries and parts expire after seven days. After that,
 rerun the entire workflow to regenerate them.

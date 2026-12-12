@@ -29,8 +29,8 @@ groups on separate runners so that processes and databases are isolated.
 
 Run the Go tests with their own PostgreSQL service alongside the build.
 Keep the catalog harness with the tests because it compiles a Go test
-binary from the vendor tree. Keep the existing `mvp` check as the aggregate
-result of these jobs and preserve the [combined evidence archive](../testing.md#ci-evidence).
+binary from the vendor tree. Rename the `mvp` check to
+`Go and E2E checks` to describe its aggregate result. Preserve the [combined evidence archive](../testing.md#ci-evidence).
 Release qualification continues to use its own verified artifacts.
 
 ## Consequences

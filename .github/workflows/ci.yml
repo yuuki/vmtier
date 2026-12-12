@@ -375,8 +375,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  # Keep the original check and a single archive even on failure.
-  mvp:
+  # Report the aggregate result and keep a single archive even on failure.
+  go-and-e2e:
+    name: Go and E2E checks
     needs: [go-tests, e2e-build, e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04

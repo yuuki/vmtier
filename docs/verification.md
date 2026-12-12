@@ -725,7 +725,7 @@ are repository settings, which this page can only recommend:
 
 - Protect `main`: require a pull request, and require the status checks
   `lint`, `fuzz`, `tla`, `quint` (all models and shards), `lean`, `veil`, `verify`,
-  `mutation` (both shards), `mvp` (includes the Go and E2E checks)
+  `mutation` (both shards), `Go and E2E checks`
   and `release-check` to pass on the merge commit.
 - Require review by a code owner for `.github/workflows/`, `Makefile`,
   `specs/`, `spec/`, `scripts/quint.py`, `scripts/tlc.py`,
