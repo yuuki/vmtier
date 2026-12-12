@@ -30,9 +30,12 @@ for the reason of `VmtierPublication_CompactUnrecorded.cfg` and
 ([the list](../docs/verification.md#tla-configurations-and-their-quint-counterparts)).
 Since [ADR 0026](../docs/adr/0026-multipart-uploads-in-the-lifecycle-model.md)
 it also has multipart uploads, with a variant that fails for the reason of
-`VmtierPublication_MultipartUnrecorded.cfg`. This model stays the one for the
-lease and the fencing token, and it keeps its compaction, backfill and
-multipart steps: nothing was removed from it. The [property registry](../docs/properties.md) names both statements
+`VmtierPublication_MultipartUnrecorded.cfg`. Since
+[ADR 0027](../docs/adr/0027-archiver-lease-in-the-lifecycle-model.md) it has
+the archiver lease and the fencing token too, with variants that fail for
+the reason of `VmtierPublication_NoFencing.cfg` and
+`VmtierPublication_CompactNoFencing.cfg`, checked against the PostgreSQL
+catalog. This model keeps all of its steps: nothing was removed from it. The [property registry](../docs/properties.md) names both statements
 of a property under one identifier.
 
 ## What corresponds to what
