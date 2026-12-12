@@ -36,6 +36,8 @@ import sys
 import tempfile
 import time
 
+from shard import shard_slice
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 REPORT_RE = re.compile(r"=== VERIFICATION FAILURE \((.*?)\) ===\s*\n\s*property:\s+(\S+)")
 
@@ -130,10 +132,13 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--timeout", type=float, default=600, help="seconds allowed for one suite")
     parser.add_argument("--report", type=pathlib.Path, help="write the results as JSON")
     parser.add_argument("--jobs", type=int, default=1, help="mutants to run at the same time")
+    parser.add_argument("--shard", type=shard_slice, default=slice(None), metavar="I/N",
+                        help="run shard I of N of the selected mutants (one-based, round-robin)")
     args = parser.parse_args(argv)
     try:
         data = load(args.manifest)
         mutants = [m for m in data["mutants"] if not args.only or m["id"] in args.only]
+        mutants = mutants[args.shard]
         if not mutants:
             raise MutationError("no mutant matches")
         results = []

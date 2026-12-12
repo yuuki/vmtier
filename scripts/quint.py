@@ -52,6 +52,8 @@ import tempfile
 import time
 import urllib.request
 
+from shard import shard_slice
+
 APALACHE_URL = "https://github.com/apalache-mc/apalache/releases/download/v{version}/apalache.tgz"
 BACKENDS = ("simulate", "apalache", "tlc", "trace")
 # Where the kept witness traces of a model are, for the backend `trace`.
@@ -337,6 +339,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--samples", type=int, default=2000, help="simulation samples per check")
     parser.add_argument("--timeout", type=float, default=1800, help="seconds allowed for one run")
     parser.add_argument("--jobs", type=int, default=1, help="checks to run at the same time")
+    parser.add_argument("--shard", type=shard_slice, default=slice(None), metavar="I/N",
+                        help="run shard I of N of the selected checks (one-based, round-robin)")
     args = parser.parse_args(argv)
 
     manifest = args.manifest.resolve()
@@ -346,6 +350,7 @@ def main(argv: list[str]) -> int:
         checks = [c for c in checks if args.only in c.main]
     if args.spec:
         checks = [c for c in checks if c.spec in args.spec]
+    checks = checks[args.shard]
     if not checks:
         print("no check matches", file=sys.stderr)
         return 1

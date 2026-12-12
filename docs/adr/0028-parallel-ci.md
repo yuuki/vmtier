@@ -1,0 +1,42 @@
+# ADR 0028: Parallel CI
+
+## Context
+
+In [PR #99's test run](https://github.com/yuuki/vmtier/actions/runs/48927723683)
+the workflow took 31 minutes including queue time. The longest job was
+Quint on the life-cycle model at 29m10s. The combined Go and E2E job took
+26m13s, verification took 17m52s and Quint on cold reads took 16m02s.
+
+## Decision
+
+Partition the two longest models by manifest position across four and
+three runners respectively. Keep the local concurrency of two checks per
+runner. Each check keeps its backends, bounds, seed and expected outcome.
+On pushes and pull requests, run the trace checks alongside two groups of
+mutants. Each group starts from the full set of baseline suites on the
+unmodified code. See [verification](../verification.md#ci).
+
+Build one set of binaries per workflow run. Run the following five E2E
+groups on separate runners so that processes and databases are isolated.
+
+| Group | Suites |
+| --- | --- |
+| local | Workload, SQLite local, recovery, result cache, normalization, replicated ingress |
+| serve-s3 | S3 with the default index |
+| serve-s3-json | S3 with the JSON index |
+| postgres-ha | PostgreSQL HA |
+| postgres-migration | SQLite to PostgreSQL |
+
+Run the Go tests with their own PostgreSQL service alongside the build.
+Keep the catalog harness with the tests because it compiles a Go test
+binary from the vendor tree. Keep the existing `mvp` check as the aggregate
+result of these jobs and preserve the [combined evidence archive](../testing.md#ci-evidence).
+Release qualification continues to use its own verified artifacts.
+
+## Consequences
+
+More runners, repeated tool setup and artifact transfers can increase
+total runner minutes and queueing. Compare elapsed time from workflow
+start to completion on pull requests, and examine job durations separately
+to distinguish queueing from execution. The artifact transfers are confined
+to the same workflow run.

@@ -631,8 +631,18 @@ Both reports retain their original revisions and dependency pins.
 
 ## CI evidence
 
-The workflow always packages available `.cache/ci-*` work directories into
-`e2e-evidence.tar.gz`, then uploads that file as the `e2e-evidence` artifact.
+The [test workflow](../.github/workflows/ci.yml) builds vmtier, the ingress
+gate and stock VM once for five parallel E2E jobs. The Go tests and catalog
+qualification run separately. Each job packages its available `.cache/ci-*`
+work directories even after a failure. The `mvp` job combines the parts into
+`e2e-evidence.tar.gz` and uploads it as `e2e-evidence`. It fails if any
+prerequisite failed or a successful suite left no evidence directory.
+The intermediate binaries and parts expire after seven days. After that,
+rerun the entire workflow to regenerate them.
+
+[ADR 0028](adr/0028-parallel-ci.md) records the timings and suite grouping.
+[Verification](verification.md#ci) explains how to reproduce a single shard.
+
 After downloading and unzipping the artifact, run `tar -xzf e2e-evidence.tar.gz`.
 The archive preserves original tenant paths (including colons), hidden files,
 logs, and result bytes. Failed suites may leave partial directories; an empty

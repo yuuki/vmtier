@@ -55,7 +55,7 @@ ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),
 export GOMAXPROCS GOCACHE
 .PHONY: bootstrap build ingress-gate test race vet stock vulncheck release-snapshot
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
-.PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-veil verify verify-deep
+.PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-veil verify verify-traces verify-deep
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
 build:
@@ -110,12 +110,14 @@ test-tla:
 # Quint models of the read path and shared resources in specs/: type checks,
 # simulation, Apalache (bounded) and TLC (exhaustive), each check ending as
 # specs/checks.json expects. QUINT_SPEC runs the checks of one .qnt file,
-# QUINT_ONLY those of matching modules. QUINT_JOBS checks run at the same
+# QUINT_ONLY those of matching modules. QUINT_SHARD=I/N distributes checks
+# round-robin across N runners. QUINT_JOBS checks run at the same
 # time: most of a small check is the start of Quint and of the Java machine.
 test-quint:
 	$(PYTHON) scripts/quint.py specs/checks.json --java $(JAVA) --quint-home $(QUINT_HOME) \
 		--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256) \
-		--jobs $(QUINT_JOBS) $(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY))
+		--jobs $(QUINT_JOBS) $(if $(QUINT_SPEC),--spec $(QUINT_SPEC)) $(if $(QUINT_ONLY),--only $(QUINT_ONLY)) \
+		$(if $(QUINT_SHARD),--shard $(QUINT_SHARD))
 # The property registry: every formal statement, code symbol, test and
 # mutant that specs/properties.json names exists, and docs/properties.md is
 # its rendering. `make properties` writes that page.
@@ -178,9 +180,11 @@ test-trace-validation:
 		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart|Lease)?$$' ./internal/archive
 	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
 # Mutation testing: every defect in specs/mutants.json must make a suite
-# fail with a report that names the expected property.
+# fail with a report that names the expected property. MUTATION_SHARD=I/N
+# selects every Nth mutant starting at I. Each shard runs all baselines.
 test-mutation:
-	$(WITH_POSTGRES) $(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json"
+	$(WITH_POSTGRES) $(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json" \
+		$(if $(MUTATION_SHARD),--shard $(MUTATION_SHARD))
 # Veil: the inductive invariant of the object life cycle for any number of
 # keys (spec/veil). Needs elan on PATH; the first run builds Veil.
 test-veil:
@@ -188,7 +192,8 @@ test-veil:
 # The verification of the object life cycle that a pull request must pass,
 # beyond `make check`: the registry, fresh model traces, trace validation and
 # the mutants. `verify-deep` is the scheduled run with many seeds.
-verify: test-properties test-mbt test-trace-validation test-mutation
+verify: verify-traces test-mutation
+verify-traces: test-properties test-mbt test-trace-validation
 verify-deep:
 	$(MAKE) test-mbt MBT_TRACES=1000
 	$(MAKE) test-dst DST_SEEDS=5000 DST_STEPS=120
