@@ -757,8 +757,8 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1",
-        "pg": "S-LEASE-1"
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-3"
       }
     },
     {
@@ -782,7 +782,8 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1"
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-1"
       }
     },
     {
@@ -815,7 +816,8 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1"
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-3"
       }
     },
     {
@@ -823,7 +825,7 @@
       "class": "a guard is removed",
       "description": "AcquireLease takes a live lease of another owner.",
       "file": "internal/catalog/postgres_lease.go",
-      "model": null,
+      "model": "lifecycle_lease_steals",
       "edits": [
         {
           "find": "\t\tif current.Owner != owner {\n\t\t\treturn Lease{}, ErrLeaseHeld\n\t\t}\n\t\treturn current, tx.Commit()\n\t}",
@@ -831,7 +833,8 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1"
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
       }
     },
     {
@@ -847,7 +850,8 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1"
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
       }
     },
     {
@@ -863,7 +867,59 @@
         }
       ],
       "expect": {
-        "mbt": "R-LIFE-1"
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
+      }
+    },
+    {
+      "id": "lease-retry-extends",
+      "class": "a persistence step is changed",
+      "description": "AcquireLease extends the live lease of the same owner: the retry of a lost reply moves the expiry.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\treturn current, tx.Commit()\n\t}\n\tif current.Token == math.MaxInt64 {",
+          "replace": "\t\tif _, err = tx.ExecContext(ctx, `UPDATE `+p.table(\"archive_lease\")+` SET expires_at=clock_timestamp()+($1 * interval '1 millisecond') WHERE singleton=1`, ttl.Milliseconds()); err != nil {\n\t\t\treturn Lease{}, err\n\t\t}\n\t\treturn current, tx.Commit()\n\t}\n\tif current.Token == math.MaxInt64 {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "lease-renew-keeps-expiry",
+      "class": "a persistence step is changed",
+      "description": "RenewLease reports success and does not extend the expiry.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "SET expires_at=clock_timestamp()+($1 * interval '1 millisecond') WHERE singleton=1 AND owner=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING expires_at`",
+          "replace": "SET expires_at=expires_at+($1 * interval '0 millisecond') WHERE singleton=1 AND owner=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING expires_at`"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "lease-ttl-in-seconds",
+      "class": "a persistence step is changed",
+      "description": "AcquireLease takes the time to live in seconds: the lease lives a thousand times longer than asked.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "expires_at=clock_timestamp()+($3 * interval '1 millisecond') WHERE singleton=1 RETURNING expires_at`, out.Owner",
+          "replace": "expires_at=clock_timestamp()+($3 * interval '1 second') WHERE singleton=1 RETURNING expires_at`, out.Owner"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
       }
     }
   ]
