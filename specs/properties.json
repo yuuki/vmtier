@@ -476,25 +476,39 @@
    "statement": "No publication or compaction commits after one that was made with a newer fencing token.",
    "formal": [
     {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "MonotoneFencing",
+     "instance": "lifecycle_lease"
+    },
+    {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
      "name": "MonotoneFencing"
     }
    ],
    "code": [
-    "internal/catalog/postgres_lease.go:validateLease"
+    "internal/catalog/postgres_lease.go:validateLease",
+    "internal/catalog/postgres.go:publishWindow",
+    "internal/catalog/postgres_compact.go:compactWindowsTx"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
    ],
    "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulationLease",
     "internal/catalog:TestPostgresLeaseOwnershipAndFencing"
    ],
    "assumes": [
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "PostgreSQL only. The Go test needs VMTIER_TEST_POSTGRES_DSN; the simulation runs on SQLite and has no lease."
+   "note": "PostgreSQL only. The life-cycle tests run the real catalog with two archiver processes that the test drives: they need VMTIER_TEST_POSTGRES_DSN, and `make verify` and `make test-dst` start a temporary server. The lease expires when a step of the test moves its expiry into the past of the database's clock. The loop that acquires, renews and releases the lease in the service (cmd/vmtier) is not on this path, and neither is a backfill under the lease."
   },
   {
    "id": "S-LEASE-2",
@@ -502,6 +516,12 @@
    "class": "invariant",
    "statement": "A fencing token is handed to one owner only.",
    "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "TokensUnique",
+     "instance": "lifecycle_lease"
+    },
     {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
@@ -512,19 +532,27 @@
     "internal/catalog/postgres_lease.go:AcquireLease"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "mbt",
+    "dst",
+    "trace-validation",
+    "mutation"
    ],
-   "tests": [],
+   "tests": [
+    "internal/archive:TestLifecycleTraces",
+    "internal/archive:TestLifecycleSimulationLease"
+   ],
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "As S-LEASE-1. The tests give every archiver process one owner name for its life; a process that stops and starts again with a new name is not on the path."
   },
   {
    "id": "R-LIFE-1",
    "name": "LifecycleRefinement",
    "class": "refinement",
-   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
+   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload and every call on the archiver lease among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
    "formal": [
     {
      "tool": "quint",
@@ -540,7 +568,10 @@
     "internal/archive/compact.go:RunPass",
     "internal/archive/backfill.go:Run",
     "internal/catalog/sqlite_compact.go:replaceWindows",
-    "internal/objectstore/multipart.go:putMultipart"
+    "internal/objectstore/multipart.go:putMultipart",
+    "internal/catalog/postgres_lease.go:AcquireLease",
+    "internal/catalog/postgres_lease.go:RenewLease",
+    "internal/catalog/postgres_lease.go:ReleaseLease"
    ],
    "methods": [
     "mbt",
@@ -550,7 +581,8 @@
    "tests": [
     "internal/archive:TestLifecycleTraces",
     "internal/archive:TestLifecycleSimulation",
-    "internal/archive:TestLifecycleSimulationMultipart"
+    "internal/archive:TestLifecycleSimulationMultipart",
+    "internal/archive:TestLifecycleSimulationLease"
    ],
    "assumes": [
     "A-SIM-1",
@@ -559,7 +591,7 @@
     "A-STORE-3"
    ],
    "status": "tested",
-   "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. It is not a proof of refinement, and it does not cover PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates."
+   "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. The archiver lease runs on the PostgreSQL catalog with the directory store, without the collector and Cold retention. It is not a proof of refinement, and it does not cover the collector, Cold retention, backfill or multipart uploads on PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates."
   },
   {
    "id": "S-READ-1",
