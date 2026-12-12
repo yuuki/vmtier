@@ -808,6 +808,38 @@ detector then showed that the tests of the package took more than ten
 minutes, the limit of `go test`, so the unit tests run one seed on the S3
 endpoint under the race detector and two without it.
 
+### The archiver lease
+
+The measurements of the change that added the archiver lease
+([ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md)), on the same
+machine, with PostgreSQL 16 on the loopback interface.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 92 of 92 checks as expected. The eleven instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_lease` 477,325 distinct states; `lifecycle_lease_compact` 83,243. `CatalogConsistent` holds on `lifecycle_lease_no_fencing`. 51 witnesses reached (the 8 new ones by their kept traces); 25 violation checks each caught by their property: `MonotoneFencing` for 2 new ones and `TokensUnique` for 1 | 22 min, two checks at a time |
+| `go test -race ./internal/archive ./internal/simtest ./internal/catalog` with a database | pass, with 51 kept traces and 10 seeds with the lease | 242 s for `internal/archive` |
+| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | the four parts pass; the targets started their own PostgreSQL servers. 520 fresh traces of ten instances and the 51 kept ones: no difference from the model. 8 recorded runs are executions of the model: 6 on SQLite, 1 on the S3 endpoint (261 steps) and 1 with the lease (154 steps). 47 of 47 mutants detected through the named property, in every suite that the manifest requires | 987 s |
+| `TestLifecycleSimulationLease` with `VMTIER_DST_SEEDS=800` (200 runs) | no property violated; every run recovers. Before the recoveries: 1,858 tokens above the first handed out, 874 publications or compactions refused for the lease alone, 290 committed, 3,075 acquisitions refused because another process held the lease | 222 s |
+| `scripts/spectrace.py validate` of the runs of seeds 1 to 12 with the lease | 12 of 12 runs are executions of the model, after the correction below | 10 min |
+| `make test-properties` | 33 properties, 14 assumptions: every reference exists | under 1 s |
+
+`make test-dst`, `make test-veil` and `make verify-deep` were not run for
+this change.
+
+No defect was found in the code by the checks of the lease. Two things were
+found on the way:
+
+- The model rejected the third recorded run. A process had lost its lease
+  with a compaction in flight, acquired a new one, and released that one
+  while the compaction still ran. The service never does that: its loop
+  waits for the archive work to end before it acquires again. The model and
+  the tests now require a drained process for an acquisition and a release.
+- The first replay of a kept trace on PostgreSQL differed from the model in
+  the order of the record times: PostgreSQL stamps the two keys of one
+  attempt at their own statements. It is no defect (see
+  [ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md)); the runs
+  with the lease do not compare that order.
+
 ## Limits
 
 ### Trusted, not checked
