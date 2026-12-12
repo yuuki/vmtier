@@ -44,8 +44,9 @@ METHODS = {
 }
 # The tests that apply each method of the life-cycle path: a property that
 # lists the method names one of them. The simulation has a test for the
-# directory store and one for the S3 endpoint with multipart uploads.
-SIMULATIONS = ("TestLifecycleSimulation", "TestLifecycleSimulationMultipart")
+# directory store, one for the S3 endpoint with multipart uploads and one
+# for the PostgreSQL catalog with the archiver lease.
+SIMULATIONS = ("TestLifecycleSimulation", "TestLifecycleSimulationMultipart", "TestLifecycleSimulationLease")
 METHOD_TESTS = {
     "mbt": ("TestLifecycleTraces",),
     "dst": SIMULATIONS,
@@ -55,6 +56,11 @@ METHOD_TESTS = {
 # The simulation on the S3 endpoint is the only one with multipart uploads:
 # a property whose Quint statement names such an instance must name it.
 MULTIPART_SIMULATION = "TestLifecycleSimulationMultipart"
+# The same for the archiver lease and the simulation on PostgreSQL.
+LEASE_SIMULATION = "TestLifecycleSimulationLease"
+# The properties of the archiver lease hold for no reason in an instance
+# without the lease, so their Quint statement must name one that has it.
+LEASE_PREFIX = "S-LEASE-"
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
 
@@ -102,6 +108,14 @@ def symbol_exists(path: pathlib.Path, symbol: str) -> bool:
     return re.search(r"^func\s+(\([^)]*\)\s*)?" + re.escape(symbol) + r"\b", path.read_text(), re.M) is not None
 
 
+def lease_instance(text: str, instance: str | None) -> bool:
+    """Whether `instance` is a module of the model file that sets LEASE = true."""
+    if not instance:
+        return False
+    module = re.search(r"^module\s+" + re.escape(instance) + r"\s*\{(.*?)^\}", text, re.M | re.S)
+    return module is not None and re.search(r"\bLEASE = true\b", module.group(1)) is not None
+
+
 def test_exists(package: pathlib.Path, name: str) -> bool:
     pattern = re.compile(r"^func\s+" + re.escape(name) + r"\(", re.M)
     return any(pattern.search(p.read_text()) for p in package.glob("*_test.go"))
@@ -147,6 +161,8 @@ def problems(repo: pathlib.Path) -> list[str]:
             if ref["tool"] == "quint":
                 if not quint_defined(text, name):
                     out.append(f"{where}: {ref['spec']} does not define {name}")
+                elif pid.startswith(LEASE_PREFIX) and not lease_instance(text, ref.get("instance")):
+                    out.append(f"{where}: a property of the archiver lease must name an instance of {spec.name} with LEASE = true")
                 elif not quint_checked(checks, spec.name, text, name, ref.get("instance")):
                     out.append(f"{where}: no pass check of specs/checks.json covers {name} of {spec.name}"
                                + (f" on the instance {ref['instance']}" if ref.get("instance") else ""))
@@ -178,6 +194,9 @@ def problems(repo: pathlib.Path) -> list[str]:
             multipart = any("multipart" in ref.get("instance", "") for ref in prop.get("formal", []))
             if method in prop.get("methods", []) and tests == SIMULATIONS and multipart and MULTIPART_SIMULATION not in named:
                 out.append(f"{where}: lists the method {method} for multipart uploads without the test {MULTIPART_SIMULATION}")
+            lease = any("lease" in ref.get("instance", "") for ref in prop.get("formal", []))
+            if method in prop.get("methods", []) and tests == SIMULATIONS and lease and LEASE_SIMULATION not in named:
+                out.append(f"{where}: lists the method {method} for the archiver lease without the test {LEASE_SIMULATION}")
         if "unit-test" in prop.get("methods", []) and not named - {test for tests in METHOD_TESTS.values() for test in tests}:
             out.append(f"{where}: lists the method unit-test without a test")
         if "mutation" in prop.get("methods", []) and pid not in required_by_mutants:

@@ -261,6 +261,17 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def failure_output(output: str, tail: int = 80, around: int = 15) -> str:
+    """What to show of a failed run: its last lines, and before them the
+    lines around the first error, which a long counterexample or a Java
+    stack trace would otherwise push out of the tail."""
+    lines = output.splitlines()
+    first = next((i for i, line in enumerate(lines) if re.search(r"error|exception|\[failure\]", line, re.I)), None)
+    if first is None or first >= len(lines) - tail:
+        return "\n".join(lines[-tail:])
+    return "\n".join(lines[max(first - around, 0):first + around] + ["[...]"] + lines[-tail:])
+
+
 MODULE_RE = re.compile(r"^module\s+(\w+)\s*\{", re.M)
 
 
@@ -393,8 +404,12 @@ def main(argv: list[str]) -> int:
         else:
             ok, result = True, describe(backend, check.expect, check, output)
         return (ok, f"{check.label}: expected {check.expect}, {result}, {seconds:.1f}s", f"{check.label} [{backend}]",
-                "" if ok else "\n".join(output.splitlines()[-80:]))
+                "" if ok else failure_output(output))
 
+    # Apalache's server, which Quint starts for a check on TLC too, creates
+    # this directory when it is missing, and two servers that start at the
+    # same time fail on it ("Could not find or create directory").
+    (specs / "_apalache-out" / "server").mkdir(parents=True, exist_ok=True)
     jobs = [(check, backend) for check in checks for backend in check.backends
             if not args.backend or backend in args.backend]
     # The runs are independent processes; their results are printed in the

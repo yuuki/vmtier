@@ -14,7 +14,8 @@
 // task runs at a time, so an execution is a sequence of calls that the test
 // chose, and the same choices give the same sequence.
 //
-// For multipart uploads the store is S3: an S3 endpoint in memory that real
+// For the archiver lease the catalog is a PostgreSQL catalog, and Leases is a
+// task's view of its lease. For multipart uploads the store is S3: an S3 endpoint in memory that real
 // S3 clients (objectstore.S3) reach, with one call for each HTTP request.
 //
 // Limits. The schedule points are the calls on the wrappers: code between two

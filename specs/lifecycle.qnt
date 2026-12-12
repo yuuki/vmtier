@@ -17,12 +17,12 @@
  * is a schedule that the Go tests replay against the code
  * (internal/archive/lifecycle_mbt_test.go), and a schedule that the simulation
  * tests run (lifecycle_dst_test.go) is a sequence of these steps that this
- * model must allow. spec/VmtierPublication.tla stays the model of the
- * PostgreSQL lease and the fencing token; this model has neither. Compaction,
- * backfill and multipart uploads are in both models: there with the lease,
- * here with one step for every call of Compactor.RunPass and Backfiller.Run
- * on the SQLite catalog and the store, and for every request of a multipart
- * upload. specs/coldread.qnt
+ * model must allow. spec/VmtierPublication.tla states the same subjects for
+ * the PostgreSQL catalog with a clock; nothing was removed from it.
+ * Compaction, backfill, multipart uploads and the archiver lease are in both
+ * models: here with one step for every call of Compactor.RunPass and
+ * Backfiller.Run on the catalog and the store, for every request of a
+ * multipart upload, and for every call on the lease (see "The lease"). specs/coldread.qnt
  * stays the model of readers and of the timing of retired keys; here a key's
  * age is only an order, and the collector may claim a key however young it
  * is, because safety must not depend on the age (internal/catalog/pending.go).
@@ -67,6 +67,10 @@
  *                 error; compMp… and bfMp… are the same for a replacement
  *   gcAbort       Collector.RunPass: AbortMultipartUpload of the next claimed
  *                 key, when the claim returned an upload ID for it
+ *   leaseAcquire  Postgres.AcquireLease (one transaction)
+ *   leaseRenew    Postgres.RenewLease
+ *   leaseRelease  Postgres.ReleaseLease
+ *   leaseExpire   the database's clock passes the expiry (no call of vmtier)
  * The export from the source and its verification happen between archLoad and
  * archRecord, and for a backfill between the last bfGet and bfRecord. The
  * merge of a compaction happens between the last compGet and compRecord.
@@ -122,7 +126,8 @@
  * (the tests give every request one attempt).
  *
  * Not modeled: empty windows (no objects), windows of several packs, several
- * streams, the lease, readers; a compaction pass of several
+ * streams, readers; the lease together with a collector, Cold retention, a
+ * backfill or a process that stops; a compaction pass of several
  * spans (the tests set MaxSpans to 1) and its subdivision at the sample
  * limit; a backfill of a range of several stored windows, a backfill whose
  * source disagrees with a stored sample, and a dry run. A backfill is asked
@@ -201,6 +206,20 @@ module lifecycle {
   // The abort comes before the deletion. The variant deletes first.
   const ABORT_BEFORE_DELETE: bool
 
+  // The archiver lease of the PostgreSQL catalog and its fencing token, and
+  // the switches that are true in the implementation.
+  const LEASE: bool
+  // Bound: the acquisitions that hand out a new token.
+  const MAX_TOKENS: int
+  // PublishWindow checks the lease and its token inside its transaction.
+  const FENCE_PUBLICATION: bool
+  // CompactWindows does the same.
+  const FENCE_REPLACEMENT: bool
+  // An acquisition of an unowned or expired lease takes the next token.
+  const FRESH_TOKENS: bool
+  // An acquisition refuses while another owner's lease is live.
+  const ACQUIRE_REFUSES_HELD: bool
+
   type Obj = Absent | Good | Bad
   type Entry = NoRec | Pending | Retired | Deleting
   type APc = AIdle | ALoaded | ARecorded | APutData | APutIndex | AGotData | AGotIndex
@@ -221,8 +240,14 @@ module lifecycle {
   // that the compactor read. [lo, hi): the span to replace. src: the stored
   // windows that the pass selected. n: the source objects read so far. att:
   // the attempt of the new pack. adds: the late samples that a backfill adds.
-  type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int], mp: MPc }
-  type Arch = { pc: APc, att: int, idx: int, gen: int, mp: MPc }
+  // who, tok: the archiver whose lease the pass runs under, and its token.
+  type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int], mp: MPc,
+               who: int, tok: int }
+  // tok: the token of the lease that the pass's view of the catalog carries.
+  type Arch = { pc: APc, att: int, idx: int, gen: int, mp: MPc, tok: int }
+  // The lease row: its owner (0: none), the last token handed out, and
+  // whether the database's clock is before its expiry.
+  type Lease = { owner: int, token: int, live: bool }
   // retired: the claimed keys that were retired, for the witnesses. uploads:
   // the claimed keys for which the claim returned an upload ID. aborted:
   // those whose upload this pass aborted.
@@ -256,6 +281,17 @@ module lifecycle {
     mpu: int -> int,          // S3: the parts of the key's open multipart upload, -1 without one
     uploads: Set[int],        // the keys whose ledger record holds an upload ID
     reclaimed: Set[int],      // ghost: keys whose upload held parts when the collector aborted it
+    lease: Lease,
+    held: int -> int,         // the token that each archiver process holds, 0 without one
+    draining: Set[int],       // the processes whose renewal failed: they start no pass, and release
+    granted: Set[(int, int)], // ghost: every (token, owner) that an acquisition handed out
+    maxToken: int,            // history: the newest token of a committed publication or compaction
+    minToken: int,            // history: the oldest token of a commit, 0 before the first
+    fencingBroken: bool,      // history: a commit came after one with a newer token
+    unleased: bool,           // history: a commit was made outside the lease of its process
+    leaseBroken: bool,        // history: a live lease was taken or changed, or an ended one came back
+    fenced: int,              // ghost: commits that only the lease check refused
+    fencedStale: bool,        // ghost: the lease check refused a commit after a commit with a newer token
     // History, for the properties about steps (see WindowsAppendOnly).
     appendOnlyBroken: bool,
     samplesLost: bool,
@@ -274,11 +310,11 @@ module lifecycle {
   // The published window that holds base window i, if any.
   def covering(st: State, i: int): Set[Window] = st.windows.filter(w => w.lo <= i and i < w.hi)
 
-  def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0, mp: MNo }
+  def idleArch: Arch = { pc: AIdle, att: 0, idx: 0, gen: 0, mp: MNo, tok: 0 }
   def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set(),
                      uploads: Set(), aborted: Set() }
 
-  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set(), mp: MNo }
+  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set(), mp: MNo, who: 0, tok: 0 }
 
   def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t, lo: 0, hi: 0 }
   def didAt(name: str, lo: int, hi: int, outcome: str): Last = { name: name, who: 0, outcome: outcome, t: 0, lo: lo, hi: hi }
@@ -388,6 +424,17 @@ module lifecycle {
       mpu: KEYS.mapBy(_ => -1),
       uploads: Set(),
       reclaimed: Set(),
+      lease: { owner: 0, token: 0, live: false },
+      held: ARCHIVERS.mapBy(_ => 0),
+      draining: Set(),
+      granted: Set(),
+      maxToken: 0,
+      minToken: 0,
+      fencingBroken: false,
+      unleased: false,
+      leaseBroken: false,
+      fenced: 0,
+      fencedStale: false,
       appendOnlyBroken: false,
       samplesLost: false,
     }),
@@ -397,15 +444,135 @@ module lifecycle {
   // ---------------------------------------------------------------------------
   // The archiver
 
+  // ---------------------------------------------------------------------------
+  // The lease (internal/catalog/postgres_lease.go)
+  //
+  // One row holds the owner, the fencing token and the expiry. The model has
+  // no clock: `leaseExpire` is the moment at which the database's clock
+  // passes the expiry, and nothing tells the holder. A process that holds a
+  // token gives every pass a view of the catalog that carries the token
+  // (Postgres.Fenced), and PublishWindow and CompactWindows commit only while
+  // the row still has that owner and token and is live.
+  //
+  // The archivers are the processes that compete for the lease. A process
+  // that stops is not modeled with the lease: a new process has a new owner
+  // name, and what it finds is a lease that expires.
+
+  def leaseValid(st: State, a: int, tok: int): bool =
+    st.lease.live and st.lease.owner == a and st.lease.token == tok
+
+  // The lease check of a commit; `fence` is the switch of its transaction.
+  def fenceOk(st: State, fence: bool, a: int, tok: int): bool = not(LEASE) or not(fence) or leaseValid(st, a, tok)
+
+  // A commit of the process a with the token tok. MonotoneFencing is a
+  // property of the order of commits and CommitsUnderLease one of the row at
+  // the commit; both are kept in history variables as WindowsAppendOnly is.
+  // `unleased` reads the row itself, not `leaseValid`, so it does not depend
+  // on the check that it is about.
+  def committedWith(st: State, a: int, tok: int): State =
+    if (not(LEASE)) st
+    else { ...st, maxToken: if (tok > st.maxToken) tok else st.maxToken,
+           minToken: if (st.minToken == 0 or tok < st.minToken) tok else st.minToken,
+           fencingBroken: st.fencingBroken or tok < st.maxToken,
+           unleased: st.unleased or not(st.lease.live) or st.lease.owner != a or st.lease.token != tok }
+
+  // A commit that only the lease check refused.
+  def refusedWith(st: State, tok: int): State =
+    { ...st, fenced: st.fenced + 1, fencedStale: st.fencedStale or tok < st.maxToken }
+
+  // A call of the process a changed the row from `before` to `after`.
+  // LeaseExclusive is a property of that change: a live lease ends only by
+  // its owner's release (the expiry is a step of its own), and a lease that
+  // ended becomes live only with a newer token.
+  def leaseChanged(st: State, a: int, after: Lease): State =
+    val before = st.lease
+    val released = after == { ...before, owner: 0, live: false } and before.owner == a
+    val taken = before.live and after != before and not(released)
+    val revived = not(before.live) and after.live and after.token <= before.token
+    { ...st, lease: after, leaseBroken: st.leaseBroken or taken or revived }
+
+  // AcquireLease: an unowned or expired lease gets the next token; the live
+  // lease of the same owner is returned as it is (the retry after a lost
+  // reply); a live lease of another owner refuses (ErrLeaseHeld).
+  // A process acquires only when none of its passes is in flight:
+  // runArchiveLeadership waits for its archive work to drain before the loop
+  // returns to the acquisition.
+  def drained(st: State, a: int): bool =
+    st.arch.get(a).pc == AIdle and (st.comp.pc == RIdle or st.comp.who != a)
+
+  action leaseAcquire(a: int, o: str): bool = all {
+    LEASE,
+    s.held.get(a) == 0,
+    drained(s, a),
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val refused = ACQUIRE_REFUSES_HELD and s.lease.live and s.lease.owner != a
+    val same = s.lease.live and s.lease.owner == a
+    val row = if (same or refused) s.lease
+               else { owner: a, token: if (FRESH_TOKENS) s.lease.token + 1 else (if (s.lease.token == 0) 1 else s.lease.token), live: true }
+    all {
+      // A lost reply needs a lease to lose, and the tokens are bounded.
+      o == "lost" implies not(refused),
+      (o != "fail" and not(same) and not(refused)) implies s.lease.token < MAX_TOKENS,
+      val granted = o != "fail" and not(refused)
+      s' = stepTo({ ...leaseChanged(charge(s, o), a, if (granted) row else s.lease),
+        granted: if (granted) s.granted.union(Set((row.token, a))) else s.granted,
+        held: if (o == "ok" and not(refused)) s.held.set(a, row.token) else s.held }),
+      last' = did("leaseAcquire", a, o, 0),
+    },
+  }
+
+  // The database's clock passes the expiry of the lease.
+  action leaseExpire: bool = all {
+    LEASE,
+    s.lease.live,
+    s' = stepTo({ ...s, lease: { ...s.lease, live: false } }),
+    last' = did("leaseExpire", 0, "ok", 0),
+  }
+
+  // RenewLease extends only a live acquisition of this owner and token. The
+  // model has no expiry time, so a renewal changes nothing; what it decides
+  // is whether the process goes on. After a refusal, an error or a lost
+  // reply the process drains: it starts no pass, keeps its token and releases
+  // it when its passes have ended (runArchiveLeadership).
+  action leaseRenew(a: int, o: str): bool = all {
+    LEASE,
+    s.held.get(a) > 0,
+    not(s.draining.contains(a)),
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val valid = leaseValid(s, a, s.held.get(a))
+    all {
+      o == "lost" implies valid,
+      s' = stepTo({ ...charge(s, o), draining: if (o == "ok" and valid) s.draining else s.draining.union(Set(a)) }),
+      last' = did("leaseRenew", a, o, 0),
+    },
+  }
+
+  // ReleaseLease gives the acquisition up and keeps the token counter. It
+  // changes the row only when the row still has this token and this owner or
+  // none. The process has no pass in flight, and holds no token afterwards
+  // whatever the call returns.
+  action leaseRelease(a: int, o: str): bool = all {
+    LEASE,
+    s.held.get(a) > 0,
+    drained(s, a),
+    allowed(s, o, Set("ok", "fail", "lost")),
+    val mine = s.lease.token == s.held.get(a) and (s.lease.owner == a or s.lease.owner == 0)
+    s' = stepTo({ ...leaseChanged(charge(s, o), a, if (o != "fail" and mine) { ...s.lease, owner: 0, live: false } else s.lease),
+      held: s.held.set(a, 0),
+      draining: s.draining.exclude(Set(a)) }),
+    last' = did("leaseRelease", a, o, 0),
+  }
+
   // RunPass reads the generation and the coverage, and takes the next window.
   action archLoad(a: int, o: str): bool = all {
     s.arch.get(a).pc == AIdle,
+    LEASE implies (s.held.get(a) > 0 and not(s.draining.contains(a))),
     s.coverage < NUM_WINDOWS,
     s.attempts < MAX_ATTEMPTS,
     allowed(s, o, Set("ok", "fail")),
     s' = stepTo(if (o == "ok")
            setArch({ ...s, attempts: s.attempts + 1 }, a,
-                   { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation, mp: MNo })
+                   { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation, mp: MNo, tok: s.held.get(a) })
          else charge(s, o)),
     last' = did("archLoad", a, o, 0),
   }
@@ -568,16 +735,17 @@ module lifecycle {
     s.arch.get(a).pc == AGotIndex,
     allowed(s, o, Set("ok", "fail", "lost")),
     val x = s.arch.get(a)
-    val commits = o != "fail" and canPublish(s, x)
+    val leaseOk = fenceOk(s, FENCE_PUBLICATION, a, x.tok)
+    val commits = o != "fail" and canPublish(s, x) and leaseOk
     // A lost reply needs a commit to lose.
     all {
       o == "lost" implies commits,
-      val committed = { ...s,
+      val committed = { ...committedWith(s, a, x.tok),
         windows: s.windows.union(Set({ lo: x.idx, hi: x.idx + 1, att: x.att, fill: Set() })),
         coverage: x.idx + 1,
         generation: s.generation + 1,
       }
-      val after = if (not(commits)) s
+      val after = if (not(commits)) (if (o != "fail" and canPublish(s, x)) refusedWith(s, x.tok) else s)
                  else if (CONSUME_PENDING) setLedger(committed, keysOf(x.att), NoRec)
                  else committed
       s' = stepTo(setArch(charge(after, o), a, idleArch)),
@@ -586,6 +754,7 @@ module lifecycle {
   }
 
   action archCrash(a: int): bool = all {
+    not(LEASE),
     s.arch.get(a).pc != AIdle,
     s.crashes < MAX_CRASHES,
     s' = stepTo(setArch({ ...s, crashes: s.crashes + 1 }, a, idleArch)),
@@ -882,14 +1051,17 @@ module lifecycle {
   def selectable(cov: int, st: int): bool = (cov / TARGET) * TARGET > (st / TARGET) * TARGET
 
   // RunPass reads the coverage. Without a complete bucket the pass ends.
-  action compLoad(o: str): bool = all {
+  // With the lease, the pass runs under the lease of the archiver process a
+  // that holds a token (a is 0 without the lease).
+  action compLoad(a: int, o: str): bool = all {
     COMPACT,
     s.comp.pc == RIdle,
+    if (LEASE) ARCHIVERS.contains(a) and s.held.get(a) > 0 and not(s.draining.contains(a)) else a == 0,
     allowed(s, o, Set("ok", "fail")),
     s' = stepTo(if (o == "ok" and selectable(s.coverage, s.start))
-           { ...s, comp: { ...idleRep, pc: RLoaded, cov: s.coverage, st: s.start } }
+           { ...s, comp: { ...idleRep, pc: RLoaded, cov: s.coverage, st: s.start, who: a, tok: if (LEASE) s.held.get(a) else 0 } }
          else charge(s, o)),
-    last' = did("compLoad", 0, o, 0),
+    last' = did("compLoad", a, o, 0),
   }
 
   // The windows of bucket b that a pass with the coverage x.cov and the
@@ -942,11 +1114,13 @@ module lifecycle {
     val existing = storedIn(s, x.lo, x.hi)
     // The variant compares the bounds only.
     val matched = if (CHECK_DIGESTS) existing == x.src else boundsOf(existing) == boundsOf(x.src)
-    val commits = o != "fail" and matched and canReplace(s, x.att)
+    val wouldCommit = o != "fail" and matched and canReplace(s, x.att)
+    val commits = wouldCommit and fenceOk(s, FENCE_REPLACEMENT, x.who, x.tok)
     all {
       o == "lost" implies commits,
       val w = { lo: x.lo, hi: x.hi, att: x.att, fill: x.src.map(v => v.fill).flatten() }
-      val after = if (commits) noteLost(replaced(s, existing, w), x.att, o) else s
+      val after = if (commits) noteLost(replaced(committedWith(s, x.who, x.tok), existing, w), x.att, o)
+                  else if (wouldCommit) refusedWith(s, x.tok) else s
       s' = stepTo({ ...charge(after, o), comp: idleRep }),
       last' = did("compCommit", 0, o, 0),
     },
@@ -1033,8 +1207,9 @@ module lifecycle {
 
   action compStep = {
     nondet o = Set("ok", "fail", "lost", "torn", "partial").oneOf()
+    nondet who = ARCHIVERS.union(Set(0)).oneOf()
     any {
-      compLoad(o),
+      compLoad(who, o),
       compSelect(o),
       compGet(o),
       compRecord(o),
@@ -1081,7 +1256,9 @@ module lifecycle {
       archGetIndex(a, o),
       archPublish(a, o),
       archCrash(a),
+      all { LEASE, any { leaseAcquire(a, o), leaseRenew(a, o), leaseRelease(a, o) } },
     },
+    all { LEASE, leaseExpire },
     retire,
     nondet o = Set("ok", "fail", "lost").oneOf()
     nondet t = 0.to(s.seq).oneOf()
@@ -1113,6 +1290,14 @@ module lifecycle {
   // under a compaction). Every execution of `sampleStep` is an execution of
   // `step`, so the traces are traces of the model. TLC checks `step`.
   action progress = any {
+    // The lease: an acquisition, and at one such step in four an expiry, a
+    // renewal or a release.
+    nondet a = ARCHIVERS.oneOf()
+    nondet l = 0.to(3).oneOf()
+    all { LEASE, any {
+      leaseAcquire(a, "ok"),
+      all { l == 0, any { leaseExpire, leaseRenew(a, "ok"), leaseRelease(a, "ok"), leaseAcquire(a, "lost") } },
+    } },
     nondet a = ARCHIVERS.oneOf()
     any {
       archLoad(a, "ok"), archRecord(a, "ok"), archPutData(a, "ok"), archPutIndex(a, "ok"),
@@ -1129,7 +1314,9 @@ module lifecycle {
     },
     any {
       // A pass that would find a bucket to merge.
-      all { s.comp.pc == RIdle, selectable(s.coverage, s.start), s.windows.size() >= 2, compLoad("ok") },
+      all { not(LEASE), s.comp.pc == RIdle, selectable(s.coverage, s.start), s.windows.size() >= 2, compLoad(0, "ok") },
+      nondet who = ARCHIVERS.oneOf()
+      all { LEASE, s.comp.pc == RIdle, selectable(s.coverage, s.start), s.windows.size() >= 2, compLoad(who, "ok") },
       compSelect("ok"), compGet("ok"), compRecord("ok"), compPutData("ok"), compPutIndex("ok"),
       compGetData("ok"), compGetIndex("ok"), compCommit("ok"),
       // A commit that loses its reply, and the pass that follows it; a
@@ -1137,7 +1324,7 @@ module lifecycle {
       compRecord("fail"), compPutData("torn"),
       all { MULTIPART, any { compMpCreate("ok"), compMpRecord("ok"), compMpPart("ok"), compMpComplete("ok"), compMpAbort("ok") } },
       compCommit("lost"),
-      all { s.lost.size() > 0, compLoad("ok") },
+      all { not(LEASE), s.lost.size() > 0, compLoad(0, "ok") },
     },
     nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
     nondet hi = 1.to(NUM_WINDOWS).oneOf()
@@ -1240,6 +1427,32 @@ module lifecycle {
   val CollectedUploadsLeaveNothing =
     MULTIPART implies KEYS.forall(k => (k % 2 == 1 and s.forgotten.contains(k)) implies s.objects.get(k) == Absent)
 
+  // S-LEASE-1. No publication or compaction commits after one that was made
+  // with a newer fencing token. See "Properties about steps": the history
+  // variable holds exactly when some commit on the way broke the order.
+  val MonotoneFencing = not(s.fencingBroken)
+
+  // S-LEASE-2. A fencing token is handed to one owner only.
+  val TokensUnique = s.granted.forall(g => s.granted.forall(h => g._1 == h._1 implies g._2 == h._2))
+
+  // S-LEASE-3. Every publication and compaction commits while the lease row
+  // is live and names the committing process and the token of its pass.
+  val CommitsUnderLease = not(s.unleased)
+
+  // S-LEASE-4. A live lease ends only by its owner's release or by its
+  // expiry, and a lease that ended becomes live only with a newer token.
+  val LeaseExclusive = not(s.leaseBroken)
+
+  // What holds also without the lease check (VmtierPublication_NoFencingCatalog.cfg).
+  val CatalogConsistent = and {
+    PublishedObjectsDurable,
+    PublishedKeysUnrecorded,
+    CoverageContiguous,
+    GenerationCounts,
+    StoredObjectsAccounted,
+    WindowsAppendOnly,
+  }
+
   val Safety = and {
     PublishedObjectsDurable,
     PublishedKeysUnrecorded,
@@ -1251,6 +1464,10 @@ module lifecycle {
     ReplacementsKeepSamples,
     MultipartUploadsAccounted,
     CollectedUploadsLeaveNothing,
+    MonotoneFencing,
+    TokensUnique,
+    CommitsUnderLease,
+    LeaseExclusive,
   }
 
   // ---------------------------------------------------------------------------
@@ -1424,6 +1641,41 @@ module lifecycle {
   // A compaction whose index went through a multipart upload committed.
   val NeverMultipartCompacted =
     not(MULTIPART and last.name == "compCommit" and last.outcome == "ok" and s.windows.exists(w => w.hi - w.lo > 1))
+  // --- The lease
+
+  // A publication that only the lease check refused: the generation and the
+  // coverage that its archiver read were current, and its lease had expired
+  // or had changed hands. (`fenced` counts every such refusal of the run; the
+  // other conjuncts make this publication the refused one.)
+  val NeverPublicationFenced = not(last.name == "archPublish" and last.outcome == "ok" and s.fenced > 0 and s.replacements == 0
+                                   and s.comp.pc == RIdle and s.attempts == s.coverage + 1)
+  // A compaction that only the lease check refused (the instance has no
+  // fault, so no other refusal reaches this state).
+  val NeverCompactionFenced = not(last.name == "compCommit" and last.outcome == "ok" and s.fenced > 0 and s.replacements == 0)
+  // A second process took the lease over after it expired.
+  val NeverTakenOver = not(last.name == "leaseAcquire" and last.outcome == "ok" and s.lease.token == 2 and s.held.get(last.who) == 2)
+  // An acquisition refused because another process holds a live lease.
+  val NeverLeaseHeld = not(last.name == "leaseAcquire" and last.outcome == "ok" and s.held.get(last.who) == 0 and s.lease.live)
+  // A renewal refused: the lease had expired or changed hands, and the
+  // process drains.
+  val NeverRenewRefused = not(last.name == "leaseRenew" and last.outcome == "ok" and s.draining.contains(last.who))
+  // A renewal failed or its reply was lost while the lease was still valid:
+  // the process drains and then releases a row that is its own.
+  val NeverDrainsValidLease = not(last.name == "leaseRenew" and last.outcome != "ok" and s.lease.live and s.lease.owner == last.who
+                                  and s.draining.contains(last.who))
+  // The lease check refused a process after its successor committed: the
+  // case that S-LEASE-1 is about.
+  val NeverFencedAfterSuccessor = not(last.name == "archPublish" and last.outcome == "ok" and s.fencedStale)
+  // A release that cleared the row.
+  val NeverReleased = not(last.name == "leaseRelease" and last.outcome == "ok" and s.lease.owner == 0 and s.lease.token > 0)
+  // A release by a process whose lease another process had taken over: the
+  // row stays as it is.
+  val NeverStaleRelease = not(last.name == "leaseRelease" and last.outcome == "ok" and s.lease.live and s.lease.owner != last.who)
+  // Windows published under two tokens: the second holder went on where the
+  // first stopped.
+  val NeverPublishedUnderTwoTokens = not(last.name == "archPublish" and last.outcome == "ok" and s.maxToken == 2 and s.minToken == 1 and s.coverage == 2
+                                         and s.arch.get(last.who).pc == AIdle and s.fenced == 0 and s.faults == 0 and s.attempts == 2
+                                         and s.held.get(last.who) == 2 and s.generation == 2)
   val NeverSourceGone =
     not(last.name == "compGet" and last.outcome == "ok" and s.comp.pc == RIdle and s.replacements == 0 and s.start > 0)
 }
@@ -1439,6 +1691,7 @@ module lifecycle_impl {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1453,6 +1706,7 @@ module lifecycle_two_archivers {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1466,6 +1720,7 @@ module lifecycle_batch_one {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1481,6 +1736,7 @@ module lifecycle_no_read_back {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1495,6 +1751,7 @@ module lifecycle_record_after_put {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1509,6 +1766,7 @@ module lifecycle_claim_without_mark {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1524,6 +1782,7 @@ module lifecycle_publish_claimed_keys {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1539,6 +1798,7 @@ module lifecycle_publish_keeps_records {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1552,6 +1812,7 @@ module lifecycle_publish_keeps_records_unchecked {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1567,6 +1828,7 @@ module lifecycle_no_generation_check {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1581,6 +1843,7 @@ module lifecycle_forget_undeleted {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1595,6 +1858,7 @@ module lifecycle_retire_unrecorded {
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1614,6 +1878,7 @@ module lifecycle_compact {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1627,6 +1892,7 @@ module lifecycle_compact_two_faults {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1640,6 +1906,7 @@ module lifecycle_backfill {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1656,6 +1923,7 @@ module lifecycle_replace {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1673,6 +1941,7 @@ module lifecycle_compact_unrecorded {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1687,6 +1956,7 @@ module lifecycle_backfill_unrecorded {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1702,6 +1972,7 @@ module lifecycle_replace_keeps_records {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1717,6 +1988,7 @@ module lifecycle_backfill_changes_bounds {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1732,6 +2004,7 @@ module lifecycle_compact_stale_sources {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1746,6 +2019,7 @@ module lifecycle_replace_uncounted {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1761,6 +2035,7 @@ module lifecycle_compact_three {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1778,6 +2053,7 @@ module lifecycle_backfill_span {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1792,6 +2068,7 @@ module lifecycle_backfill_drops_stored {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1809,6 +2086,7 @@ module lifecycle_multipart {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1823,6 +2101,7 @@ module lifecycle_multipart_compact {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1836,6 +2115,7 @@ module lifecycle_multipart_unrecorded {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = false, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1850,6 +2130,7 @@ module lifecycle_multipart_record_claimed {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = false, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1863,6 +2144,7 @@ module lifecycle_multipart_no_abort {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = false, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
   ).*
 }
 
@@ -1877,5 +2159,99 @@ module lifecycle_multipart_delete_first {
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = false,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// ---------------------------------------------------------------------------
+// The archiver lease and its fencing token (the PostgreSQL catalog). Two
+// processes compete for the lease; no collector, no Cold retention and no
+// process that stops.
+
+// The lease as implemented: two windows, three attempts, two tokens, one
+// fault (VmtierPublication.cfg and VmtierPublication_TwoWindows.cfg have the
+// lease with two archivers).
+module lifecycle_lease {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// Compaction under the lease (VmtierPublication_Compact.cfg): two windows and
+// their compaction, three attempts, two tokens, no fault.
+module lifecycle_lease_compact {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// Publication without the lease check: a process whose lease another one
+// took over publishes after its successor (VmtierPublication_NoFencing.cfg).
+// The catalog stays consistent (VmtierPublication_NoFencingCatalog.cfg).
+module lifecycle_lease_no_fencing {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = false, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// Compaction without the lease check: a process whose lease another one took
+// over compacts after its successor published
+// (VmtierPublication_CompactNoFencing.cfg).
+module lifecycle_lease_compact_no_fencing {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = false, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// An acquisition that takes the live lease of another process: two processes
+// work under a lease at the same time. The lease check still refuses the
+// first one, so the catalog properties hold.
+module lifecycle_lease_steals {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = false,
+  ).*
+}
+
+// An acquisition that hands out the token of the expired lease again: two
+// processes hold the same token.
+module lifecycle_lease_reused_token {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
+    COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
+    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = true, MAX_TOKENS = 2, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = false, ACQUIRE_REFUSES_HELD = true,
   ).*
 }

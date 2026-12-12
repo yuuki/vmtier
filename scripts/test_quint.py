@@ -5,7 +5,7 @@ import pathlib
 import re
 import unittest
 
-from quint import MODULE_RE, Check, command, isolated, made_progress, outcome_matches, parse_manifest
+from quint import MODULE_RE, Check, command, failure_output, isolated, made_progress, outcome_matches, parse_manifest
 
 SPECS = pathlib.Path(__file__).resolve().parent.parent / "specs"
 
@@ -149,6 +149,14 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(spec=spec.name):
                 # The first module defines the model; the others instantiate it.
                 self.assertEqual(set(modules[1:]), checked)
+
+    def test_failure_output_keeps_the_first_error(self):
+        lines = ["start"] + [f"noise {i}" for i in range(40)] + ["Configuration error: no directory"] + [f"trace {i}" for i in range(300)]
+        shown = failure_output("\n".join(lines)).splitlines()
+        self.assertIn("Configuration error: no directory", shown)
+        self.assertEqual(shown[-1], "trace 299")
+        self.assertLess(len(shown), 120)
+        self.assertEqual(failure_output("a\nb"), "a\nb")
 
 
 if __name__ == "__main__":

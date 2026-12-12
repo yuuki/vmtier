@@ -1,0 +1,89 @@
+{
+ "spec": "lifecycle.qnt",
+ "main": "lifecycle_lease",
+ "source": "quint",
+ "seed": "0x1598f432",
+ "note": "reaches the situation that NeverLeaseHeld denies",
+ "params": {
+  "NUM_WINDOWS": 2,
+  "BATCH": 4,
+  "TARGET": 2,
+  "LEASE": 1
+ },
+ "steps": [
+  {
+   "name": "leaseAcquire",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 1,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 1,
+     "2": 0
+    }
+   }
+  },
+  {
+   "name": "leaseAcquire",
+   "who": 2,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 1,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 1,
+     "2": 0
+    }
+   }
+  }
+ ]
+}

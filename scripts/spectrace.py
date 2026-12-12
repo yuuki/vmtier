@@ -55,13 +55,18 @@ CODE_PARAMS = ("NUM_WINDOWS", "BATCH", "TARGET")
 LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONSUME_PENDING", "CHECK_GENERATION", "CLAIM_MARKS",
                       "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
                       "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS",
-                      "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS", "ABORT_BEFORE_DELETE")
+                      "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS", "ABORT_BEFORE_DELETE",
+                      "FENCE_PUBLICATION", "FENCE_REPLACEMENT", "FRESH_TOKENS", "ACQUIRE_REFUSES_HELD")
 # The processes that only some instances of the model have. A recorded run
 # may hold their steps, so `validate` checks it against a model with both.
 PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
 # The store of a run: with MULTIPART the index of every attempt is a multipart
 # upload, without it none is. `validate` takes it from the trace's parameters.
-STORE_SWITCHES = ("MULTIPART",)
+STORE_SWITCHES = ("MULTIPART", "LEASE")
+# The steps of the archiver lease.
+LEASE_STEPS = ("leaseAcquire", "leaseRenew", "leaseRelease")
+# Steps that the model does not have together with the lease.
+LEASE_EXCLUDES = ("retire", "lateWrite", "archCrash", "compCrash")
 # The steps of the compactor and of the backfiller that take only an outcome.
 # The steps of a multipart upload of the index, without the prefix of their
 # process.
@@ -72,7 +77,7 @@ REPLACER_STEPS = tuple(prefix + suffix for prefix in ("comp", "bf")
 ARCHIVER_STEPS = ("archLoad", "archRecord", "archPutData", "archPutIndex", "archGetData", "archGetIndex", "archPublish") \
     + tuple("arch" + suffix for suffix in MULTIPART_STEPS)
 # The steps that have no outcome.
-NO_OUTCOME = ("archCrash", "gcCrash", "compCrash", "bfCrash", "retire", "lateWrite")
+NO_OUTCOME = ("archCrash", "gcCrash", "compCrash", "bfCrash", "retire", "lateWrite", "leaseExpire")
 
 
 # The step action that samples the kept traces: the model's steps, with the
@@ -140,8 +145,10 @@ def replacer_state(rep: dict) -> dict:
     return out
 
 
-def lifecycle_state(s: dict) -> dict:
-    """The abstract state as the Go tests observe it (lifecycleState)."""
+def lifecycle_state(s: dict, lease: bool = False) -> dict:
+    """The abstract state as the Go tests observe it (lifecycleState). With
+    `lease` it has the lease row and the tokens that the processes hold,
+    which the Go tests observe on a PostgreSQL catalog only."""
     recorded = {k: at for k, at in s["at"].items() if s["ledger"][k] != "NoRec"}
     order = [sorted(k for k in recorded if recorded[k] == at) for at in sorted(set(recorded.values()))]
     gc = {"pc": s["gc"]["pc"]}
@@ -172,17 +179,19 @@ def lifecycle_state(s: dict) -> dict:
         "bf": replacer_state(s["bf"]),
         "late": sorted(s["late"]),
         **multipart,
+        **({"lease": {"owner": s["lease"]["owner"], "token": s["lease"]["token"], "live": s["lease"]["live"]},
+            "held": {str(a): t for a, t in sorted(s["held"].items())}} if lease else {}),
     }
 
 
-def lifecycle_steps(states: list[dict]) -> list[dict]:
+def lifecycle_steps(states: list[dict], lease: bool = False) -> list[dict]:
     """The steps of an ITF trace of the life-cycle model."""
     steps = []
     previous = variable(states[0], "s")
     for state in states[1:]:
         s, last = variable(state, "s"), variable(state, "last")
         step = {"name": last["name"]}
-        if last["name"].startswith("arch"):
+        if last["name"].startswith("arch") or last["name"] in LEASE_STEPS or (last["name"] == "compLoad" and last["who"]):
             step["who"] = last["who"]
         if last["name"] not in NO_OUTCOME:
             step["outcome"] = last["outcome"]
@@ -194,7 +203,7 @@ def lifecycle_steps(states: list[dict]) -> list[dict]:
                   if rec in ("Pending", "Retired") and previous["at"][k] == last["t"]]
             if at:
                 step["upto"] = min(at)
-        step["state"] = lifecycle_state(s)
+        step["state"] = lifecycle_state(s, lease)
         steps.append(step)
         previous = s
     return steps
@@ -210,6 +219,9 @@ def instance_params(spec: pathlib.Path, main: str) -> dict:
     # The Go tests run a trace with multipart uploads on the S3 store.
     if re.search(r"\bMULTIPART\s*=\s*true\b", match.group(1)):
         params["MULTIPART"] = 1
+    # And a trace with the archiver lease on a PostgreSQL catalog.
+    if re.search(r"\bLEASE\s*=\s*true\b", match.group(1)):
+        params["LEASE"] = 1
     missing = [p for p in CODE_PARAMS if p not in params]
     if missing:
         raise TraceError(f"module {main} does not set {', '.join(missing)}")
@@ -220,8 +232,8 @@ def trace_from_itf(itf: dict, spec: str, main: str, params: dict, seed: str, not
     trace = {"spec": spec, "main": main, "source": "quint", "seed": seed}
     if note:
         trace["note"] = note
-    trace["params"] = {p: params[p] for p in CODE_PARAMS + ("MULTIPART",) if p in params}
-    trace["steps"] = lifecycle_steps(itf["states"])
+    trace["params"] = {p: params[p] for p in CODE_PARAMS + STORE_SWITCHES if p in params}
+    trace["steps"] = lifecycle_steps(itf["states"], params.get("LEASE") == 1)
     return trace
 
 
@@ -286,7 +298,10 @@ def generate(args) -> int:
 def witness_checks(spec: str) -> list[tuple[str, str]]:
     """The (module, definition) of every `reachable` check of a model."""
     checks = json.loads((SPECS / "checks.json").read_text())["checks"]
-    return [(c["main"], c["property"]) for c in checks if c["spec"] == spec and c["expect"] == "reachable"]
+    # A witness that the sampling does not reach is checked by the model
+    # checker only: its check says "keptTrace": false, and why.
+    return [(c["main"], c["property"]) for c in checks if c["spec"] == spec and c["expect"] == "reachable"
+            and c.get("keptTrace", True)]
 
 
 def witness_name(main: str, definition: str) -> str:
@@ -341,7 +356,9 @@ def lifecycle_expectation(state: dict) -> str:
         f"KEYS.forall(k => s.objects.get(k) == ({objects}Absent))",
         f"KEYS.forall(k => s.ledger.get(k) == ({ledger}NoRec))",
     ]
-    order = state.get("order", [])
+    # A run with the lease observes no order of the record times: its
+    # database stamps every key at its own statement, and it has no collector.
+    order = [] if "lease" in state else state.get("order", [])
     for group in order:
         parts += [f"s.at.get({group[0]}) == s.at.get({k})" for k in group[1:]]
     parts += [f"s.at.get({a[0]}) < s.at.get({b[0]})" for a, b in zip(order, order[1:])]
@@ -366,6 +383,12 @@ def lifecycle_expectation(state: dict) -> str:
     mpu = "".join(f"if (k == {k}) {n} else " for k, n in state.get("mpu", {}).items())
     parts.append(f"KEYS.forall(k => s.mpu.get(k) == ({mpu}-1))")
     parts.append(f"s.uploads == {quint_set(state.get('uploads', []))}")
+    # The lease row and the held tokens, which only a run on a PostgreSQL
+    # catalog observes (check_recorded requires them of such a run).
+    if "lease" in state:
+        lease = state["lease"]
+        parts.append(f"s.lease == {{ owner: {lease['owner']}, token: {lease['token']}, live: {'true' if lease['live'] else 'false'} }}")
+        parts += [f"s.held.get({a}) == {t}" for a, t in sorted(state.get("held", {}).items())]
     parts.append(f"s.late == {quint_set(state.get('late', []))}")
     # The recorded run may be longer and wider than any instance that TLC
     # checked: the model's invariants must hold in every state of it, the
@@ -386,8 +409,12 @@ def lifecycle_action(step: dict) -> str:
         return f'gcClaim({"s.at.get(%d)" % upto if upto else "0"}, "{outcome}")'
     if name in ("gcDelete", "gcAbort", "gcForget", "gcDefer"):
         return f'{name}("{outcome}")'
-    if name in ("gcCrash", "retire", "compCrash", "bfCrash"):
+    if name in ("gcCrash", "retire", "compCrash", "bfCrash", "leaseExpire"):
         return name
+    if name in LEASE_STEPS:
+        return f'{name}({who}, "{outcome}")'
+    if name == "compLoad":
+        return f'compLoad({who}, "{outcome}")'
     if name in REPLACER_STEPS:
         return f'{name}("{outcome}")'
     if name == "bfLoad":
@@ -441,7 +468,7 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None,
     that definition: the check of a kept witness trace (`reaches_witness`).
     """
     steps = trace["steps"]
-    whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1}
+    whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch") or s["name"] in LEASE_STEPS} | {1}
                   | {int(a) for s in steps for a in s.get("state", {}).get("arch", {})})
     keys = [int(k) for s in steps for part in ("objects", "ledger", "mpu") for k in s.get("state", {}).get(part, {})]
     attempts = max([attempts_taken(steps)] + [(k + 1) // 2 for k in keys] + [1])
@@ -456,6 +483,9 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None,
         # With MULTIPART the index of every attempt is a multipart upload, and
         # without it none is: the run says which store it had.
         "MULTIPART": "true" if trace["params"].get("MULTIPART") == 1 else "false",
+        # The same for the lease: the run says whether its catalog had one.
+        "LEASE": "true" if trace["params"].get("LEASE") == 1 else "false",
+        "MAX_TOKENS": sum(1 for s in steps if s["name"] == "leaseAcquire"),
     }
     lines = [f"module {module} {{",
              "  import lifecycle(" + (constants or ", ".join(f"{k} = {v}" for k, v in consts.items())) + ').* from "./lifecycle"']
@@ -535,6 +565,21 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
         # model's text too: keys and counts must be numbers, and an upload
         # belongs to a key that the state names (its ledger record, or its
         # object after the collector forgot the key of an empty upload).
+        if trace["params"].get("LEASE") == 1:
+            lease, held = state.get("lease"), state.get("held")
+            if (not isinstance(lease, dict) or type(lease.get("owner")) is not int or type(lease.get("token")) is not int
+                    or type(lease.get("live")) is not bool):
+                raise TraceError(f"{path}: step {i}: a run with the lease must observe the lease row")
+            if (not isinstance(held, dict) or set(held) != {str(a) for a in state["arch"]}
+                    or not all(k.isdigit() and type(t) is int for k, t in held.items())):
+                raise TraceError(f"{path}: step {i}: a run with the lease must observe the token of every process")
+            # The model has the lease with publication and compaction only:
+            # a backfill there commits without the lease check, and the
+            # order of the record times that a claim needs is not observed.
+            if step["name"] in LEASE_EXCLUDES or step["name"].startswith(("bf", "gc")):
+                raise TraceError(f"{path}: step {i}: {step['name']} is not modeled together with the lease")
+        elif "lease" in state or "held" in state:
+            raise TraceError(f"{path}: step {i}: the state has a lease, and the run's parameters have none")
         mpu, uploads = state.get("mpu", {}), state.get("uploads", [])
         if not isinstance(mpu, dict) or not all(k.isdigit() and type(n) is int and n >= 0 for k, n in mpu.items()):
             raise TraceError(f"{path}: step {i}: mpu does not map keys to numbers of parts")
@@ -546,7 +591,10 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
             if "pc" not in state[name] or (state[name]["pc"] == "RSelected" and type(state[name].get("next")) is not int):
                 raise TraceError(f"{path}: step {i}: {name} lacks its pc or the key that it reads next")
         ordered = sorted(k for group in state["order"] for k in group)
-        if ordered != sorted(int(k) for k in state["ledger"]):
+        if trace["params"].get("LEASE") == 1:
+            if state["order"]:
+                raise TraceError(f"{path}: step {i}: a run with the lease observes no order of the record times")
+        elif ordered != sorted(int(k) for k in state["ledger"]):
             raise TraceError(f"{path}: step {i} orders the keys {ordered}, but the ledger holds {sorted(state['ledger'])}")
         if state["gc"]["pc"] == "GDeleting" and not state["gc"].get("next"):
             raise TraceError(f"{path}: step {i}: the collector deletes, but the state names no next key")

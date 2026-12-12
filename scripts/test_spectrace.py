@@ -181,6 +181,55 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^  const \w+: bool$", model, re.M)),
                          len(spectrace.LIFECYCLE_SWITCHES) + len(spectrace.PROCESS_SWITCHES) + len(spectrace.STORE_SWITCHES))
 
+    def test_the_archiver_lease(self):
+        # The lease row and the held tokens are part of the state of an
+        # instance with the lease, and of no other.
+        leased = {
+            "arch": {"#map": [[big(1), {"pc": tag("AIdle"), "att": big(0), "idx": big(0), "gen": big(0)}]]},
+            "lease": {"owner": big(2), "token": big(3), "live": True},
+            "held": {"#map": [[big(1), big(0)], [big(2), big(3)]]},
+        }
+        states = [itf_state(("init", 0, "ok", 0)), itf_state(("leaseAcquire", 2, "ok", 0), **leased)]
+        step = spectrace.lifecycle_steps(states, True)[0]
+        self.assertEqual((step["name"], step["who"]), ("leaseAcquire", 2))
+        self.assertEqual((step["state"]["lease"], step["state"]["held"]), ({"owner": 2, "token": 3, "live": True}, {"1": 0, "2": 3}))
+        self.assertNotIn("lease", spectrace.lifecycle_steps(states)[0]["state"])
+        expectation = spectrace.lifecycle_expectation(step["state"])
+        self.assertIn("s.lease == { owner: 2, token: 3, live: true }", expectation)
+        self.assertIn("s.held.get(2) == 3", expectation)
+        self.assertEqual([spectrace.lifecycle_action(s) for s in (
+            {"name": "leaseAcquire", "who": 2, "outcome": "lost"}, {"name": "leaseExpire"},
+            {"name": "compLoad", "who": 1, "outcome": "ok"}, {"name": "compLoad", "outcome": "ok"})],
+            ['leaseAcquire(2, "lost")', "leaseExpire", 'compLoad(1, "ok")', 'compLoad(0, "ok")'])
+        # The run says whether its catalog had a lease, and every acquisition
+        # may take a token.
+        trace = dict(self.trace(), params=dict(self.trace()["params"], LEASE=1))
+        trace["steps"] = [{"name": "leaseAcquire", "who": 1, "outcome": "ok"}] + trace["steps"]
+        module = spectrace.lifecycle_module(trace, "t")
+        self.assertIn("LEASE = true", module)
+        self.assertIn("MAX_TOKENS = 1", module)
+        self.assertIn("LEASE = false", spectrace.lifecycle_module(self.trace(), "t"))
+        self.assertEqual(spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "lifecycle_lease").get("LEASE"), 1)
+        # A recorded run with the lease must observe the lease.
+        recorded = {"params": dict(self.trace()["params"], LEASE=1), "steps": [dict(self.trace()["steps"][2])]}
+        with self.assertRaises(spectrace.TraceError):
+            spectrace.check_recorded(pathlib.Path("x.json"), recorded)
+        # ... the token of every process, and no step that the model does
+        # not have together with the lease.
+        step = recorded["steps"][0]
+        state = dict(step["state"], order=[], lease={"owner": 1, "token": 1, "live": True}, held={a: 1 for a in step["state"]["arch"]})
+        complete = dict(recorded, steps=[dict(step, state=state)])
+        spectrace.check_recorded(pathlib.Path("x.json"), complete)
+        for broken in (dict(step, state=dict(state, held={})),
+                       dict(step, state=dict(state, held=dict(state["held"], **{"9": 1}))),
+                       dict(step, name="gcClaim", state=state), dict(step, name="bfLoad", state=state),
+                       dict(step, name="retire", state=state)):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(pathlib.Path("x.json"), dict(recorded, steps=[broken]))
+        # A witness that only the model checker reaches has no kept trace.
+        self.assertNotIn(("lifecycle_lease", "NeverFencedAfterSuccessor"), spectrace.witness_checks("lifecycle.qnt"))
+        self.assertIn(("lifecycle_lease", "NeverTakenOver"), spectrace.witness_checks("lifecycle.qnt"))
+
     def test_multipart_uploads(self):
         # The state of an upload follows the program counter, and the open
         # uploads and the recorded upload IDs are part of the state.

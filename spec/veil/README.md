@@ -144,7 +144,9 @@ Left out:
   (`lifecycle_impl`): every switch is true. The two variants below remove one
   mechanism each.
 - Everything that the Quint model leaves out: empty windows as a special
-  case, several packs per window, the lease and readers.
+  case, several packs per window, and readers.
+- The archiver lease, which the Quint model has since
+  [ADR 0027](../../docs/adr/0027-archiver-lease-in-the-lifecycle-model.md).
 - Compaction and backfill, which the Quint model has since
   [ADR 0025](../../docs/adr/0025-compaction-and-backfill-in-the-lifecycle-model.md),
   and multipart uploads, which it has since

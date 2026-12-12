@@ -97,12 +97,39 @@ A compaction or a backfill never removes a sample that Cold stores: the span or 
 No publication or compaction commits after one that was made with a newer fencing token.
 
 - Status: **checked**
-- Formal statement: `MonotoneFencing` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
-- Code: `validateLease` (`internal/catalog/postgres_lease.go`)
-- Checked by: `model-checking`
-- Tests: `TestPostgresLeaseOwnershipAndFencing`
+- Formal statement: `MonotoneFencing` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `MonotoneFencing` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
+- Code: `validateLease` (`internal/catalog/postgres_lease.go`), `publishWindow` (`internal/catalog/postgres.go`), `compactWindowsTx` (`internal/catalog/postgres_compact.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulationLease`, `TestPostgresLeaseOwnershipAndFencing`
+- Code mutants that a suite must detect through it: `compact-without-lease-check` (pg)
 - Assumes: A-CAT-1
-- Note: PostgreSQL only. The Go test needs VMTIER_TEST_POSTGRES_DSN; the simulation runs on SQLite and has no lease.
+- Note: PostgreSQL only. The life-cycle tests run the real catalog with two archiver processes that the test drives: they need VMTIER_TEST_POSTGRES_DSN, and `make verify` and `make test-dst` start a temporary server. The lease expires when a step of the test moves its expiry into the past of the database's clock. The loop that acquires, renews and releases the lease in the service (runArchiveLeadership in cmd/vmtier) is not on this path; the model and the tests state its two rules as conditions of their steps (a process acquires and releases only when its passes have ended; after a failed renewal it starts no pass and releases), and cmd/vmtier:TestArchiveLeaseFailureAndShutdownDrainBeforeRelease tests the loop. A backfill under the lease is not on this path. The expiry happens between two calls of the test, never inside a transaction. Mutants compact-without-lease-check (the simulation on PostgreSQL) for this property; publish-without-lease-check is detected through S-LEASE-3, which a commit outside the lease breaks first.
+
+### S-LEASE-3 CommitsUnderLease
+
+Every publication and compaction commits while the lease row is live and names the committing process and the token of its pass.
+
+- Status: **checked**
+- Formal statement: `CommitsUnderLease` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
+- Code: `validateLease` (`internal/catalog/postgres_lease.go`), `publishWindow` (`internal/catalog/postgres.go`), `compactWindowsTx` (`internal/catalog/postgres_compact.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulationLease`
+- Code mutants that a suite must detect through it: `publish-without-lease-check` (mbt), `publish-without-lease-check` (pg), `compact-without-lease-check` (mbt), `lease-ignores-expiry` (mbt), `lease-ignores-expiry` (pg)
+- Assumes: A-CAT-1
+- Note: As S-LEASE-1. This is the check of the transaction itself; S-LEASE-1 is its consequence for the order of commits. The model keeps a history variable that reads the row at each commit and does not use the definition of the lease check. The Go tests read the row after each commit of a publication or a compaction; no call runs between the commit and that read. In the model and in the tests a process has no pass under an older token of its own when it acquires again (it drains first), so a commit with the right owner and a wrong token does not occur: a check that compared the owner and the expiry only would pass both. The TLA+ model has no statement of this property.
+
+### S-LEASE-4 LeaseExclusive
+
+A live lease ends only by its owner's release or by its expiry, and a lease that ended becomes live only with a newer token.
+
+- Status: **checked**
+- Formal statement: `LeaseExclusive` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
+- Code: `AcquireLease` (`internal/catalog/postgres_lease.go`), `RenewLease` (`internal/catalog/postgres_lease.go`), `ReleaseLease` (`internal/catalog/postgres_lease.go`)
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulationLease`
+- Code mutants that a suite must detect through it: `lease-acquire-steals` (mbt), `lease-acquire-steals` (pg), `lease-release-by-anyone` (mbt), `lease-release-by-anyone` (pg), `lease-renew-revives` (mbt), `lease-renew-revives` (pg)
+- Assumes: A-CAT-1
+- Note: As S-LEASE-1. The catalog properties do not depend on this one: the lease check refuses the earlier holder also when another process takes a live lease (the variant lifecycle_lease_steals violates only this property). It is what keeps two processes from working at the same time. The model and the Go tests compare the lease row before and after every acquisition, renewal and release. The TLA+ model has no statement of this property.
 
 ### S-READ-1 SuccessMatchesPlan
 
@@ -310,10 +337,13 @@ The catalog generation counts the committed publications, compactions and backfi
 A fencing token is handed to one owner only.
 
 - Status: **checked**
-- Formal statement: `TokensUnique` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
+- Formal statement: `TokensUnique` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `TokensUnique` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
 - Code: `AcquireLease` (`internal/catalog/postgres_lease.go`)
-- Checked by: `model-checking`
+- Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulationLease`
+- Code mutants that a suite must detect through it: `lease-token-reused` (mbt), `lease-token-reused` (pg)
 - Assumes: A-CAT-1
+- Note: As S-LEASE-1. The tests give every archiver process one owner name for its life; a process that stops and starts again with a new name is not on the path. The Go tests record the owner of every token that a call returned and of every token that the lease row shows after a lease call, so also the token of an acquisition whose reply was lost.
 
 ### S-CACHE-1 CacheVerified
 
@@ -413,16 +443,16 @@ Every query ends within the request cap with a complete result or an error.
 
 ### R-LIFE-1 LifecycleRefinement
 
-Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
+Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload and every call on the archiver lease among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.
 
 - Status: **tested**
 - Formal statement: `Safety` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
-- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`), `putMultipart` (`internal/objectstore/multipart.go`)
+- Code: `RunPass` (`internal/archive/sqlite.go`), `RunPass` (`internal/archive/gc.go`), `PublishWindow` (`internal/catalog/sqlite.go`), `RecordPendingObjects` (`internal/catalog/sqlite_pending.go`), `RunPass` (`internal/archive/compact.go`), `Run` (`internal/archive/backfill.go`), `replaceWindows` (`internal/catalog/sqlite_compact.go`), `putMultipart` (`internal/objectstore/multipart.go`), `AcquireLease` (`internal/catalog/postgres_lease.go`), `RenewLease` (`internal/catalog/postgres_lease.go`), `ReleaseLease` (`internal/catalog/postgres_lease.go`)
 - Checked by: `mbt`, `trace-validation`, `mutation`
-- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleSimulationMultipart`
-- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt), `compact-misaligned-buckets` (dst), `compact-swallows-commit-error` (mbt), `compact-swallows-commit-error` (dst), `backfill-exports-first-base-window` (mbt), `multipart-parts-before-record` (mbt), `record-upload-on-claimed-key` (mbt), `collector-skips-abort` (mbt), `multipart-no-abort-after-error` (mbt), `multipart-swallows-completion-error` (mbt), `multipart-repeats-first-part` (mbt), `collector-deletes-before-abort` (mbt), `collector-ignores-abort-error` (mbt)
+- Tests: `TestLifecycleTraces`, `TestLifecycleSimulation`, `TestLifecycleSimulationMultipart`, `TestLifecycleSimulationLease`
+- Code mutants that a suite must detect through it: `no-read-back-payload` (mbt), `no-read-back-index` (mbt), `read-back-length-only` (mbt), `swallow-record-error` (mbt), `record-after-put` (mbt), `swallow-put-error` (mbt), `reuse-attempt-keys` (mbt), `claim-without-mark` (mbt), `publish-claimed-keys` (mbt), `forget-undeleted` (mbt), `swallow-delete-error` (mbt), `claim-skips-claimed` (mbt), `publish-always-fails` (mbt), `claim-skips-pending` (mbt), `retire-does-nothing` (mbt), `retire-does-nothing` (dst), `compact-first-window-only` (mbt), `compact-merges-nothing` (mbt), `compact-misaligned-buckets` (dst), `compact-swallows-commit-error` (mbt), `compact-swallows-commit-error` (dst), `backfill-exports-first-base-window` (mbt), `multipart-parts-before-record` (mbt), `record-upload-on-claimed-key` (mbt), `collector-skips-abort` (mbt), `multipart-no-abort-after-error` (mbt), `multipart-swallows-completion-error` (mbt), `multipart-repeats-first-part` (mbt), `collector-deletes-before-abort` (mbt), `collector-ignores-abort-error` (mbt), `lease-retry-extends` (mbt), `lease-retry-extends` (pg), `lease-renew-keeps-expiry` (mbt), `lease-renew-keeps-expiry` (pg), `lease-ttl-in-seconds` (mbt), `lease-ttl-in-seconds` (pg)
 - Assumes: A-SIM-1, A-CAT-1, A-STORE-1, A-STORE-3
-- Note: Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. It is not a proof of refinement, and it does not cover PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates.
+- Note: Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. The archiver lease runs on the PostgreSQL catalog with the directory store, without the collector and Cold retention. It is not a proof of refinement, and it does not cover the collector, Cold retention, backfill or multipart uploads on PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates. For the lease the Go test does more: after each lease call that met no injected fault it compares the error and the lease row with what the model's step gives, and the time to live with the time asked (a granted or renewed lease lives for it; the retry of a live owner does not extend it). The model has no time to live; that part is a check of the code against the documented contract of the calls.
 
 ## Assumptions about the environment
 

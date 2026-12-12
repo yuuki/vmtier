@@ -27,6 +27,17 @@
       },
       "when": "expected",
       "what": "12 fixed seeds (23 to 34) of the deterministic simulation on the S3 endpoint with multipart uploads; it runs only on the mutants that expect a detection of it. The seeds are the first twelve in a row in which a collector's abort fails and a completion lands between a collector's two calls"
+    },
+    "pg": {
+      "package": "./internal/archive",
+      "run": "^TestLifecycleSimulationLease$",
+      "env": {
+        "VMTIER_DST_SEEDS": "160",
+        "VMTIER_DST_BASE": "1",
+        "VMTIER_DST_STEPS": "60"
+      },
+      "when": "expected",
+      "what": "40 fixed seeds of the deterministic simulation on a PostgreSQL catalog with the archiver lease; it runs only on the mutants that expect a detection of it, and needs VMTIER_TEST_POSTGRES_DSN (make test-mutation starts a server)"
     }
   },
   "mutants": [
@@ -727,6 +738,188 @@
       ],
       "expect": {
         "s3": "S-OBJ-5"
+      }
+    },
+    {
+      "id": "publish-without-lease-check",
+      "class": "a guard is removed",
+      "description": "publishWindow does not check the lease and its fencing token: a process whose lease another one took over publishes after its successor.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": "lifecycle_lease_no_fencing",
+      "edits": [
+        {
+          "find": "func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, publication Publication) (uint64, error) {\n\treturn p.Postgres.publishWindow(ctx, expected, publication, p.lease)",
+          "replace": "func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, publication Publication) (uint64, error) {\n\treturn p.Postgres.publishWindow(ctx, expected, publication, Lease{CatalogID: \"unfenced\"})"
+        },
+        {
+          "find": "func (p *Postgres) validateLease(ctx context.Context, tx *sql.Tx, lease Lease) error {\n",
+          "replace": "func (p *Postgres) validateLease(ctx context.Context, tx *sql.Tx, lease Lease) error {\n\tif lease.CatalogID == \"unfenced\" {\n\t\treturn nil\n\t}\n"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-3"
+      }
+    },
+    {
+      "id": "compact-without-lease-check",
+      "class": "a guard is removed",
+      "description": "CompactWindows does not check the lease and its fencing token.",
+      "file": "internal/catalog/postgres_compact.go",
+      "model": "lifecycle_lease_compact_no_fencing",
+      "edits": [
+        {
+          "find": "\tif err = p.validateLease(ctx, tx, lease); err != nil {\n\t\treturn 0, false, err\n\t}\n\tpub, newDigest, err := validateCompaction",
+          "replace": "\tif err = p.validateLease(ctx, tx, lease); err != nil && false {\n\t\treturn 0, false, err\n\t}\n\tpub, newDigest, err := validateCompaction"
+        },
+        {
+          "find": "\t\tif err = p.validateLease(ctx, tx, lease); err != nil {\n\t\t\treturn 0, false, err\n\t\t}\n\t\treturn state.Generation, false, tx.Commit()",
+          "replace": "\t\tif err = p.validateLease(ctx, tx, lease); err != nil && false {\n\t\t\treturn 0, false, err\n\t\t}\n\t\treturn state.Generation, false, tx.Commit()"
+        },
+        {
+          "find": "\tif err = p.validateLease(ctx, tx, lease); err != nil {\n\t\treturn 0, false, err\n\t}\n\tif err = tx.Commit(); err != nil {",
+          "replace": "\tif err = p.validateLease(ctx, tx, lease); err != nil && false {\n\t\treturn 0, false, err\n\t}\n\tif err = tx.Commit(); err != nil {"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-1"
+      }
+    },
+    {
+      "id": "lease-token-reused",
+      "class": "a persistence step is changed",
+      "description": "AcquireLease hands out the token of the expired lease again instead of the next one.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": "lifecycle_lease_reused_token",
+      "edits": [
+        {
+          "find": "out := Lease{CatalogID: p.id, Owner: owner, Token: current.Token + 1}",
+          "replace": "out := Lease{CatalogID: p.id, Owner: owner, Token: max(current.Token, 1)}"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-2",
+        "pg": "S-LEASE-2"
+      }
+    },
+    {
+      "id": "lease-ignores-expiry",
+      "class": "a guard is removed",
+      "description": "The lease check of a commit ignores the expiry: a process whose lease expired, and that nobody took over, still commits.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif !active || current.Owner != lease.Owner || current.Token != lease.Token {\n\t\treturn ErrLeaseLost\n\t}\n\treturn nil\n}",
+          "replace": "\tif (!active && false) || current.Owner != lease.Owner || current.Token != lease.Token {\n\t\treturn ErrLeaseLost\n\t}\n\treturn nil\n}"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-3",
+        "pg": "S-LEASE-3"
+      }
+    },
+    {
+      "id": "lease-acquire-steals",
+      "class": "a guard is removed",
+      "description": "AcquireLease takes a live lease of another owner.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": "lifecycle_lease_steals",
+      "edits": [
+        {
+          "find": "\t\tif current.Owner != owner {\n\t\t\treturn Lease{}, ErrLeaseHeld\n\t\t}\n\t\treturn current, tx.Commit()\n\t}",
+          "replace": "\t\tif current.Owner == owner {\n\t\t\treturn current, tx.Commit()\n\t\t}\n\t}"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
+      }
+    },
+    {
+      "id": "lease-release-by-anyone",
+      "class": "a guard is removed",
+      "description": "ReleaseLease clears the row also when another process has taken the lease over.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tif current.Token != lease.Token || (current.Owner != \"\" && current.Owner != lease.Owner) {\n\t\treturn ErrLeaseLost\n\t}\n\tif _, err = tx.ExecContext",
+          "replace": "\tif current.Token != lease.Token && false {\n\t\treturn ErrLeaseLost\n\t}\n\tif _, err = tx.ExecContext"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
+      }
+    },
+    {
+      "id": "lease-renew-revives",
+      "class": "a guard is removed",
+      "description": "RenewLease extends a lease that has expired.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "WHERE singleton=1 AND owner=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING expires_at`",
+          "replace": "WHERE singleton=1 AND owner=$2 AND token=$3 RETURNING expires_at`"
+        }
+      ],
+      "expect": {
+        "mbt": "S-LEASE-4",
+        "pg": "S-LEASE-4"
+      }
+    },
+    {
+      "id": "lease-retry-extends",
+      "class": "a persistence step is changed",
+      "description": "AcquireLease extends the live lease of the same owner: the retry of a lost reply moves the expiry.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\treturn current, tx.Commit()\n\t}\n\tif current.Token == math.MaxInt64 {",
+          "replace": "\t\tif _, err = tx.ExecContext(ctx, `UPDATE `+p.table(\"archive_lease\")+` SET expires_at=clock_timestamp()+($1 * interval '1 millisecond') WHERE singleton=1`, ttl.Milliseconds()); err != nil {\n\t\t\treturn Lease{}, err\n\t\t}\n\t\treturn current, tx.Commit()\n\t}\n\tif current.Token == math.MaxInt64 {"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "lease-renew-keeps-expiry",
+      "class": "a persistence step is changed",
+      "description": "RenewLease reports success and does not extend the expiry.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "SET expires_at=clock_timestamp()+($1 * interval '1 millisecond') WHERE singleton=1 AND owner=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING expires_at`",
+          "replace": "SET expires_at=expires_at+($1 * interval '0 millisecond') WHERE singleton=1 AND owner=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING expires_at`"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "lease-ttl-in-seconds",
+      "class": "a persistence step is changed",
+      "description": "AcquireLease takes the time to live in seconds: the lease lives a thousand times longer than asked.",
+      "file": "internal/catalog/postgres_lease.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "expires_at=clock_timestamp()+($3 * interval '1 millisecond') WHERE singleton=1 RETURNING expires_at`, out.Owner",
+          "replace": "expires_at=clock_timestamp()+($3 * interval '1 second') WHERE singleton=1 RETURNING expires_at`, out.Owner"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "pg": "R-LIFE-1"
       }
     }
   ]

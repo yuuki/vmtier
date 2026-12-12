@@ -52,6 +52,20 @@ class PropertiesTest(unittest.TestCase):
                              "docs/properties.md is not the rendering"):
                 self.assertIn(expected, found)
 
+    def test_a_lease_property_needs_an_instance_with_the_lease(self):
+        for change, expected in ((lambda ref: ref.pop("instance"), "must name an instance"),
+                                 (lambda ref: ref.update(instance="lifecycle_impl"), "must name an instance")):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = self.copy(tmp)
+                path = repo / "specs" / "properties.json"
+                registry = json.loads(path.read_text())
+                prop = next(p for p in registry["properties"] if p["id"] == "S-LEASE-1")
+                change(next(ref for ref in prop["formal"] if ref["tool"] == "quint"))
+                path.write_text(json.dumps(registry))
+                self.assertIn("property S-LEASE-1: a property of the archiver lease " + expected, "\n".join(properties.problems(repo)))
+        self.assertTrue(properties.lease_instance("module m {\n  import x(LEASE = true, A = 1).*\n}\n", "m"))
+        self.assertFalse(properties.lease_instance("module m {\n  import x(LEASE = false).*\n}\nmodule n {\n  import x(LEASE = true).*\n}\n", "m"))
+
     def test_an_identifier_in_a_go_test_must_be_registered(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.copy(tmp)

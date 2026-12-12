@@ -84,13 +84,19 @@ the state also has the parts of every open upload and the keys whose ledger
 record holds an upload ID, and the index of an attempt is uploaded with one
 step for each request: the creation, the record of the upload ID, two parts,
 the completion, and the abort after an error or by the collector
-(`lifecycle_multipart`, `lifecycle_multipart_compact`). Compaction and
+(`lifecycle_multipart`, `lifecycle_multipart_compact`). With the archiver
+lease ([ADR 0027](../docs/adr/0027-archiver-lease-in-the-lifecycle-model.md))
+it has the lease row, the token that each archiver process holds, the calls
+that acquire, renew and release the lease, and the moment at which the lease
+expires (`lifecycle_lease`, `lifecycle_lease_compact`). Compaction and
 backfill run in separate small instances (`lifecycle_compact`,
 `lifecycle_compact_two_faults`, `lifecycle_compact_three`,
 `lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
 the main instance keeps its size. `make test-quint` runs each check on a copy
 of the file with the modules of its instance only, and checks the witnesses
-of these instances and of the two with multipart uploads by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
+of these instances, of the two with multipart uploads and of the two with
+the lease by their kept traces (one witness of the lease, which the sampling
+does not reach, on TLC). `WindowsAppendOnly`, a property of steps, is an invariant over a
 history variable here; the model says why it is as strong. Unlike the other
 models, this one is also a test model: `scripts/spectrace.py` turns its traces
 into schedules that `TestLifecycleTraces` replays against the code.
@@ -194,6 +200,7 @@ future edit of the model, not of the code.
 | lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows and spans partition the range from the retained start to the coverage end; the generation counts the publications and the replacements, each once. |
 | lifecycle | `WindowsAppendOnly`, `ReplacementsKeepSamples` | A published window leaves only by retirement, by a compaction's wider span or by a backfill's window of the same bounds; no replacement loses a stored sample. |
 | lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
+| lifecycle | `MonotoneFencing`, `TokensUnique` | No publication or compaction commits after one made with a newer fencing token; a token is handed to one owner only. |
 | lifecycle | `MultipartUploadsAccounted`, `CollectedUploadsLeaveNothing` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it; once the collector forgot the key of an upload, no object is stored under it. |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
@@ -383,7 +390,8 @@ replayed against the code and the states compared after every step, and
 recorded simulated runs of the code are checked to be executions of the model.
 Both are tests of sampled executions on the SQLite catalog and the directory
 store, or for multipart uploads the real S3 client against an S3 endpoint in
-memory, not a proof that the code refines the model.
+memory, or for the lease a PostgreSQL catalog, not a proof that the code
+refines the model.
 
 ## Assumptions and what is not verified
 
@@ -435,7 +443,8 @@ Not verified:
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
 - **In `lifecycle`:** collector passes of several batches (the model ends a
   pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
-  the PostgreSQL lease (the TLA+ model has it), a multipart upload of the
+  the lease together with the collector, Cold retention, backfill, a fault
+  of a replacement or a process that stops; a multipart upload of the
   payload or of more than two parts, a part that S3 accepts after an abort,
   the retries of the S3 client, a multipart upload of the backfiller and a
   multipart compaction with retirement (no instance has them; the simulation

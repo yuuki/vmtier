@@ -37,6 +37,10 @@ TV_SEEDS ?= 3
 # Mutants that `make test-mutation` builds and tests at the same time.
 MUTATION_JOBS ?= 2
 QUINT_JOBS ?= 2
+# The tests of the archiver lease need a PostgreSQL database: this runs a
+# command with VMTIER_TEST_POSTGRES_DSN, and starts a temporary server when
+# the variable is not set.
+WITH_POSTGRES = $(PYTHON) scripts/with_postgres.py --
 # An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
 override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
@@ -124,7 +128,9 @@ properties:
 # testdata, against the code. The instances with compaction and backfill are
 # sampled with the model's `sampleStep` and MBT_REPLACE_STEPS steps: a
 # compaction needs about thirty calls that succeed, which the uniform choice
-# of `step` does not reach. The instances with multipart uploads are sampled
+# of `step` does not reach. The instances with the archiver lease are sampled
+# in the same way and replayed on a PostgreSQL catalog (WITH_POSTGRES). The
+# instances with multipart uploads are sampled
 # in the same way, MBT_MULTIPART_TRACES times each, and replayed on the S3
 # endpoint of internal/simtest. Needs Node.js 20+.
 test-mbt:
@@ -137,39 +143,44 @@ test-mbt:
 		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
+	@set -e; for main in lifecycle_lease lifecycle_lease_compact; do \
+		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
+	done
 	@set -e; for main in lifecycle_multipart lifecycle_multipart_compact; do \
 		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) \
 			--samples $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
-		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
+		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
 # Rewrite the kept traces of testdata: one for every witness of
 # specs/lifecycle.qnt in specs/checks.json. Run it after the model changed.
 lifecycle-witnesses:
 	$(PYTHON) scripts/spectrace.py witnesses
 # Deterministic simulation: DST_SEEDS seeds from DST_BASE, DST_STEPS steps
 # each, a twentieth as many seeds on the S3 endpoint with multipart uploads
-# (TestLifecycleSimulationMultipart), and the check that a seed gives the
-# same run twice. One seed:
+# (TestLifecycleSimulationMultipart), a quarter as many on a PostgreSQL
+# catalog with the archiver lease (TestLifecycleSimulationLease), and the
+# check that a seed gives the same run twice. One seed:
 # VMTIER_DST_SEED=n go test ./internal/archive -run 'TestLifecycleSimulation$'.
 test-dst:
 	VMTIER_DST_SEEDS=$(DST_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) \
 		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
-		$(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
+		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
 # Trace validation: record the simulated runs of TV_SEEDS seeds of the code
-# (two for each seed, and one run with multipart uploads for every twenty
-# seeds, at least one) and ask Quint whether specs/lifecycle.qnt allows each.
+# (two for each seed, one run with multipart uploads for every twenty seeds
+# and one with the archiver lease for every four, at least one of each) and ask Quint whether specs/lifecycle.qnt allows each.
 # Needs Node.js 20+.
 test-trace-validation:
 	rm -rf "$(VERIFY_ARTIFACTS)/dst-traces"
 	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/dst-traces" \
 		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
-		$(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart)?$$' ./internal/archive
+		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart|Lease)?$$' ./internal/archive
 	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property.
 test-mutation:
-	$(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json"
+	$(WITH_POSTGRES) $(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json"
 # Veil: the inductive invariant of the object life cycle for any number of
 # keys (spec/veil). Needs elan on PATH; the first run builds Veil.
 test-veil:
