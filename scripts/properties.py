@@ -58,6 +58,9 @@ METHOD_TESTS = {
 MULTIPART_SIMULATION = "TestLifecycleSimulationMultipart"
 # The same for the archiver lease and the simulation on PostgreSQL.
 LEASE_SIMULATION = "TestLifecycleSimulationLease"
+# The properties of the archiver lease hold for no reason in an instance
+# without the lease, so their Quint statement must name one that has it.
+LEASE_PREFIX = "S-LEASE-"
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
 
@@ -105,6 +108,14 @@ def symbol_exists(path: pathlib.Path, symbol: str) -> bool:
     return re.search(r"^func\s+(\([^)]*\)\s*)?" + re.escape(symbol) + r"\b", path.read_text(), re.M) is not None
 
 
+def lease_instance(text: str, instance: str | None) -> bool:
+    """Whether `instance` is a module of the model file that sets LEASE = true."""
+    if not instance:
+        return False
+    module = re.search(r"^module\s+" + re.escape(instance) + r"\s*\{(.*?)^\}", text, re.M | re.S)
+    return module is not None and re.search(r"\bLEASE = true\b", module.group(1)) is not None
+
+
 def test_exists(package: pathlib.Path, name: str) -> bool:
     pattern = re.compile(r"^func\s+" + re.escape(name) + r"\(", re.M)
     return any(pattern.search(p.read_text()) for p in package.glob("*_test.go"))
@@ -150,6 +161,8 @@ def problems(repo: pathlib.Path) -> list[str]:
             if ref["tool"] == "quint":
                 if not quint_defined(text, name):
                     out.append(f"{where}: {ref['spec']} does not define {name}")
+                elif pid.startswith(LEASE_PREFIX) and not lease_instance(text, ref.get("instance")):
+                    out.append(f"{where}: a property of the archiver lease must name an instance of {spec.name} with LEASE = true")
                 elif not quint_checked(checks, spec.name, text, name, ref.get("instance")):
                     out.append(f"{where}: no pass check of specs/checks.json covers {name} of {spec.name}"
                                + (f" on the instance {ref['instance']}" if ref.get("instance") else ""))
