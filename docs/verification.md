@@ -604,7 +604,7 @@ replaces the other.
 
 `scripts/e2e_recovery.py` and `scripts/e2e_serve.py` stop the whole service
 binary during an export and restart it; they need the stock VM build and run
-in the `mvp` CI job.
+in the `e2e` CI matrix.
 
 ### What the simulation does not control
 
@@ -647,15 +647,28 @@ The cost of a check decides where it runs. The measured times are under
 
 | When | Check | Job |
 | --- | --- | --- |
-| Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `mvp` |
+| Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `go-tests` |
 | | Static analysis | `lint`; the `security` workflow |
 | | Model checking of every Quint model and the TLA+ model; Lean proofs | `quint`, `tla`, `lean` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |
-| | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs, all mutants; the job has no database service, so the targets start a temporary PostgreSQL server from the runner's installation or a container | `verify` |
+| | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs, all mutants. Each runner starts a temporary PostgreSQL server from its installation or a container | `verify` and both `mutation` jobs |
 | Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
+
+On pull requests and pushes, `make verify-traces` runs the registry, model
+traces and trace validation in parallel with two jobs running
+`make test-mutation`. Each mutation job checks the unchanged code first.
+The two reports are in `verification-mutation-1` and `verification-mutation-2`.
+The scheduled and manual runs keep the full mutation report in `verification`.
+
+The Quint matrix splits `lifecycle.qnt` four ways and `coldread.qnt` three
+ways. Shard I/N takes every Nth entry of the selected manifest starting
+at entry I, counting from one. Each Quint check keeps all its backends.
+For example, run `make test-quint QUINT_SPEC=lifecycle.qnt QUINT_SHARD=2/4`
+or `make test-mutation MUTATION_SHARD=1/2`. Omit the shard to run all entries.
+The local `make verify` target still runs both traces and mutations.
 
 The model checks of `lifecycle.qnt` run on a copy of the file with the
 modules of one instance each, and the 16 witnesses of compaction and backfill
@@ -696,8 +709,8 @@ lease traces; neither has run with them, and the release job was already
 estimated above its limit.
 
 A failed `verify` job uploads `.cache/verify/failures/` (the steps of each
-failed run), `.cache/verify/dst-traces/` (the recorded runs that the model
-was asked about) and the mutation report as an artifact. The fresh model
+failed run) and `.cache/verify/dst-traces/` (the recorded runs that the model
+was asked about) as an artifact. The fresh model
 traces of a failed model-based test are not uploaded: its report gives the
 seed and the counts to generate them again with `make test-mbt`.
 
@@ -711,7 +724,8 @@ The checks only bind a change when the change cannot switch them off. These
 are repository settings, which this page can only recommend:
 
 - Protect `main`: require a pull request, and require the status checks
-  `lint`, `fuzz`, `tla`, `quint` (all five models), `lean`, `veil`, `verify`, `mvp`
+  `lint`, `fuzz`, `tla`, `quint` (all models and shards), `lean`, `veil`, `verify`,
+  `mutation` (both shards), `Go and E2E checks`
   and `release-check` to pass on the merge commit.
 - Require review by a code owner for `.github/workflows/`, `Makefile`,
   `specs/`, `spec/`, `scripts/quint.py`, `scripts/tlc.py`,

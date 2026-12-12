@@ -68,7 +68,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [verification path of the object life cycle](adr/0024-lifecycle-verification-path.md),
   [compaction and backfill in the life-cycle model](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md),
   [multipart uploads in the life-cycle model](adr/0026-multipart-uploads-in-the-lifecycle-model.md),
-  [the archiver lease in the life-cycle model](adr/0027-archiver-lease-in-the-lifecycle-model.md).
+  [the archiver lease in the life-cycle model](adr/0027-archiver-lease-in-the-lifecycle-model.md),
+  [parallel CI](adr/0028-parallel-ci.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
