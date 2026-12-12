@@ -56,7 +56,7 @@ LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONS
                       "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
                       "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS",
                       "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS", "ABORT_BEFORE_DELETE",
-                      "FENCE_PUBLICATION", "FENCE_REPLACEMENT", "FRESH_TOKENS")
+                      "FENCE_PUBLICATION", "FENCE_REPLACEMENT", "FRESH_TOKENS", "ACQUIRE_REFUSES_HELD")
 # The processes that only some instances of the model have. A recorded run
 # may hold their steps, so `validate` checks it against a model with both.
 PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
@@ -65,6 +65,8 @@ PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
 STORE_SWITCHES = ("MULTIPART", "LEASE")
 # The steps of the archiver lease.
 LEASE_STEPS = ("leaseAcquire", "leaseRenew", "leaseRelease")
+# Steps that the model does not have together with the lease.
+LEASE_EXCLUDES = ("retire", "lateWrite", "archCrash", "compCrash")
 # The steps of the compactor and of the backfiller that take only an outcome.
 # The steps of a multipart upload of the index, without the prefix of their
 # process.
@@ -296,7 +298,10 @@ def generate(args) -> int:
 def witness_checks(spec: str) -> list[tuple[str, str]]:
     """The (module, definition) of every `reachable` check of a model."""
     checks = json.loads((SPECS / "checks.json").read_text())["checks"]
-    return [(c["main"], c["property"]) for c in checks if c["spec"] == spec and c["expect"] == "reachable"]
+    # A witness that the sampling does not reach is checked by the model
+    # checker only: its check says "keptTrace": false, and why.
+    return [(c["main"], c["property"]) for c in checks if c["spec"] == spec and c["expect"] == "reachable"
+            and c.get("keptTrace", True)]
 
 
 def witness_name(main: str, definition: str) -> str:
@@ -565,8 +570,14 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
             if (not isinstance(lease, dict) or type(lease.get("owner")) is not int or type(lease.get("token")) is not int
                     or type(lease.get("live")) is not bool):
                 raise TraceError(f"{path}: step {i}: a run with the lease must observe the lease row")
-            if not isinstance(held, dict) or not held or not all(k.isdigit() and type(t) is int for k, t in held.items()):
+            if (not isinstance(held, dict) or set(held) != {str(a) for a in state["arch"]}
+                    or not all(k.isdigit() and type(t) is int for k, t in held.items())):
                 raise TraceError(f"{path}: step {i}: a run with the lease must observe the token of every process")
+            # The model has the lease with publication and compaction only:
+            # a backfill there commits without the lease check, and the
+            # order of the record times that a claim needs is not observed.
+            if step["name"] in LEASE_EXCLUDES or step["name"].startswith(("bf", "gc")):
+                raise TraceError(f"{path}: step {i}: {step['name']} is not modeled together with the lease")
         elif "lease" in state or "held" in state:
             raise TraceError(f"{path}: step {i}: the state has a lease, and the run's parameters have none")
         mpu, uploads = state.get("mpu", {}), state.get("uploads", [])

@@ -13,6 +13,152 @@
  "steps": [
   {
    "name": "leaseAcquire",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 1,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 1,
+     "2": 0
+    }
+   }
+  },
+  {
+   "name": "leaseRenew",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 1,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 1,
+     "2": 0
+    }
+   }
+  },
+  {
+   "name": "leaseExpire",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 1,
+     "token": 1,
+     "live": false
+    },
+    "held": {
+     "1": 1,
+     "2": 0
+    }
+   }
+  },
+  {
+   "name": "leaseRelease",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 0,
+     "token": 1,
+     "live": false
+    },
+    "held": {
+     "1": 0,
+     "2": 0
+    }
+   }
+  },
+  {
+   "name": "leaseAcquire",
    "who": 2,
    "outcome": "ok",
    "state": {
@@ -39,49 +185,12 @@
     "late": [],
     "lease": {
      "owner": 2,
-     "token": 1,
+     "token": 2,
      "live": true
     },
     "held": {
      "1": 0,
-     "2": 1
-    }
-   }
-  },
-  {
-   "name": "leaseAcquire",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 2,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 0,
-     "2": 1
+     "2": 2
     }
    }
   },
@@ -113,19 +222,17 @@
     "late": [],
     "lease": {
      "owner": 2,
-     "token": 1,
+     "token": 2,
      "live": true
     },
     "held": {
      "1": 0,
-     "2": 1
+     "2": 2
     }
    }
   },
   {
-   "name": "leaseAcquire",
-   "who": 1,
-   "outcome": "ok",
+   "name": "leaseExpire",
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -150,12 +257,12 @@
     "late": [],
     "lease": {
      "owner": 2,
-     "token": 1,
-     "live": true
+     "token": 2,
+     "live": false
     },
     "held": {
      "1": 0,
-     "2": 1
+     "2": 2
     }
    }
   },
@@ -187,158 +294,12 @@
     "late": [],
     "lease": {
      "owner": 2,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 0,
-     "2": 1
-    }
-   }
-  },
-  {
-   "name": "leaseExpire",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 2,
-     "token": 1,
-     "live": false
-    },
-    "held": {
-     "1": 0,
-     "2": 1
-    }
-   }
-  },
-  {
-   "name": "leaseAcquire",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 2,
-     "live": true
-    },
-    "held": {
-     "1": 2,
-     "2": 1
-    }
-   }
-  },
-  {
-   "name": "leaseRelease",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 0,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 1
-    }
-   }
-  },
-  {
-   "name": "leaseRenew",
-   "who": 2,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 0,
-     "token": 2,
-     "live": false
-    },
-    "held": {
-     "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -377,13 +338,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -424,13 +385,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -472,13 +433,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -520,13 +481,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -568,13 +529,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   },
@@ -616,13 +577,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 0,
+     "owner": 2,
      "token": 2,
      "live": false
     },
     "held": {
      "1": 0,
-     "2": 0
+     "2": 2
     }
    }
   }

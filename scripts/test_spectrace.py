@@ -214,6 +214,21 @@ class ValidationTest(unittest.TestCase):
         recorded = {"params": dict(self.trace()["params"], LEASE=1), "steps": [dict(self.trace()["steps"][2])]}
         with self.assertRaises(spectrace.TraceError):
             spectrace.check_recorded(pathlib.Path("x.json"), recorded)
+        # ... the token of every process, and no step that the model does
+        # not have together with the lease.
+        step = recorded["steps"][0]
+        state = dict(step["state"], order=[], lease={"owner": 1, "token": 1, "live": True}, held={a: 1 for a in step["state"]["arch"]})
+        complete = dict(recorded, steps=[dict(step, state=state)])
+        spectrace.check_recorded(pathlib.Path("x.json"), complete)
+        for broken in (dict(step, state=dict(state, held={})),
+                       dict(step, state=dict(state, held=dict(state["held"], **{"9": 1}))),
+                       dict(step, name="gcClaim", state=state), dict(step, name="bfLoad", state=state),
+                       dict(step, name="retire", state=state)):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(pathlib.Path("x.json"), dict(recorded, steps=[broken]))
+        # A witness that only the model checker reaches has no kept trace.
+        self.assertNotIn(("lifecycle_lease", "NeverFencedAfterSuccessor"), spectrace.witness_checks("lifecycle.qnt"))
+        self.assertIn(("lifecycle_lease", "NeverTakenOver"), spectrace.witness_checks("lifecycle.qnt"))
 
     def test_multipart_uploads(self):
         # The state of an upload follows the program counter, and the open
