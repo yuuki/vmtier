@@ -8,12 +8,13 @@ variable for the command, and removes the server afterwards:
 
   1. with the `initdb` and `pg_ctl` of a local PostgreSQL installation (on
      PATH or under /usr/lib/postgresql), in a temporary directory, listening
-     on a free loopback port with trust authentication; as root, the server
+     on a free loopback port with a random password; as root, the server
      runs as the user `postgres`, because PostgreSQL refuses to run as root;
   2. otherwise in a container, when `docker` is there.
 
 Without either the script fails: a check that needs the database must not
-pass because the database is missing.
+pass because the database is missing. The server is removed also when the
+script gets SIGTERM or SIGHUP (a cancelled CI job).
 
 Usage: with_postgres.py -- command [argument ...]
 """
@@ -24,7 +25,9 @@ import glob
 import os
 import pathlib
 import pwd
+import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -75,7 +78,15 @@ def start_local(binaries: pathlib.Path) -> tuple[str, callable]:
     if os.geteuid() == 0:
         shutil.chown(work, "postgres")
     port = free_port()
-    data, log = work / "data", work / "server.log"
+    data, log, pwfile = work / "data", work / "server.log", work / "password"
+    # A password, not trust: the port is open to every user of the machine,
+    # and the role is a superuser.
+    password = secrets.token_hex(16)
+    pwfile.write_text(password + "\n")
+    pwfile.chmod(0o600)
+    if os.geteuid() == 0:
+        shutil.chown(pwfile, "postgres")
+    env = dict(os.environ, PGPASSWORD=password)
 
     def stop() -> None:
         subprocess.run(as_postgres([str(binaries / "pg_ctl"), "-D", str(data), "-m", "immediate", "-w", "stop"]), capture_output=True)
@@ -83,25 +94,27 @@ def start_local(binaries: pathlib.Path) -> tuple[str, callable]:
 
     try:
         for cmd in (
-            [str(binaries / "initdb"), "-D", str(data), "-U", "vmtier", "--auth=trust", "-E", "UTF8"],
+            [str(binaries / "initdb"), "-D", str(data), "-U", "vmtier", "--auth=scram-sha-256", f"--pwfile={pwfile}", "-E", "UTF8"],
             [str(binaries / "pg_ctl"), "-D", str(data), "-l", str(log), "-w", "-o",
              f"-p {port} -k {work} -c listen_addresses=127.0.0.1 -c fsync=off", "start"],
             [str(binaries / "createdb"), "-h", "127.0.0.1", "-p", str(port), "-U", "vmtier", "vmtier_test"],
         ):
-            proc = subprocess.run(as_postgres(cmd), capture_output=True, text=True)
+            proc = subprocess.run(as_postgres(cmd), capture_output=True, text=True, env=env)
             if proc.returncode != 0:
                 detail = log.read_text()[-2000:] if log.exists() else ""
                 raise SetupError(f"{pathlib.Path(cmd[0]).name} failed:\n{proc.stdout}{proc.stderr}{detail}")
-    except Exception:
+    except BaseException:
         stop()
         raise
-    return f"postgres://vmtier@127.0.0.1:{port}/vmtier_test?sslmode=disable", stop
+    return f"postgres://vmtier:{password}@127.0.0.1:{port}/vmtier_test?sslmode=disable", stop
 
 
 def start_container() -> tuple[str, callable]:
     port = free_port()
+    password = secrets.token_hex(16)
     proc = subprocess.run(["docker", "run", "-d", "--rm", "-p", f"127.0.0.1:{port}:5432", "-e", "POSTGRES_USER=vmtier",
-                           "-e", "POSTGRES_PASSWORD=vmtier", "-e", "POSTGRES_DB=vmtier_test", IMAGE], capture_output=True, text=True)
+                           "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=vmtier_test", IMAGE],
+                          capture_output=True, text=True, env=dict(os.environ, POSTGRES_PASSWORD=password))
     if proc.returncode != 0:
         raise SetupError(f"docker run {IMAGE} failed:\n{proc.stderr}")
     container = proc.stdout.strip()
@@ -112,14 +125,18 @@ def start_container() -> tuple[str, callable]:
     # The server restarts once while the image initializes its database.
     deadline = time.monotonic() + 120
     ready = 0
-    while time.monotonic() < deadline and ready < 3:
-        probe = subprocess.run(["docker", "exec", container, "pg_isready", "-U", "vmtier", "-d", "vmtier_test", "-h", "127.0.0.1"], capture_output=True)
-        ready = ready + 1 if probe.returncode == 0 else 0
-        time.sleep(1)
+    try:
+        while time.monotonic() < deadline and ready < 3:
+            probe = subprocess.run(["docker", "exec", container, "pg_isready", "-U", "vmtier", "-d", "vmtier_test", "-h", "127.0.0.1"], capture_output=True)
+            ready = ready + 1 if probe.returncode == 0 else 0
+            time.sleep(1)
+    except BaseException:
+        stop()
+        raise
     if ready < 3:
         stop()
         raise SetupError(f"PostgreSQL in the container {IMAGE} did not become ready")
-    return f"postgres://vmtier:vmtier@127.0.0.1:{port}/vmtier_test?sslmode=disable", stop
+    return f"postgres://vmtier:{password}@127.0.0.1:{port}/vmtier_test?sslmode=disable", stop
 
 
 def start() -> tuple[str, callable]:
@@ -139,6 +156,14 @@ def main(argv: list[str]) -> int:
     command = argv[1:]
     if os.environ.get(VARIABLE):
         return subprocess.run(command).returncode
+
+    # A termination must remove the server too: raise, so that the cleanup
+    # below runs. subprocess.run kills the command when it is left this way.
+    def terminate(number, _frame):
+        raise SystemExit(128 + number)
+
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, terminate)
     try:
         dsn, stop = start()
     except SetupError as err:
