@@ -336,7 +336,7 @@ detection of it (the last table of this section).
 | `swallow-record-error` | uploadPack ignores a failure to record the keys in the ledger and uploads anyway. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
 | `record-after-put` | uploadPack records the keys in the ledger after both PUTs instead of before the first. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
 | `swallow-put-error` | uploadPack ignores the error of the payload PUT. The read back still stops the attempt, so no safety property fails; only the comparison with the model sees the extra calls. | none | must name R-LIFE-1: does | passes (nothing required) |
-| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | none | must name R-LIFE-1: does | fails, names L-ARCH-1 (nothing required) |
+| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | `lifecycle_reused_keys` | must name R-LIFE-1: does | fails, names L-ARCH-1 (nothing required) |
 | `claim-without-mark` | A claim returns keys without moving them to deleting, so a claimed key can still be published. | `lifecycle_claim_without_mark` | must name R-LIFE-1: does | must name S-GC-1: does |
 | `publish-claimed-keys` | Publication consumes a ledger record in any state, so it publishes keys that the collector has claimed. | `lifecycle_publish_claimed_keys` | must name R-LIFE-1: does | must name S-GC-1: does |
 | `publish-keeps-records` | Publication leaves the ledger records of the keys that it publishes. | `lifecycle_publish_keeps_records` | must name S-OBJ-2: does | must name S-OBJ-2: does |
@@ -522,8 +522,8 @@ bounds.
 | `VmtierPublication_BackfillSpanReached.cfg` | `NeverBackfillsCompactedSpan` violated (a witness) | `lifecycle_replace`: `NeverBackfillsCompactedSpan` reachable | Yes: the bounds reach a backfill of a compacted span |
 | `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_compact_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | In part. The TLA+ switch removes the lease check of publication and of compaction together, so its counterexample may be a stale publication. The Quint variant removes the check of compaction only: a process whose lease another one took over compacts after its successor published |
 | `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | Yes: without the lease check, a process whose lease another one took over publishes after its successor. The Quint variant has two attempts and no fault; the TLA+ configuration three attempts |
-| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | In part: without the lease check the catalog stays consistent (objects, records, coverage, generation, append-only windows). The TLA+ configuration has two streams, three attempts and one lost reply, and checks `ReferencedObjectsImmutable`; the Quint variant has one stream, two attempts and no fault |
-| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, three attempts, one fault of any kind, no process that stops. The TLA+ configurations have a clock with a time to live, four attempts, two lost replies, an attempt abandoned at any point, two streams in the first, and Cold retention in the second, and they check `ReferencedObjectsImmutable`; the Quint instance has an expiry step, one stream and no retention |
+| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | In part: without the lease check the catalog stays consistent (objects, records, coverage, generation, append-only windows, immutable objects). The TLA+ configuration has two streams, three attempts and one lost reply; the Quint variant has one stream, two attempts and no fault |
+| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, three attempts, one fault of any kind, no process that stops. The TLA+ configurations have a clock with a time to live, four attempts, two lost replies, an attempt abandoned at any point, two streams in the first, and Cold retention in the second; the Quint instance has an expiry step, one stream and no retention |
 | `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact` and `lifecycle_lease_compact`: `Safety` | In part: the first has compaction against publication, retirement and, in addition, the collector; the second has two archivers under the lease and compaction under the lease of one, without retirement, a fault or a lost reply. The Quint model has one compaction pass at a time for both processes; in TLA+ each process has its own, so a stale compaction against the successor's compaction is in TLA+ only |
 | `VmtierPublication_CompactReplay.cfg` | pass | `lifecycle_compact`: `Safety`, with the witnesses `NeverLostCompaction` and `NeverCompactionRerunAfterLostReply` | In part: a lost reply of the commit. The TLA+ archiver may send the same compaction again; the code never does, so the Quint model has the next pass instead |
 | `VmtierPublication_Backfill.cfg` | pass | `lifecycle_backfill`: `Safety` | In part: one catalog owner and one window. The TLA+ configuration has two windows and two archivers under the lease, and a backfill needs the lease there; a backfill under the lease, with a takeover, is in TLA+ only |
@@ -540,7 +540,7 @@ The properties of the TLA+ model for these subjects:
 | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `ReferencedObjectsVerified` | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `PublishedObjectsDurable`, with spans |
 | `GenerationCounts` (a lower bound with compaction) | `GenerationCounts` (an equality: publications plus replacements) |
 | `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (an invariant over a history variable that every step sets; as strong for the model's steps, see the model's comment). It does not cover the generation and the fencing token of a window row, which the Quint window does not have |
-| `ReferencedObjectsImmutable` (a property of every step) | Not stated. `PublishedObjectsDurable` holds in every state, so a published object is good in every state in which it is published; the step property is still only in TLA+ (S-OBJ-4) |
+| `ReferencedObjectsImmutable` (a property of every step) | `ReferencedObjectsImmutable` (S-OBJ-4; an invariant over a history variable that every step sets, as `WindowsAppendOnly`: no step changes the object of a key that was published before it). `PublishedObjectsDurable` already implies it for a key that stays published |
 | `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the Quint model has one step for each of two parts, and each request can fail or lose its reply |
 | `MonotoneFencing`, `TokensUnique` | `MonotoneFencing` (an invariant over history variables that every commit sets, as `WindowsAppendOnly`; it compares the tokens of commits in their order, where the TLA+ model also compares the tokens of the window rows) and `TokensUnique` |
 | Not stated | `CommitsUnderLease` (S-LEASE-3) and `LeaseExclusive` (S-LEASE-4), invariants over history variables that every commit and every lease call set |
@@ -555,7 +555,7 @@ path, all without the lease:
 | `VmtierPublication_NoPendingCheck.cfg` | violation | `lifecycle_publish_claimed_keys` | Yes |
 | `VmtierPublication_RetireUnrecorded.cfg` | violation | `lifecycle_retire_unrecorded` | Yes |
 | `VmtierPublication_NoReadBack.cfg` | violation | `lifecycle_no_read_back` | Yes |
-| `VmtierPublication_ReusedKeys.cfg` | violation | None in the model. The Go mutant `reuse-attempt-keys` is detected through R-LIFE-1, not through the property that the TLA+ configuration violates | No |
+| `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | `lifecycle_reused_keys`: `PublishedObjectsDurable` and `ReferencedObjectsImmutable` violated | Yes: with keys derived from the window, two archivers take the same window, one publishes it, and the upload of the other overwrites the published objects. The TLA+ configuration has no ledger; the Quint variant keeps it. The Go mutant `reuse-attempt-keys` is detected through R-LIFE-1 |
 
 What only the TLA+ model has, from its configurations and the two models:
 
@@ -567,12 +567,14 @@ What only the TLA+ model has, from its configurations and the two models:
 - The service's leadership states (`StepDown`, and a process that drains
   after it was refused a commit). The Quint model has the drain after a
   failed renewal and the release after it.
-- The clause of `MonotoneFencing` about the tokens of the window rows, and
-  `ReferencedObjectsImmutable` (S-OBJ-4).
+- The clause of `MonotoneFencing` about the tokens of the window rows.
 - Two streams.
 - The same compaction or backfill sent twice, and a compaction pass for
   each process.
-- `ReusedKeys`, and a collector without a bound on its claims.
+- A collector without a bound on its claims.
+
+The TLA+ model stays for these
+([ADR 0028](adr/0028-tla-model-stays.md)).
 
 Variants of the Quint model for compaction, backfill, multipart uploads and
 the lease that have no TLA+ configuration:
@@ -942,6 +944,20 @@ were found on the way:
     fail to create Apalache's output directory (a failed CI job showed it);
     the script creates it first.
 
+### Object immutability and fresh keys
+
+The measurements of the change that stated S-OBJ-4 in the life-cycle model
+and added the variant with reused keys
+([ADR 0028](adr/0028-tla-model-stays.md)), on the same machine.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 99 of 99 checks as expected. `Safety` now includes `ReferencedObjectsImmutable`; the thirteen instances that pass it have the same numbers of states as before. `lifecycle_reused_keys` violates `PublishedObjectsDurable` and `ReferencedObjectsImmutable` (TLC, about 9,000 states each) | 25 min, two checks at a time |
+| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | @VERIFY5@ |
+
+No Go test changed. The Go tests have no check of S-OBJ-4 of their own; the
+registry says why.
+
 ## Limits
 
 ### Trusted, not checked
@@ -1165,11 +1181,13 @@ In order of expected value for the cost:
    the publication and a compaction run on it now. The collector and Cold
    retention need control of the database's clock; the service's leadership
    loop has its own tests in `cmd/vmtier` and is not driven by this harness.
-3. **The decision about the TLA+ model.** Compaction, backfill, multipart
-   uploads and the lease are steps of the life-cycle model now (issue #96).
-   What the TLA+ model still has alone is the list "What only the TLA+ model
-   has" under
-   [its configurations](#tla-configurations-and-their-quint-counterparts). A compaction pass of several spans and a backfill of several
+3. **What only the TLA+ model has.** Compaction, backfill, multipart
+   uploads and the lease are steps of the life-cycle model now (issue #96),
+   and the TLA+ model stays for the combinations in the list "What only the
+   TLA+ model has" under
+   [its configurations](#tla-configurations-and-their-quint-counterparts)
+   ([ADR 0028](adr/0028-tla-model-stays.md)). Each item of that list is a
+   possible addition to the Quint model. A compaction pass of several spans and a backfill of several
    windows are smaller additions to the present model.
 4. **S3 behavior**: per-request timeouts and retries of the client, and the budget transport, on the in-memory S3 endpoint of `internal/simtest`.
 5. **Trace validation of real runs.** Record the same events from a test

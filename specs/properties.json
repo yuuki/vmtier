@@ -163,6 +163,11 @@
    "statement": "An object never changes once the catalog references it.",
    "formal": [
     {
+     "tool": "quint",
+     "spec": "specs/lifecycle.qnt",
+     "name": "ReferencedObjectsImmutable"
+    },
+    {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
      "name": "ReferencedObjectsImmutable"
@@ -182,7 +187,7 @@
     "A-STORE-2"
    ],
    "status": "checked",
-   "note": "The Quint life-cycle model gives every attempt fresh keys by construction; the Go mutant reuse-attempt-keys is detected through R-LIFE-1."
+   "note": "The Quint life-cycle model states it as an invariant over a history variable that every step sets; the variant lifecycle_reused_keys (keys derived from the window, as VmtierPublication_ReusedKeys.cfg) violates it. The Go tests have no check of their own for it: after every step they compare the bytes of every published object with the checksum in its catalog row (S-OBJ-1), and S-COV-3 keeps the row, so a published object that changed is reported as S-OBJ-1. The Go mutant reuse-attempt-keys is detected through R-LIFE-1."
   },
   {
    "id": "S-OBJ-5",

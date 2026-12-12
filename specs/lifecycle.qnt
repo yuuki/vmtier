@@ -107,7 +107,8 @@
  * the collector's pass; the next one starts from the catalog.
  *
  * Keys. Attempt a has the index key 2a-1 and the payload key 2a. Every attempt
- * has fresh keys. The collector claims and deletes in the catalog's order: by
+ * has fresh keys (FRESH_KEYS; the variant lifecycle_reused_keys gives the
+ * attempts of a window the same keys). The collector claims and deletes in the catalog's order: by
  * the record's time, then by the key, and the index key sorts first as its
  * name does in the code ("….idx" before "….pack").
  *
@@ -150,6 +151,10 @@ module lifecycle {
   const BATCH: int
 
   // Switches that are true in the implementation.
+  // uploadPack gives every attempt new object keys (a random nonce). The
+  // variant derives the keys from the window, so every attempt of a window
+  // has the same ones (VmtierPublication_ReusedKeys.cfg).
+  const FRESH_KEYS: bool
   // uploadPack records both keys before the first PUT.
   const RECORD_BEFORE_PUT: bool
   // uploadPack reads both objects back and compares their bytes.
@@ -294,6 +299,7 @@ module lifecycle {
     fencedStale: bool,        // ghost: the lease check refused a commit after a commit with a newer token
     // History, for the properties about steps (see WindowsAppendOnly).
     appendOnlyBroken: bool,
+    immutableBroken: bool,
     samplesLost: bool,
   }
 
@@ -395,6 +401,9 @@ module lifecycle {
     val d = dense(st)
     { ...d,
       appendOnlyBroken: d.appendOnlyBroken or not(keepsWindows(s, d)),
+      // S-OBJ-4: the object of a key that was published before the step is
+      // the same after it.
+      immutableBroken: d.immutableBroken or publishedKeys(s).exists(k => d.objects.get(k) != s.objects.get(k)),
       samplesLost: d.samplesLost or not(keepsSamples(s, d)) }
   }
 
@@ -436,6 +445,7 @@ module lifecycle {
       fenced: 0,
       fencedStale: false,
       appendOnlyBroken: false,
+      immutableBroken: false,
       samplesLost: false,
     }),
     last' = did("init", 0, "ok", 0),
@@ -572,7 +582,7 @@ module lifecycle {
     allowed(s, o, Set("ok", "fail")),
     s' = stepTo(if (o == "ok")
            setArch({ ...s, attempts: s.attempts + 1 }, a,
-                   { pc: ALoaded, att: s.attempts + 1, idx: s.coverage, gen: s.generation, mp: MNo, tok: s.held.get(a) })
+                   { pc: ALoaded, att: if (FRESH_KEYS) s.attempts + 1 else s.coverage + 1, idx: s.coverage, gen: s.generation, mp: MNo, tok: s.held.get(a) })
          else charge(s, o)),
     last' = did("archLoad", a, o, 0),
   }
@@ -1401,6 +1411,14 @@ module lifecycle {
   // S-COV-3. See "Properties about steps".
   val WindowsAppendOnly = not(s.appendOnlyBroken)
 
+  // S-OBJ-4. An object never changes once the catalog references it: no
+  // step changes the object of a key that was published before the step
+  // (`[][\A x \in windows : objects'[x.key] = objects[x.key]]_vars` in TLA+).
+  // It is a history variable for the same reason as WindowsAppendOnly.
+  // PublishedObjectsDurable implies it for a key that stays published; this
+  // adds the step in which a key leaves the catalog.
+  val ReferencedObjectsImmutable = not(s.immutableBroken)
+
   // No replacement loses a stored sample: a compaction keeps the samples of
   // the windows that it replaces, and a backfill only adds.
   val ReplacementsKeepSamples = not(s.samplesLost)
@@ -1451,6 +1469,7 @@ module lifecycle {
     GenerationCounts,
     StoredObjectsAccounted,
     WindowsAppendOnly,
+    ReferencedObjectsImmutable,
   }
 
   val Safety = and {
@@ -1461,6 +1480,7 @@ module lifecycle {
     GenerationCounts,
     StoredObjectsAccounted,
     WindowsAppendOnly,
+    ReferencedObjectsImmutable,
     ReplacementsKeepSamples,
     MultipartUploadsAccounted,
     CollectedUploadsLeaveNothing,
@@ -1686,7 +1706,7 @@ module lifecycle {
 module lifecycle_impl {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 2, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1701,7 +1721,23 @@ module lifecycle_impl {
 module lifecycle_two_archivers {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// Keys derived from the window instead of a fresh nonce: two archivers take
+// the same window, one publishes it, and the upload of the other overwrites
+// the published objects (VmtierPublication_ReusedKeys.cfg; Go mutant
+// reuse-attempt-keys).
+module lifecycle_reused_keys {
+  import lifecycle(
+    ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
+    FRESH_KEYS = false, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1715,7 +1751,7 @@ module lifecycle_two_archivers {
 module lifecycle_batch_one {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 3, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 1,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1730,6 +1766,7 @@ module lifecycle_batch_one {
 module lifecycle_no_read_back {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
+    FRESH_KEYS = true,
     READ_BACK = false,
     RECORD_BEFORE_PUT = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
@@ -1745,6 +1782,7 @@ module lifecycle_no_read_back {
 module lifecycle_record_after_put {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
+    FRESH_KEYS = true,
     RECORD_BEFORE_PUT = false,
     READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
@@ -1761,7 +1799,7 @@ module lifecycle_claim_without_mark {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     CLAIM_MARKS = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1777,7 +1815,7 @@ module lifecycle_publish_claimed_keys {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     REQUIRE_PENDING = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1793,7 +1831,7 @@ module lifecycle_publish_keeps_records {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     REQUIRE_PENDING = true, CONSUME_PENDING = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1807,7 +1845,7 @@ module lifecycle_publish_keeps_records_unchecked {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     REQUIRE_PENDING = true, CONSUME_PENDING = false, CLAIM_REFUSES_PUBLISHED = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1823,7 +1861,7 @@ module lifecycle_no_generation_check {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     CHECK_GENERATION = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1838,7 +1876,7 @@ module lifecycle_forget_undeleted {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 0, BATCH = 4,
     FORGET_ONLY_DELETED = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, RETIRE_RECORDS = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1853,7 +1891,7 @@ module lifecycle_retire_unrecorded {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     RETIRE_RECORDS = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
@@ -1874,7 +1912,7 @@ module lifecycle_compact {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1888,7 +1926,7 @@ module lifecycle_compact_two_faults {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1902,7 +1940,7 @@ module lifecycle_backfill {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = true, RETAIN = true, TARGET = 2, MAX_LATE = 1,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1919,7 +1957,7 @@ module lifecycle_replace {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1937,7 +1975,7 @@ module lifecycle_compact_unrecorded {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
     REPLACE_RECORDS = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1952,7 +1990,7 @@ module lifecycle_backfill_unrecorded {
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
     REPLACE_RECORDS = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1968,7 +2006,7 @@ module lifecycle_replace_keeps_records {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
     REPLACE_CONSUMES = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -1984,7 +2022,7 @@ module lifecycle_backfill_changes_bounds {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
     BACKFILL_MATCHES = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2000,7 +2038,7 @@ module lifecycle_compact_stale_sources {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 4, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 1,
     CHECK_DIGESTS = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2015,7 +2053,7 @@ module lifecycle_replace_uncounted {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
     COUNT_REPLACEMENTS = false, BACKFILL_KEEPS_STORED = true,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2031,7 +2069,7 @@ module lifecycle_compact_three {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 3, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2049,7 +2087,7 @@ module lifecycle_backfill_span {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2064,7 +2102,7 @@ module lifecycle_backfill_drops_stored {
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 5, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = true, RETAIN = false, TARGET = 2, MAX_LATE = 2,
     BACKFILL_KEEPS_STORED = false,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2082,7 +2120,7 @@ module lifecycle_multipart {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 2, MAX_CLAIMS = 2, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2097,7 +2135,7 @@ module lifecycle_multipart_compact {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 1, MAX_FAULTS = 1, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2111,7 +2149,7 @@ module lifecycle_multipart_unrecorded {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = false, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2126,7 +2164,7 @@ module lifecycle_multipart_record_claimed {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = false, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2140,7 +2178,7 @@ module lifecycle_multipart_no_abort {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 1, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = false, ABORT_BEFORE_DELETE = true,
@@ -2155,7 +2193,7 @@ module lifecycle_multipart_delete_first {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = true, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = false,
@@ -2175,7 +2213,7 @@ module lifecycle_lease {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 1, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2189,7 +2227,7 @@ module lifecycle_lease_compact {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2204,7 +2242,7 @@ module lifecycle_lease_no_fencing {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 2, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2219,7 +2257,7 @@ module lifecycle_lease_compact_no_fencing {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 2, MAX_ATTEMPTS = 3, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2234,7 +2272,7 @@ module lifecycle_lease_steals {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
@@ -2248,7 +2286,7 @@ module lifecycle_lease_reused_token {
   import lifecycle(
     ARCHIVERS = Set(1, 2), NUM_WINDOWS = 1, MAX_ATTEMPTS = 1, MAX_CLAIMS = 0, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = false, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
-    RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    FRESH_KEYS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
     MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
