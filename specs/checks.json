@@ -230,6 +230,27 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_no_abort", "property": "MultipartUploadsAccounted", "expect": "violation",
       "note": "A collector that deletes without the abort" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_delete_first", "property": "CollectedUploadsLeaveNothing", "expect": "violation",
-      "note": "A collector that deletes before the abort; Go mutant collector-deletes-before-abort" }
+      "note": "A collector that deletes before the abort; Go mutant collector-deletes-before-abort" },
+
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "Safety", "expect": "pass",
+      "note": "The archiver lease and its fencing token as implemented, two processes" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_compact", "property": "Safety", "expect": "pass",
+      "note": "Compaction under the lease" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverPublicationFenced", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverTakenOver", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverLeaseHeld", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverRenewRefused", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverReleased", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverStaleRelease", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease", "property": "NeverPublishedUnderTwoTokens", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_compact", "property": "NeverCompactionFenced", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_no_fencing", "property": "MonotoneFencing", "expect": "violation",
+      "note": "As VmtierPublication_NoFencing.cfg" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_no_fencing", "property": "CatalogConsistent", "expect": "pass",
+      "note": "As VmtierPublication_NoFencingCatalog.cfg: without the lease check the catalog stays consistent" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_compact_no_fencing", "property": "MonotoneFencing", "expect": "violation",
+      "note": "As VmtierPublication_CompactNoFencing.cfg" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_lease_reused_token", "property": "TokensUnique", "expect": "violation",
+      "note": "An acquisition that does not take the next token" }
   ]
 }
