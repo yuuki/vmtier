@@ -52,6 +52,22 @@ class MutateTest(unittest.TestCase):
             with self.assertRaises(mutate.MutationError):
                 mutate.load(path)
 
+    def test_a_suite_for_the_mutants_that_expect_it(self):
+        # A suite that runs only where a detection is expected of it must be
+        # expected by a mutant, and the word for it must be a known one.
+        def load(when, expect):
+            data = {"suites": {"mbt": {}, "s3": {"when": when}}, "mutants": [{"id": "x", "expect": expect}]}
+            with tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / "mutants.json"
+                path.write_text(json.dumps(data))
+                return mutate.load(path)
+        self.assertEqual(load("expected", {"s3": "S-OBJ-5"})["suites"]["s3"]["when"], "expected")
+        for when, expect in (("expected", {"mbt": "R-LIFE-1"}), ("sometimes", {"s3": "S-OBJ-5"})):
+            with self.assertRaises(mutate.MutationError):
+                load(when, expect)
+        manifest = mutate.load(REPO / "specs" / "mutants.json")
+        self.assertEqual([name for name, suite in manifest["suites"].items() if suite.get("when") == "expected"], ["s3"])
+
 
 if __name__ == "__main__":
     unittest.main()

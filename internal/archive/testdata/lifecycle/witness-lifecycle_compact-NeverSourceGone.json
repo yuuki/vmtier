@@ -38,32 +38,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archRecord",
    "who": 1,
    "outcome": "ok",

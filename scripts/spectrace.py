@@ -55,13 +55,22 @@ CODE_PARAMS = ("NUM_WINDOWS", "BATCH", "TARGET")
 LIFECYCLE_SWITCHES = ("RECORD_BEFORE_PUT", "READ_BACK", "REQUIRE_PENDING", "CONSUME_PENDING", "CHECK_GENERATION", "CLAIM_MARKS",
                       "CLAIM_REFUSES_PUBLISHED", "FORGET_ONLY_DELETED", "RETIRE_RECORDS", "RETAIN",
                       "CHECK_DIGESTS", "BACKFILL_MATCHES", "REPLACE_CONSUMES", "REPLACE_RECORDS", "COUNT_REPLACEMENTS",
-                      "BACKFILL_KEEPS_STORED")
+                      "BACKFILL_KEEPS_STORED", "RECORD_UPLOAD", "UPLOAD_NEEDS_PENDING", "GC_ABORTS", "ABORT_BEFORE_DELETE")
 # The processes that only some instances of the model have. A recorded run
 # may hold their steps, so `validate` checks it against a model with both.
 PROCESS_SWITCHES = ("COMPACT", "BACKFILL")
+# The store of a run: with MULTIPART the index of every attempt is a multipart
+# upload, without it none is. `validate` takes it from the trace's parameters.
+STORE_SWITCHES = ("MULTIPART",)
 # The steps of the compactor and of the backfiller that take only an outcome.
+# The steps of a multipart upload of the index, without the prefix of their
+# process.
+MULTIPART_STEPS = ("MpCreate", "MpRecord", "MpPart", "MpComplete", "MpAbort")
 REPLACER_STEPS = tuple(prefix + suffix for prefix in ("comp", "bf")
-                       for suffix in ("Select", "Get", "Record", "PutData", "PutIndex", "GetData", "GetIndex", "Commit")) + ("compLoad",)
+                       for suffix in ("Select", "Get", "Record", "PutData", "PutIndex", "GetData", "GetIndex", "Commit")
+                       + MULTIPART_STEPS) + ("compLoad",)
+ARCHIVER_STEPS = ("archLoad", "archRecord", "archPutData", "archPutIndex", "archGetData", "archGetIndex", "archPublish") \
+    + tuple("arch" + suffix for suffix in MULTIPART_STEPS)
 # The steps that have no outcome.
 NO_OUTCOME = ("archCrash", "gcCrash", "compCrash", "bfCrash", "retire", "lateWrite")
 
@@ -118,8 +127,14 @@ def source_key(rep: dict) -> int:
     return 2 * window["att"] - 1 + rep["n"] % 2
 
 
+def process_pc(x: dict) -> str:
+    """The program counter of a process as the Go tests name it: during a
+    multipart upload, the state of the upload follows it ("APutData/MCreated")."""
+    return x["pc"] if x.get("mp", "MNo") == "MNo" else x["pc"] + "/" + x["mp"]
+
+
 def replacer_state(rep: dict) -> dict:
-    out = {"pc": rep["pc"]}
+    out = {"pc": process_pc(rep)}
     if rep["pc"] == "RSelected":
         out["next"] = source_key(rep)
     return out
@@ -137,6 +152,11 @@ def lifecycle_state(s: dict) -> dict:
         gc["deleted"] = sorted(s["gc"]["deleted"])
     if s["gc"]["failed"]:
         gc["failed"] = sorted(s["gc"]["failed"])
+    multipart = {}
+    if any(n >= 0 for n in s.get("mpu", {}).values()):
+        multipart["mpu"] = {str(k): n for k, n in sorted(s["mpu"].items()) if n >= 0}
+    if s.get("uploads"):
+        multipart["uploads"] = sorted(s["uploads"])
     return {
         "generation": s["generation"],
         "coverage": s["coverage"],
@@ -146,11 +166,12 @@ def lifecycle_state(s: dict) -> dict:
         "objects": {str(k): v for k, v in sorted(s["objects"].items()) if v != "Absent"},
         "ledger": {str(k): v for k, v in sorted(s["ledger"].items()) if v != "NoRec"},
         "order": order,
-        "arch": {str(a): x["pc"] for a, x in sorted(s["arch"].items())},
+        "arch": {str(a): process_pc(x) for a, x in sorted(s["arch"].items())},
         "gc": gc,
         "comp": replacer_state(s["comp"]),
         "bf": replacer_state(s["bf"]),
         "late": sorted(s["late"]),
+        **multipart,
     }
 
 
@@ -186,6 +207,9 @@ def instance_params(spec: pathlib.Path, main: str) -> dict:
     if match is None:
         raise TraceError(f"{spec.name} has no module {main}")
     params = {name: int(value) for name, value in re.findall(r"\b([A-Z][A-Z_]*)\s*=\s*(\d+)\b", match.group(1))}
+    # The Go tests run a trace with multipart uploads on the S3 store.
+    if re.search(r"\bMULTIPART\s*=\s*true\b", match.group(1)):
+        params["MULTIPART"] = 1
     missing = [p for p in CODE_PARAMS if p not in params]
     if missing:
         raise TraceError(f"module {main} does not set {', '.join(missing)}")
@@ -196,7 +220,7 @@ def trace_from_itf(itf: dict, spec: str, main: str, params: dict, seed: str, not
     trace = {"spec": spec, "main": main, "source": "quint", "seed": seed}
     if note:
         trace["note"] = note
-    trace["params"] = {p: params[p] for p in CODE_PARAMS}
+    trace["params"] = {p: params[p] for p in CODE_PARAMS + ("MULTIPART",) if p in params}
     trace["steps"] = lifecycle_steps(itf["states"])
     return trace
 
@@ -277,6 +301,8 @@ def witnesses(args) -> int:
         if stale.name not in wanted:
             stale.unlink()
     for main, definition in witness_checks(args.spec):
+        if args.only and definition not in args.only:
+            continue
         # A seed of its own for each witness, so that the kept traces are
         # different executions and not prefixes of one.
         seed = hex(int(args.seed, 0) + zlib.crc32(witness_name(main, definition).encode()))
@@ -293,6 +319,12 @@ def witnesses(args) -> int:
 
 def quint_set(values) -> str:
     return "Set(" + ", ".join(str(v) for v in values) + ")"
+
+
+def pc_expectation(process: str, pc: str) -> str:
+    """The predicate for a program counter that process_pc wrote."""
+    pc, _, mp = pc.partition("/")
+    return f"{process}.pc == {pc} and {process}.mp == {mp or 'MNo'}"
 
 
 def lifecycle_expectation(state: dict) -> str:
@@ -313,7 +345,7 @@ def lifecycle_expectation(state: dict) -> str:
     for group in order:
         parts += [f"s.at.get({group[0]}) == s.at.get({k})" for k in group[1:]]
     parts += [f"s.at.get({a[0]}) < s.at.get({b[0]})" for a, b in zip(order, order[1:])]
-    parts += [f"s.arch.get({a}).pc == {pc}" for a, pc in sorted(state.get("arch", {}).items())]
+    parts += [pc_expectation(f"s.arch.get({a})", pc) for a, pc in sorted(state.get("arch", {}).items())]
     gc = state.get("gc", {})
     parts.append(f"s.gc.pc == {gc.get('pc', 'GIdle')}")
     if gc.get("pc") == "GDeleting" and gc.get("next"):
@@ -326,9 +358,14 @@ def lifecycle_expectation(state: dict) -> str:
         parts.append(f"s.gc.failed == {quint_set(gc.get('failed', []))}")
     for name in ("comp", "bf"):
         rep = state.get(name, {})
-        parts.append(f"s.{name}.pc == {rep.get('pc', 'RIdle')}")
+        parts.append(pc_expectation(f"s.{name}", rep.get("pc", "RIdle")))
         if rep.get("pc") == "RSelected":
             parts.append(f"sourceKey(s.{name}) == Set({rep.get('next', 0)})")
+    # A state without "mpu" or "uploads" has no open upload and no recorded
+    # upload ID: the Go tests leave an empty one out.
+    mpu = "".join(f"if (k == {k}) {n} else " for k, n in state.get("mpu", {}).items())
+    parts.append(f"KEYS.forall(k => s.mpu.get(k) == ({mpu}-1))")
+    parts.append(f"s.uploads == {quint_set(state.get('uploads', []))}")
     parts.append(f"s.late == {quint_set(state.get('late', []))}")
     # The recorded run may be longer and wider than any instance that TLC
     # checked: the model's invariants must hold in every state of it, the
@@ -340,14 +377,14 @@ def lifecycle_expectation(state: dict) -> str:
 def lifecycle_action(step: dict) -> str:
     name, outcome = step["name"], step.get("outcome", "ok")
     who = step.get("who", 0)
-    if name in ("archLoad", "archRecord", "archPutData", "archPutIndex", "archGetData", "archGetIndex", "archPublish"):
+    if name in ARCHIVER_STEPS:
         return f'{name}({who}, "{outcome}")'
     if name == "archCrash":
         return f"archCrash({who})"
     if name == "gcClaim":
         upto = step.get("upto", 0)
         return f'gcClaim({"s.at.get(%d)" % upto if upto else "0"}, "{outcome}")'
-    if name in ("gcDelete", "gcForget", "gcDefer"):
+    if name in ("gcDelete", "gcAbort", "gcForget", "gcDefer"):
         return f'{name}("{outcome}")'
     if name in ("gcCrash", "retire", "compCrash", "bfCrash"):
         return name
@@ -406,7 +443,7 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None,
     steps = trace["steps"]
     whos = sorted({s.get("who", 1) for s in steps if s["name"].startswith("arch")} | {1}
                   | {int(a) for s in steps for a in s.get("state", {}).get("arch", {})})
-    keys = [int(k) for s in steps for part in ("objects", "ledger") for k in s.get("state", {}).get(part, {})]
+    keys = [int(k) for s in steps for part in ("objects", "ledger", "mpu") for k in s.get("state", {}).get(part, {})]
     attempts = max([attempts_taken(steps)] + [(k + 1) // 2 for k in keys] + [1])
     faults = sum(1 for s in steps if s.get("outcome", "ok") != "ok")
     crashes = sum(1 for s in steps if s["name"].endswith("Crash"))
@@ -416,6 +453,9 @@ def lifecycle_module(trace: dict, module: str, upto: int | None = None,
         "MAX_ATTEMPTS": attempts, "MAX_FAULTS": faults, "MAX_CRASHES": crashes, "MAX_CLAIMS": claims,
         "TARGET": trace["params"]["TARGET"], "MAX_LATE": sum(1 for s in steps if s["name"] == "lateWrite"),
         **{switch: "true" for switch in LIFECYCLE_SWITCHES + PROCESS_SWITCHES},
+        # With MULTIPART the index of every attempt is a multipart upload, and
+        # without it none is: the run says which store it had.
+        "MULTIPART": "true" if trace["params"].get("MULTIPART") == 1 else "false",
     }
     lines = [f"module {module} {{",
              "  import lifecycle(" + (constants or ", ".join(f"{k} = {v}" for k, v in consts.items())) + ').* from "./lifecycle"']
@@ -491,6 +531,17 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
                 raise TraceError(f"{path}: step {i}: {field} is not a number")
         if not state["arch"]:
             raise TraceError(f"{path}: step {i} names no archiver, so none would be compared")
+        # The open uploads and the recorded upload IDs are copied into the
+        # model's text too: keys and counts must be numbers, and an upload
+        # belongs to a key that the state names (its ledger record, or its
+        # object after the collector forgot the key of an empty upload).
+        mpu, uploads = state.get("mpu", {}), state.get("uploads", [])
+        if not isinstance(mpu, dict) or not all(k.isdigit() and type(n) is int and n >= 0 for k, n in mpu.items()):
+            raise TraceError(f"{path}: step {i}: mpu does not map keys to numbers of parts")
+        if not isinstance(uploads, list) or not all(type(k) is int for k in uploads):
+            raise TraceError(f"{path}: step {i}: uploads is not a list of keys")
+        if any(str(k) not in state["ledger"] for k in uploads):
+            raise TraceError(f"{path}: step {i}: uploads names a key without a ledger record")
         for name in ("comp", "bf"):
             if "pc" not in state[name] or (state[name]["pc"] == "RSelected" and type(state[name].get("next")) is not int):
                 raise TraceError(f"{path}: step {i}: {name} lacks its pc or the key that it reads next")
@@ -616,6 +667,7 @@ def main(argv: list[str]) -> int:
     wit.add_argument("--steps", type=int, default=60)
     wit.add_argument("--samples", type=int, default=200000, help="executions to sample at most")
     wit.add_argument("--out", type=pathlib.Path, default=REPO / "internal" / "archive" / "testdata" / "lifecycle")
+    wit.add_argument("--only", action="append", help="write only the trace of this witness definition (repeatable)")
     wit.set_defaults(run=witnesses)
     val = sub.add_parser("validate", help="check traces that the code recorded against the model")
     val.add_argument("traces", type=pathlib.Path, nargs="+")

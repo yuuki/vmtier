@@ -42,8 +42,10 @@ func (b *Store) GetRange(ctx context.Context, key string, offset, length int64) 
 // of data, or, when the test asked for it with Sim.FlipDamage, data of the
 // same length with one byte changed. A check of the length alone must not
 // take the second for the object.
-func (b *Store) damaged(data []byte) []byte {
-	if !b.sim.FlipDamage || len(data) == 0 {
+func (b *Store) damaged(data []byte) []byte { return b.sim.damaged(data) }
+
+func (s *Sim) damaged(data []byte) []byte {
+	if !s.FlipDamage || len(data) == 0 {
 		return data[:len(data)/2]
 	}
 	out := append([]byte(nil), data...)

@@ -37,18 +37,20 @@ import (
 // Property identifiers of specs/properties.json. A failure names the
 // property that it violates.
 const (
-	propPublishedObjectsDurable  = "S-OBJ-1 PublishedObjectsDurable"
-	propPublishedKeysUnrecorded  = "S-OBJ-2 PublishedKeysUnrecorded"
-	propStoredObjectsAccounted   = "S-OBJ-3 StoredObjectsAccounted"
-	propCollectorSparesPublished = "S-GC-1 CollectorSparesPublished"
-	propCoverageContiguous       = "S-COV-1 CoverageContiguous"
-	propGenerationCounts         = "S-COV-2 GenerationCounts"
-	propWindowsAppendOnly        = "S-COV-3 WindowsAppendOnly"
-	propReplacementsKeepSamples  = "S-COV-4 ReplacementsKeepSamples"
-	propLifecycleRefinement      = "R-LIFE-1 LifecycleRefinement"
-	propWindowsArePublished      = "L-ARCH-1 EligibleWindowsArePublished"
-	propOrphansAreCollected      = "L-GC-1 OrphansAreCollected"
-	propReplacementsComplete     = "L-REPL-1 ReplacementsComplete"
+	propPublishedObjectsDurable      = "S-OBJ-1 PublishedObjectsDurable"
+	propPublishedKeysUnrecorded      = "S-OBJ-2 PublishedKeysUnrecorded"
+	propStoredObjectsAccounted       = "S-OBJ-3 StoredObjectsAccounted"
+	propMultipartUploadsAccounted    = "S-OBJ-5 MultipartUploadsAccounted"
+	propCollectedUploadsLeaveNothing = "S-OBJ-6 CollectedUploadsLeaveNothing"
+	propCollectorSparesPublished     = "S-GC-1 CollectorSparesPublished"
+	propCoverageContiguous           = "S-COV-1 CoverageContiguous"
+	propGenerationCounts             = "S-COV-2 GenerationCounts"
+	propWindowsAppendOnly            = "S-COV-3 WindowsAppendOnly"
+	propReplacementsKeepSamples      = "S-COV-4 ReplacementsKeepSamples"
+	propLifecycleRefinement          = "R-LIFE-1 LifecycleRefinement"
+	propWindowsArePublished          = "L-ARCH-1 EligibleWindowsArePublished"
+	propOrphansAreCollected          = "L-GC-1 OrphansAreCollected"
+	propReplacementsComplete         = "L-REPL-1 ReplacementsComplete"
 )
 
 // lifecycleQuantum is the virtual time between two steps. It exceeds
@@ -97,6 +99,11 @@ type lifecycleState struct {
 	Bf   lifecycleRep `json:"bf"`
 	// Late lists the base windows for which the source holds a late sample.
 	Late []int `json:"late"`
+	// Mpu maps a key to the parts of its open multipart upload; a key
+	// without one is left out. Uploads lists the keys whose ledger record
+	// holds an upload ID.
+	Mpu     map[string]int `json:"mpu,omitempty"`
+	Uploads []int          `json:"uploads,omitempty"`
 }
 
 // lifecycleWindow is a published window or span of the base windows
@@ -217,6 +224,22 @@ type lifecycleWorld struct {
 	// The published windows and the samples that Cold held at the previous
 	// check, for the properties about steps.
 	prev *publishedContent
+	// s3 is the store of a world with multipart uploads: an S3 endpoint in
+	// memory, which every process reaches through its own real client
+	// (objectstore.S3). blobs is nil then.
+	s3      *simtest.S3
+	clients map[string]*objectstore.S3
+	// parts holds the bytes of the parts that each open upload was sent, in
+	// the order of the requests: what its completion is meant to store.
+	parts map[string][]byte
+	// fillers is the number of series with long labels that make the index
+	// of every pack large enough for a multipart upload.
+	fillers int
+	// packs caches the samples of the packs that readPack has read, by the
+	// checksums of their bytes.
+	packs map[[2]string][]coldSample
+	// sums caches the checksums of the objects of the S3 endpoint (sum).
+	sums map[string]storedSum
 }
 
 func archiverTask(a int) string { return "archiver-" + strconv.Itoa(a) }
@@ -238,8 +261,38 @@ const (
 // windows.
 var replacerPrefix = map[string]string{compactorTask: "comp", backfillerTask: "bf"}
 
-// newLifecycleWorld must run inside a synctest bubble.
-func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
+// The multipart world: the index of every pack is larger than the smallest
+// multipart threshold that the client accepts (5 MiB) and smaller than two
+// parts, so that every index upload is a multipart upload of two parts, as
+// in specs/lifecycle.qnt. The payload stays a single PUT.
+const (
+	// lifecycleFillers series with a label of lifecycleFillerLabel bytes
+	// give an index of about 6 MB.
+	lifecycleFillers     = 44
+	lifecycleFillerLabel = 60000
+	lifecyclePartBytes   = objectstore.MinMultipartPartBytes
+	lifecycleS3Hosts     = "s3.simtest.invalid"
+	// lifecycleS3Timeout is the client's deadline of one request. No
+	// sequence of steps reaches it.
+	lifecycleS3Timeout = 2 * lifecycleWindowTimeout
+)
+
+// fillerJob is the name of the i-th series with a long label. The label is
+// not compressible, so that the index keeps its size in any encoding.
+func fillerJob(i int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "filler-%03d-", i)
+	for n := 0; b.Len() < lifecycleFillerLabel; n++ {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d/%d", i, n)))
+		b.WriteString(hex.EncodeToString(sum[:]))
+	}
+	return b.String()
+}
+
+// newLifecycleWorld makes the world of a run. With multipart, the store is an
+// S3 endpoint in memory, and every process has a real S3 client. It must run
+// inside a synctest bubble.
+func newLifecycleWorld(t *testing.T, windows, batch int, multipart bool) *lifecycleWorld {
 	t.Helper()
 	previous := rand.Reader
 	rand.Reader = &counterReader{}
@@ -259,13 +312,20 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 		source.set(lifecycleJob, start, 1)
 		source.set(lifecycleJob, start+10, 2)
 		source.set(lifecycleJob, start+cfg.Window.Milliseconds()-1, 3)
+		// One sample of every filler series in every base window.
+		for f := 0; multipart && f < lifecycleFillers; f++ {
+			source.set(fillerJob(f), start+1, 1)
+		}
 	}
 
 	root := t.TempDir()
 	blobDir, catalogDir := filepath.Join(root, "blobs"), filepath.Join(root, "catalog")
-	blobs, err := objectstore.NewLocal(blobDir, 64<<20)
-	if err != nil {
-		t.Fatal(err)
+	var blobs *objectstore.Local
+	if !multipart {
+		var err error
+		if blobs, err = objectstore.NewLocal(blobDir, 64<<20); err != nil {
+			t.Fatal(err)
+		}
 	}
 	repo, err := catalog.CreateSQLite(context.Background(), catalogDir, "lifecycle-test", archiveContract(cfg), catalog.BlobLocator{Type: "local", Path: blobDir})
 	if err != nil {
@@ -287,8 +347,99 @@ func newLifecycleWorld(t *testing.T, windows, batch int) *lifecycleWorld {
 		recorded: map[string]bool{}, strays: map[string]bool{},
 		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
 		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{}, attemptWindow: map[int]int{},
+		parts: map[string][]byte{}, packs: map[[2]string][]coldSample{}, sums: map[string]storedSum{},
+	}
+	if multipart {
+		w.s3, w.clients, w.fillers = w.sim.S3(), map[string]*objectstore.S3{}, lifecycleFillers
+		t.Setenv("AWS_ACCESS_KEY_ID", "simtest")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "simtest")
 	}
 	return w
+}
+
+// simS3Router sends the requests for the hosts of an S3 endpoint of a
+// simulation to that endpoint. objectstore.NewS3 takes http.DefaultTransport
+// as the transport of its client, so store() puts the router in its place
+// while it makes a client.
+type simS3Router struct{ s3 *simtest.S3 }
+
+func (r simS3Router) RoundTrip(req *http.Request) (*http.Response, error) {
+	return r.s3.RoundTrip(req)
+}
+
+// simStore is what a process needs of its store.
+type simStore interface {
+	objectstore.BlobStore
+	objectstore.Deleter
+}
+
+// store returns the store of a task: the wrapper of the directory store, or
+// the task's real S3 client, whose every request is one call of the task.
+// The client makes one attempt for each request, so that a request is one
+// step, and uses a multipart upload from the smallest threshold that it
+// accepts.
+func (w *lifecycleWorld) store(task string) simStore {
+	if w.s3 == nil {
+		return w.sim.Store(task, w.blobs)
+	}
+	if client := w.clients[task]; client != nil {
+		return client
+	}
+	previous := http.DefaultTransport
+	http.DefaultTransport = simS3Router{w.s3}
+	defer func() { http.DefaultTransport = previous }()
+	client, err := objectstore.NewS3(objectstore.S3Config{
+		Endpoint: w.s3.Endpoint(task, lifecycleS3Hosts), Bucket: w.s3.Bucket(), Prefix: w.s3.Prefix(), MaxObjectBytes: 64 << 20,
+		MultipartThresholdBytes: lifecyclePartBytes, MultipartPartBytes: lifecyclePartBytes,
+		MaxAttempts: 1, Timeout: lifecycleS3Timeout,
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.clients[task] = client
+	return client
+}
+
+// sum returns the SHA-256 of the bytes that the store holds for key. The S3
+// endpoint keeps an object in one slice until a request replaces it, so the
+// checksum of that slice is computed once: an index of the multipart world
+// has 6 MB, and every check reads every object.
+func (w *lifecycleWorld) sum(key string, data []byte) string {
+	if w.s3 == nil || len(data) == 0 {
+		return pack.Sum(data)
+	}
+	if known, ok := w.sums[key]; ok && len(known.data) == len(data) && &known.data[0] == &data[0] {
+		return known.sum
+	}
+	// The entry keeps the slice, so that no other one takes its address.
+	w.sums[key] = storedSum{data, pack.Sum(data)}
+	return w.sums[key].sum
+}
+
+type storedSum struct {
+	data []byte
+	sum  string
+}
+
+// storedKeys returns the keys of the stored objects, sorted.
+func (w *lifecycleWorld) storedKeys() []string {
+	if w.s3 != nil {
+		return w.s3.Keys()
+	}
+	return storedObjects(w.t, w.blobDir)
+}
+
+// storedBytes returns the bytes of a stored object as the store holds them,
+// without a call of a process.
+func (w *lifecycleWorld) storedBytes(key string) ([]byte, error) {
+	if w.s3 != nil {
+		data, ok := w.s3.Object(key)
+		if !ok {
+			return nil, objectstore.ErrNotFound
+		}
+		return data, nil
+	}
+	return os.ReadFile(filepath.Join(w.blobDir, filepath.FromSlash(key)))
 }
 
 // close stops every process and releases the catalog and the store. It
@@ -306,7 +457,9 @@ func (w *lifecycleWorld) close() {
 	}
 	w.ledger.Close()
 	w.repo.Close()
-	w.blobs.Close()
+	if w.blobs != nil {
+		w.blobs.Close()
+	}
 }
 
 func (w *lifecycleWorld) windowMS() int64 { return w.cfg.Window.Milliseconds() }
@@ -342,7 +495,16 @@ func (w *lifecycleWorld) stepNameOf(op *simtest.Op) string {
 		case op.Name == "CompactWindows" && op.Task == compactorTask, op.Name == "BackfillWindow" && op.Task == backfillerTask:
 			return prefix + "Commit"
 		}
+		if suffix := multipartSteps[op.Name]; suffix != "" {
+			return prefix + suffix
+		}
 		return op.Name
+	}
+	if suffix := multipartSteps[op.Name]; suffix != "" {
+		if op.Task == collectorTask {
+			return "gcAbort"
+		}
+		return "arch" + suffix
 	}
 	switch op.Name {
 	case "Status":
@@ -375,20 +537,51 @@ func (w *lifecycleWorld) stepNameOf(op *simtest.Op) string {
 	return op.Name
 }
 
+// multipartSteps maps a request of a multipart upload, and the catalog's
+// record of its upload ID, to the suffix of its step in the model.
+var multipartSteps = map[string]string{
+	"CreateMultipartUpload": "MpCreate", "RecordMultipartUpload": "MpRecord", "UploadPart": "MpPart",
+	"CompleteMultipartUpload": "MpComplete", "AbortMultipartUpload": "MpAbort",
+}
+
+// multipartPc is the state of the upload as its process knows it before the
+// request, in the model: the suffix of the program counter. The first part
+// follows the record, the second the first.
+func multipartPc(op *simtest.Op) string {
+	switch op.Name {
+	case "RecordMultipartUpload":
+		return "/MCreated"
+	case "UploadPart":
+		if part, _ := op.Arg.(simtest.S3Part); part.Number > 1 {
+			return "/MPart1"
+		}
+		return "/MRecorded"
+	case "CompleteMultipartUpload":
+		return "/MParts"
+	case "AbortMultipartUpload":
+		return "/MFailed"
+	}
+	return ""
+}
+
 // pcOf maps the call an archiver waits to make to the model's program
-// counter: the state after the previous step.
+// counter: the state after the previous step. During a multipart upload of
+// the index the counter stays at APutData, and the state of the upload
+// follows it ("APutData/MCreated").
 var archPcOf = map[string]string{
 	"archRecord": "ALoaded", "archPutData": "ARecorded", "archPutIndex": "APutData",
 	"archGetData": "APutIndex", "archGetIndex": "AGotData", "archPublish": "AGotIndex",
+	"archMpCreate": "APutData", "archMpRecord": "APutData", "archMpPart": "APutData", "archMpComplete": "APutData", "archMpAbort": "APutData",
 }
 
-var gcPcOf = map[string]string{"gcDelete": "GDeleting", "gcForget": "GForget", "gcDefer": "GDefer"}
+var gcPcOf = map[string]string{"gcDelete": "GDeleting", "gcAbort": "GDeleting", "gcForget": "GForget", "gcDefer": "GDefer"}
 
 // repPcOf maps the call a compactor or a backfiller waits to make, without
 // the prefix of its step, to the model's program counter.
 var repPcOf = map[string]string{
 	"Select": "RLoaded", "Get": "RSelected", "Record": "RStaged", "PutData": "RRecorded", "PutIndex": "RPutData",
 	"GetData": "RPutIndex", "GetIndex": "RGotData", "Commit": "RGotIndex",
+	"MpCreate": "RPutData", "MpRecord": "RPutData", "MpPart": "RPutData", "MpComplete": "RPutData", "MpAbort": "RPutData",
 }
 
 var replacerSteps = map[string]string{}
@@ -417,7 +610,8 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 		if v == nil {
 			v = w.stepTask(archiverTask(step.Who), step.Name, outcome)
 		}
-	case "archRecord", "archPutData", "archPutIndex", "archGetData", "archGetIndex", "archPublish":
+	case "archRecord", "archPutData", "archPutIndex", "archGetData", "archGetIndex", "archPublish",
+		"archMpCreate", "archMpRecord", "archMpPart", "archMpComplete", "archMpAbort":
 		v = w.stepTask(archiverTask(step.Who), step.Name, outcome)
 	case "archCrash":
 		if !w.sim.Running(archiverTask(step.Who)) {
@@ -435,7 +629,7 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 		if v == nil {
 			v = w.stepTask(collectorTask, step.Name, outcome)
 		}
-	case "gcDelete", "gcForget", "gcDefer":
+	case "gcDelete", "gcAbort", "gcForget", "gcDefer":
 		v = w.stepTask(collectorTask, step.Name, outcome)
 	case "gcCrash":
 		if !w.sim.Running(collectorTask) {
@@ -486,7 +680,7 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 	arch := w.archivers[a]
 	if arch == nil {
 		// A new process: it keeps nothing of the one that crashed.
-		arch = &Archiver{Store: w.sim.Store(name, w.blobs), Catalog: w.sim.Catalog(name, w.repo), Config: w.cfg, WindowTimeout: lifecycleWindowTimeout}
+		arch = &Archiver{Store: w.store(name), Catalog: w.sim.Catalog(name, w.repo), Config: w.cfg, WindowTimeout: lifecycleWindowTimeout}
 		w.archivers[a] = arch
 	}
 	// The pass takes the next attempt number when it has read the catalog.
@@ -507,7 +701,7 @@ func (w *lifecycleWorld) startCompactor() *violation {
 	w.taskAttempt[compactorTask], w.own[compactorTask] = 0, map[string]bool{}
 	// A new process for every pass: a compactor keeps nothing that the model has.
 	compactor := &Compactor{
-		Store: w.sim.Store(compactorTask, w.blobs), Catalog: w.sim.Catalog(compactorTask, w.repo),
+		Store: w.store(compactorTask), Catalog: w.sim.Catalog(compactorTask, w.repo),
 		TargetWindow: time.Duration(w.target) * w.cfg.Window, MaxSpans: 1, SpanTimeout: lifecycleWindowTimeout,
 		PackLimits: w.cfg.PackLimits, IndexEncoding: w.cfg.IndexEncoding,
 	}
@@ -525,7 +719,7 @@ func (w *lifecycleWorld) startBackfiller(lo, hi int) *violation {
 	}
 	w.taskAttempt[backfillerTask], w.own[backfillerTask] = 0, map[string]bool{}
 	backfiller := &Backfiller{
-		Store: w.sim.Store(backfillerTask, w.blobs), Catalog: w.sim.Catalog(backfillerTask, w.repo), Config: w.cfg,
+		Store: w.store(backfillerTask), Catalog: w.sim.Catalog(backfillerTask, w.repo), Config: w.cfg,
 		Tenant: w.cfg.Tenants[0], SourceID: w.cfg.Sources[0].ID,
 		Start: w.cfg.CoverageStart + int64(lo)*w.windowMS(), End: w.cfg.CoverageStart + int64(hi)*w.windowMS(),
 		WindowTimeout: lifecycleWindowTimeout,
@@ -581,7 +775,7 @@ func (w *lifecycleWorld) startCollector(upto int) *violation {
 		}
 		minAge = time.Duration(time.Now().UnixMilli()-created) * time.Millisecond
 	}
-	collector := &Collector{Store: w.sim.Store(collectorTask, w.blobs), Catalog: w.sim.Catalog(collectorTask, w.repo), MinAge: minAge, Batch: w.batch, MaxBatches: 1}
+	collector := &Collector{Store: w.store(collectorTask), Catalog: w.sim.Catalog(collectorTask, w.repo), MinAge: minAge, Batch: w.batch, MaxBatches: 1}
 	w.sim.Go(collectorTask, func() error {
 		_, err := collector.RunPass(context.Background())
 		return err
@@ -644,10 +838,27 @@ func (w *lifecycleWorld) timeOut() ([]simtest.TraceStep, *violation) {
 	w.sim.Advance(lifecycleWindowTimeout + time.Hour)
 	var steps []simtest.TraceStep
 	for _, x := range inFlight {
+		// The abort of a multipart upload does not end with the attempt's
+		// deadline (simtest.S3): a call that the deadline failed is followed
+		// by the client's abort, and an abort that waited is still waiting.
+		// The simulated timeout fails the abort too: the upload stays, for
+		// the collector.
+		if !strings.HasSuffix(x.step, "MpAbort") {
+			steps = append(steps, simtest.TraceStep{Name: x.step, Who: x.a, Outcome: string(simtest.Fail)})
+		}
+		pending := w.sim.Pending(x.task)
+		if pending != nil && pending.Name == "AbortMultipartUpload" {
+			abort := w.stepNameOf(pending)
+			w.sim.Step(x.task, simtest.Fail)
+			steps = append(steps, simtest.TraceStep{Name: abort, Who: x.a, Outcome: string(simtest.Fail)})
+		} else if strings.Contains(x.step, "Mp") && !strings.HasSuffix(x.step, "MpCreate") {
+			// The client knows the upload ID: it must try to abort the
+			// upload although the deadline of its attempt has passed.
+			return nil, violates(propLifecycleRefinement, "%s made no abort of its multipart upload after the deadline of its attempt failed %s", x.task, x.step)
+		}
 		if w.sim.Running(x.task) {
 			return nil, violates(propLifecycleRefinement, "%s still waits at %s after its attempt's deadline passed", x.task, w.stepNameOf(w.sim.Pending(x.task)))
 		}
-		steps = append(steps, simtest.TraceStep{Name: x.step, Who: x.a, Outcome: string(simtest.Fail)})
 	}
 	w.steps = append(w.steps, steps...)
 	return steps, nil
@@ -676,6 +887,13 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 	}
 	if op.Name == "Put" && w.lateUpload != "" {
 		if outcome != simtest.Fail && op.Outcome != "timeout" {
+			w.strays[w.lateUpload] = true
+		}
+		w.lateUpload = ""
+	}
+	// A completion stores the object when the endpoint accepted it.
+	if op.Name == "CompleteMultipartUpload" && w.lateUpload != "" {
+		if op.Err == nil || errors.Is(op.Err, simtest.ErrLostReply) {
 			w.strays[w.lateUpload] = true
 		}
 		w.lateUpload = ""
@@ -736,10 +954,25 @@ func (w *lifecycleWorld) beforeCall(task string, op *simtest.Op) *violation {
 			}
 		}
 	}
+	if multipartSteps[op.Name] != "" && op.Task != collectorTask {
+		// The index of the attempt: its keys were bound at the record.
+		if replacerPrefix[task] != "" {
+			w.own[task][op.Keys[0]] = true
+		}
+	}
 	switch op.Name {
-	case "Put":
+	case "CreateMultipartUpload":
+		delete(w.parts, op.Keys[0])
+	case "UploadPart":
 		key := op.Keys[0]
-		sum := sha256.Sum256(op.Arg.([]byte))
+		w.parts[key] = append(w.parts[key], op.Arg.(simtest.S3Part).Data...)
+	case "Put", "CompleteMultipartUpload":
+		key := op.Keys[0]
+		intended := w.parts[key]
+		if op.Name == "Put" {
+			intended = op.Arg.([]byte)
+		}
+		sum := sha256.Sum256(intended)
 		w.intended[key] = hex.EncodeToString(sum[:])
 		// An upload that lands after its key was claimed is a stray.
 		// It counts when the upload takes effect (stepTask).
@@ -777,22 +1010,24 @@ func (w *lifecycleWorld) bind(key string, att int) {
 type ledgerRow struct {
 	state   string
 	created int64
+	// upload is the recorded multipart upload ID, or "".
+	upload string
 }
 
 func (w *lifecycleWorld) ledgerRows() map[string]ledgerRow {
-	rows, err := w.ledger.QueryContext(context.Background(), `SELECT object_key, state, created_ms FROM pending_objects`)
+	rows, err := w.ledger.QueryContext(context.Background(), `SELECT object_key, state, created_ms, COALESCE(upload_id, '') FROM pending_objects`)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	defer rows.Close()
 	out := map[string]ledgerRow{}
 	for rows.Next() {
-		var key, state string
+		var key, state, upload string
 		var created int64
-		if err := rows.Scan(&key, &state, &created); err != nil {
+		if err := rows.Scan(&key, &state, &created, &upload); err != nil {
 			w.t.Fatal(err)
 		}
-		out[key] = ledgerRow{strings.ToUpper(state[:1]) + state[1:], created}
+		out[key] = ledgerRow{strings.ToUpper(state[:1]) + state[1:], created, upload}
 	}
 	if err := rows.Err(); err != nil {
 		w.t.Fatal(err)
@@ -858,8 +1093,10 @@ type publishedWindow struct {
 // coldSample is one stored sample: its series, its timestamp and its value.
 type coldSample struct {
 	series string
-	ts     int64
-	value  float64
+	// job is the series' job label, which names it in the source.
+	job   string
+	ts    int64
+	value float64
 }
 
 // publishedContent is what Cold serves: the retained range and its windows.
@@ -913,18 +1150,17 @@ func (w *lifecycleWorld) observe() lifecycleState {
 	}
 	sort.Ints(st.Late)
 	st.Comp, st.Bf = w.observeReplacer(compactorTask), w.observeReplacer(backfillerTask)
-	for _, key := range storedObjects(w.t, w.blobDir) {
+	for _, key := range w.storedKeys() {
 		k, ok := w.modelKey[key]
 		if !ok {
 			w.t.Fatalf("the store holds %s, which no attempt of this test uploaded", key)
 		}
-		data, err := os.ReadFile(filepath.Join(w.blobDir, filepath.FromSlash(key)))
+		data, err := w.storedBytes(key)
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		sum := sha256.Sum256(data)
 		st.Objects[strconv.Itoa(k)] = "Bad"
-		if hex.EncodeToString(sum[:]) == w.intended[key] {
+		if w.sum(key, data) == w.intended[key] {
 			st.Objects[strconv.Itoa(k)] = "Good"
 		}
 	}
@@ -937,6 +1173,25 @@ func (w *lifecycleWorld) observe() lifecycleState {
 		}
 		st.Ledger[strconv.Itoa(k)] = row.state
 		byTime[row.created] = append(byTime[row.created], k)
+		if row.upload != "" {
+			st.Uploads = append(st.Uploads, k)
+		}
+	}
+	sort.Ints(st.Uploads)
+	if w.s3 != nil {
+		for _, upload := range w.s3.Uploads() {
+			k, ok := w.modelKey[upload.Key]
+			if !ok {
+				w.t.Fatalf("the store holds an upload for %s, which no attempt of this test recorded", upload.Key)
+			}
+			if st.Mpu == nil {
+				st.Mpu = map[string]int{}
+			}
+			if _, twice := st.Mpu[strconv.Itoa(k)]; twice {
+				w.t.Fatalf("the store holds two uploads for %s (key %d)", upload.Key, k)
+			}
+			st.Mpu[strconv.Itoa(k)] = upload.Parts
+		}
 	}
 	times := make([]int64, 0, len(byTime))
 	for created := range byTime {
@@ -954,7 +1209,7 @@ func (w *lifecycleWorld) observe() lifecycleState {
 	for a := range w.attempt {
 		st.Arch[strconv.Itoa(a)] = "AIdle"
 		if pending := w.sim.Pending(archiverTask(a)); pending != nil {
-			st.Arch[strconv.Itoa(a)] = archPcOf[w.stepNameOf(pending)]
+			st.Arch[strconv.Itoa(a)] = archPcOf[w.stepNameOf(pending)] + multipartPc(pending)
 		}
 	}
 	st.Gc.Pc = "GIdle"
@@ -984,7 +1239,7 @@ func (w *lifecycleWorld) observeReplacer(task string) lifecycleRep {
 	if pending == nil {
 		return lifecycleRep{Pc: "RIdle"}
 	}
-	rep := lifecycleRep{Pc: repPcOf[strings.TrimPrefix(w.stepNameOf(pending), replacerPrefix[task])]}
+	rep := lifecycleRep{Pc: repPcOf[strings.TrimPrefix(w.stepNameOf(pending), replacerPrefix[task])] + multipartPc(pending)}
 	if rep.Pc == "RSelected" {
 		rep.Next = w.modelKey[pending.Keys[0]]
 	}
@@ -1010,6 +1265,8 @@ func diffStates(model, code lifecycleState) string {
 		{"comp", model.Comp, code.Comp},
 		{"bf", model.Bf, code.Bf},
 		{"late", model.Late, code.Late},
+		{"uploads", sortedInts(model.Uploads), sortedInts(code.Uploads)},
+		{"mpu", openUploads(model.Mpu), openUploads(code.Mpu)},
 	}
 	// An archiver that never ran is idle in the model and unknown to the test.
 	for a, pc := range model.Arch {
@@ -1033,6 +1290,15 @@ func diffStates(model, code lifecycleState) string {
 		}
 	}
 	return ""
+}
+
+// openUploads is the map of the open uploads, never nil.
+func openUploads(in map[string]int) map[string]int {
+	out := map[string]int{}
+	for key, parts := range in {
+		out[key] = parts
+	}
+	return out
 }
 
 func sortedInts(in []int) []int {
@@ -1141,7 +1407,7 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	// base windows and nothing but those and late samples, each with the
 	// value that the source has for it.
 	for _, pw := range content.windows {
-		if base, want := len(pw.samples)-len(pw.Fill), 3*(pw.Hi-pw.Lo); base != want {
+		if base, want := len(pw.samples)-len(pw.Fill), (3+w.fillers)*(pw.Hi-pw.Lo); base != want {
 			return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds %d samples of the fixture, its %d base windows have %d",
 				pw.window.Start, pw.window.End, base, pw.Hi-pw.Lo, want)
 		}
@@ -1150,16 +1416,39 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 			if w.source == nil {
 				break
 			}
-			if want, ok := w.source.value(lifecycleJob, sample.ts); !ok || float64(want) != sample.value {
+			if want, ok := w.source.value(sample.job, sample.ts); !ok || float64(want) != sample.value {
 				return violates(propPublishedObjectsDurable, "window [%d,%d): the pack holds the value %v at %d, the source has %d (present: %t)",
 					pw.window.Start, pw.window.End, sample.value, sample.ts, want, ok)
 			}
 		}
 	}
 	// S-OBJ-3: every stored object is published, recorded, or a stray.
-	for _, key := range storedObjects(w.t, w.blobDir) {
+	for _, key := range w.storedKeys() {
 		if _, recorded := rows[key]; !published[key] && !recorded && !w.strays[key] {
 			return violates(propStoredObjectsAccounted, "stored object %s (key %d) is neither published nor recorded in the ledger", key, w.modelKey[key])
+		}
+	}
+	// S-OBJ-6: the collector leaves no object of an upload that it
+	// collected. On the S3 endpoint every index is a multipart upload, and
+	// the collector aborts an upload before it deletes the object, so no
+	// completion can store an index after its key was forgotten: a stored
+	// index is published or has a ledger record. (A payload is one PUT,
+	// which can land late: the strays of S-OBJ-3.)
+	if w.s3 != nil {
+		for _, key := range w.storedKeys() {
+			if _, recorded := rows[key]; !strings.HasSuffix(key, ".pack") && !published[key] && !recorded {
+				return violates(propCollectedUploadsLeaveNothing, "the index %s (key %d) is stored, and its key is neither published nor recorded: the collector forgot the key and the object of its upload is left", key, w.modelKey[key])
+			}
+		}
+	}
+	// S-OBJ-5: an open multipart upload that holds parts is one that the
+	// collector will abort: the ledger record of its key holds its upload ID.
+	if w.s3 != nil {
+		for _, upload := range w.s3.Uploads() {
+			if row, recorded := rows[upload.Key]; upload.Parts > 0 && (!recorded || row.upload != upload.ID) {
+				return violates(propMultipartUploadsAccounted, "the open multipart upload %s of %s (key %d) holds %d parts, and the ledger record of the key (present: %t) holds the upload ID %q",
+					upload.ID, upload.Key, w.modelKey[upload.Key], upload.Parts, recorded, row.upload)
+			}
 		}
 	}
 	return nil
@@ -1226,19 +1515,25 @@ func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, re
 	fail := func(format string, args ...any) ([]coldSample, *violation) {
 		return nil, violates(propPublishedObjectsDurable, "window [%d,%d): "+format, append([]any{window.Start, window.End}, args...)...)
 	}
-	encoded, err := w.blobs.Get(ctx, ref.IndexKey)
+	encoded, err := w.storedBytes(ref.IndexKey)
 	if err != nil {
 		return fail("index %s (key %d): %v", ref.IndexKey, w.modelKey[ref.IndexKey], err)
 	}
-	if pack.Sum(encoded) != ref.IndexSHA256 || int64(len(encoded)) != ref.IndexBytes {
+	if w.sum(ref.IndexKey, encoded) != ref.IndexSHA256 || int64(len(encoded)) != ref.IndexBytes {
 		return fail("index %s (key %d) does not hold the published bytes", ref.IndexKey, w.modelKey[ref.IndexKey])
 	}
-	data, err := w.blobs.Get(ctx, ref.DataKey)
+	data, err := w.storedBytes(ref.DataKey)
 	if err != nil {
 		return fail("payload %s (key %d): %v", ref.DataKey, w.modelKey[ref.DataKey], err)
 	}
-	if pack.Sum(data) != ref.DataSHA256 || int64(len(data)) != ref.DataBytes {
+	if w.sum(ref.DataKey, data) != ref.DataSHA256 || int64(len(data)) != ref.DataBytes {
 		return fail("payload %s (key %d) does not hold the published bytes", ref.DataKey, w.modelKey[ref.DataKey])
+	}
+	// The objects hold the published bytes, so a pack that was decoded for
+	// these bounds decodes to the same samples.
+	cached := [2]string{fmt.Sprintf("%s/%d/%d", ref.IndexSHA256, window.Start, window.End), ref.DataSHA256}
+	if samples, ok := w.packs[cached]; ok {
+		return samples, nil
 	}
 	idx, err := pack.ParseIndex(encoded, w.cfg.PackLimits)
 	if err != nil {
@@ -1265,7 +1560,7 @@ func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, re
 				if row.Timestamp < window.Start || row.Timestamp >= window.End {
 					return fail("%s holds a sample at %d, outside the window", ref.DataKey, row.Timestamp)
 				}
-				samples = append(samples, coldSample{string(name), row.Timestamp, row.Float64()})
+				samples = append(samples, coldSample{string(name), series.Labels["job"], row.Timestamp, row.Float64()})
 			}
 		}
 	}
@@ -1275,6 +1570,7 @@ func (w *lifecycleWorld) readPack(ctx context.Context, window catalog.Window, re
 		}
 		return samples[i].series < samples[j].series
 	})
+	w.packs[cached] = samples
 	return samples, nil
 }
 

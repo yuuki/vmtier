@@ -176,10 +176,44 @@ class ValidationTest(unittest.TestCase):
             self.assertIn(f"{switch} = true", impl[:impl.index("}")])
         # A switch added to the model must be added here, or a recorded
         # trace would be checked against a model without it.
-        for switch in spectrace.PROCESS_SWITCHES:
+        for switch in spectrace.PROCESS_SWITCHES + spectrace.STORE_SWITCHES:
             self.assertIn(f"const {switch}: bool", model)
         self.assertEqual(len(re.findall(r"^  const \w+: bool$", model, re.M)),
-                         len(spectrace.LIFECYCLE_SWITCHES) + len(spectrace.PROCESS_SWITCHES))
+                         len(spectrace.LIFECYCLE_SWITCHES) + len(spectrace.PROCESS_SWITCHES) + len(spectrace.STORE_SWITCHES))
+
+    def test_multipart_uploads(self):
+        # The state of an upload follows the program counter, and the open
+        # uploads and the recorded upload IDs are part of the state.
+        uploading = {
+            "ledger": {"#map": [[big(1), tag("Pending")], [big(2), tag("Pending")]]},
+            "at": {"#map": [[big(1), big(1)], [big(2), big(1)]]},
+            "arch": {"#map": [[big(1), {"pc": tag("APutData"), "mp": tag("MPart1"), "att": big(1), "idx": big(0), "gen": big(0)}]]},
+            "mpu": {"#map": [[big(1), big(1)], [big(2), big(-1)]]},
+            "uploads": {"#set": [big(1)]},
+        }
+        steps = spectrace.lifecycle_steps([itf_state(("init", 0, "ok", 0)), itf_state(("archMpPart", 1, "ok", 0), **uploading)])
+        state = steps[0]["state"]
+        self.assertEqual((steps[0]["name"], steps[0]["who"]), ("archMpPart", 1))
+        self.assertEqual((state["arch"], state["mpu"], state["uploads"]), ({"1": "APutData/MPart1"}, {"1": 1}, [1]))
+        expectation = spectrace.lifecycle_expectation(state)
+        self.assertIn("s.arch.get(1).pc == APutData and s.arch.get(1).mp == MPart1", expectation)
+        self.assertIn("KEYS.forall(k => s.mpu.get(k) == (if (k == 1) 1 else -1))", expectation)
+        self.assertIn("s.uploads == Set(1)", expectation)
+        # A state of a run without multipart uploads names none, and the
+        # model must then have none.
+        plain = spectrace.lifecycle_expectation(self.trace()["steps"][2]["state"])
+        self.assertIn("s.arch.get(1).pc == APutData and s.arch.get(1).mp == MNo", plain)
+        self.assertIn("KEYS.forall(k => s.mpu.get(k) == (-1)), s.uploads == Set()", plain)
+        self.assertEqual([spectrace.lifecycle_action({"name": name, "who": 2, "outcome": "lost"})
+                          for name in ("archMpCreate", "compMpPart", "bfMpAbort", "gcAbort")],
+                         ['archMpCreate(2, "lost")', 'compMpPart("lost")', 'bfMpAbort("lost")', 'gcAbort("lost")'])
+        # The run says which store it had.
+        self.assertIn("MULTIPART = false", spectrace.lifecycle_module(self.trace(), "t"))
+        multipart = dict(self.trace(), params=dict(self.trace()["params"], MULTIPART=1))
+        self.assertIn("MULTIPART = true", spectrace.lifecycle_module(multipart, "t"))
+        params = spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "lifecycle_multipart")
+        self.assertEqual(params.get("MULTIPART"), 1)
+        self.assertNotIn("MULTIPART", spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "lifecycle_impl"))
 
     def test_rejection_names_the_step(self):
         trace = self.trace()
