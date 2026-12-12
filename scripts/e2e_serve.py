@@ -42,6 +42,7 @@ from e2e_common import (
     make_object_ops,
     metrics,
     moto_version,
+    normalize,
     positive_int,
     provenance,
     rebuild_hot_recent,
@@ -646,6 +647,33 @@ class _ServeE2ERunner:
         # The result is the first line; a refusal follows it on standard error.
         return json.loads(log.read_text().splitlines()[0])
 
+    def _wait_reference_all_series(self, tenant, names, all_series, lo, hi):
+        """Wait until the reference serves the written series to the all-series selector.
+
+        Stock VM serves a new series to a query that names it some seconds
+        before it serves it to the all-series selector (ADR 0010, ADR 0023).
+        The reference is ready when, for each written metric name, its series
+        in the all-series answer equal the answer of the query that names it.
+        Only the reference is read, so the comparisons that follow stay exact.
+        """
+        params = {'start': lo / 1000, 'end': hi / 1000, 'step': '15s'}
+        named_expr = 'count_over_time({__name__="%s"}[1h]) keep_metric_names'
+        began, attempts = time.monotonic(), 0
+        while True:
+            attempts += 1
+            found = api(self.ref.select, tenant, 'query_range', dict(params, query=all_series))['result']
+            missing = []
+            for name in names:
+                named = api(self.ref.select, tenant, 'query_range', dict(params, query=named_expr % name))['result']
+                served = [r for r in found if r['metric'].get('__name__') == name]
+                if not named or normalize(served) != normalize(named):
+                    missing.append(name)
+            if not missing:
+                return {'attempts': attempts, 'seconds': round(time.monotonic() - began, 3)}
+            assert time.monotonic() - began < 60, \
+                f'the reference does not serve {missing} of {tenant} to {all_series} after 60s'
+            time.sleep(1)
+
     def _verify_backfill(self):
         tenant, other = self.tenants
         # An administrator writes old samples after their windows were published
@@ -698,12 +726,14 @@ class _ServeE2ERunner:
         wait_query_reconnect(lambda: api(self.cold_select, tenant, 'query', probe))
         checks = 0
         lo, hi = self.start + 600000, self.boundary - 600000
+        all_series = 'count_over_time({__name__!=""}[1h]) keep_metric_names'
+        reference_waits = self._wait_reference_all_series(tenant, [s['__name__'] for s, _ in added], all_series, lo, hi)
         # The Cold-only frontend proves that Cold holds the added samples and
         # kept the stored ones; Hot cannot answer for it.
         for t in self.tenants:
             for expr in ['backfilled', 'cold_only', 'churn', 'count_over_time(backfilled[1h])',
                          'count_over_time(cold_only[1h])',
-                         'count_over_time({__name__!=""}[1h]) keep_metric_names']:
+                         all_series]:
                 params = {'query': expr, 'start': lo / 1000, 'end': hi / 1000, 'step': '15s'}
                 expected = api(self.ref.select, t, 'query_range', params)
                 compare(expected, api(self.cold_select, t, 'query_range', params), f'backfilled Cold-only {t} {expr}')
@@ -742,6 +772,7 @@ class _ServeE2ERunner:
         self.report['backfill'] = {
             'added_samples': count, 'replaced_windows': result['replaced_windows'],
             'dry_runs_until_hot_served_the_samples': attempts,
+            'reference_all_series_waits': reference_waits,
             'superseded_keys_retired': len(superseded), 'differential_checks': checks,
         }
         self.report['checks'].append('manual backfill adds late samples to a compacted span and a window from a Hot that holds only them, keeps every stored sample (Cold-only and tiered exact comparisons after the superseded objects are removed), is idempotent, and refuses a conflicting value')
