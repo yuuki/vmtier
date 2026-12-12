@@ -33,6 +33,16 @@ binary from the vendor tree. Rename the `mvp` check to
 `Go and E2E checks` to describe its aggregate result. Preserve the [combined evidence archive](../testing.md#ci-evidence).
 Release qualification continues to use its own verified artifacts.
 
+The first [parallel PR run](https://github.com/yuuki/vmtier/actions/runs/48945477302)
+took 31m58s. Its [branch push](https://github.com/yuuki/vmtier/actions/runs/48945364966)
+ran concurrently. The PR build started 12m52s after the workflow started,
+and the 14-second evidence job waited 4m23s after its prerequisites passed.
+For a same-repository PR to the default branch, share the source branch's
+concurrency group. A PR run can cancel an overlapping branch push run.
+A push arriving during a PR run waits instead. This keeps both triggers
+and gives priority to testing the merge. Forks and PRs to other bases keep
+separate groups by PR number.
+
 ## Consequences
 
 More runners, repeated tool setup and artifact transfers can increase

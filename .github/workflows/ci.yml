@@ -10,7 +10,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A push to a PR branch and its merge check otherwise compete for the
+  # same runners. Give the PR priority. Keep forks and PRs to other bases
+  # isolated by PR number, and leave default-branch pushes and tags alone.
+  group: >-
+    test-${{ github.workflow }}-${{
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.base_ref == github.event.repository.default_branch &&
+      format('refs/heads/{0}', github.head_ref) ||
+      github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint:
