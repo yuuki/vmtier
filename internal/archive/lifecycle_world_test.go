@@ -1512,10 +1512,27 @@ func (w *lifecycleWorld) published() *publishedContent {
 	return out
 }
 
+// A lifecycleSnapshot holds the reads shared by the invariant checks and
+// the trace of one step. The simulated processes are stopped at their calls
+// while both use it. Take a new snapshot after every step.
+type lifecycleSnapshot struct {
+	content *publishedContent
+	rows    map[string]ledgerRow
+	keys    []string
+}
+
+func (w *lifecycleWorld) snapshot() lifecycleSnapshot {
+	return lifecycleSnapshot{content: w.published(), rows: w.ledgerRows(), keys: w.storedKeys()}
+}
+
 // observe maps the catalog, the ledger, the store and the waiting calls to
 // the abstract state of the model.
 func (w *lifecycleWorld) observe() lifecycleState {
-	content := w.published()
+	return w.observeSnapshot(w.snapshot())
+}
+
+func (w *lifecycleWorld) observeSnapshot(s lifecycleSnapshot) lifecycleState {
+	content := s.content
 	st := lifecycleState{
 		Generation: int(content.status.Generation),
 		Coverage:   content.coverage,
@@ -1531,7 +1548,7 @@ func (w *lifecycleWorld) observe() lifecycleState {
 	}
 	sort.Ints(st.Late)
 	st.Comp, st.Bf = w.observeReplacer(compactorTask), w.observeReplacer(backfillerTask)
-	for _, key := range w.storedKeys() {
+	for _, key := range s.keys {
 		k, ok := w.modelKey[key]
 		if !ok {
 			w.t.Fatalf("the store holds %s, which no attempt of this test uploaded", key)
@@ -1545,9 +1562,8 @@ func (w *lifecycleWorld) observe() lifecycleState {
 			st.Objects[strconv.Itoa(k)] = "Good"
 		}
 	}
-	rows := w.ledgerRows()
 	byTime := map[int64][]int{}
-	for key, row := range rows {
+	for key, row := range s.rows {
 		k, ok := w.modelKey[key]
 		if !ok {
 			w.t.Fatalf("the ledger holds %s, which no attempt of this test recorded", key)
@@ -1720,7 +1736,11 @@ func sortedInts(in []int) []int {
 // catalog, the ledger and the store, and the properties about steps against
 // what the previous check saw.
 func (w *lifecycleWorld) checkInvariants() *violation {
-	content := w.published()
+	return w.checkSnapshot(w.snapshot())
+}
+
+func (w *lifecycleWorld) checkSnapshot(s lifecycleSnapshot) *violation {
+	content := s.content
 	stream := content.status.Coverage[0]
 	ms := w.windowMS()
 
@@ -1768,7 +1788,7 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 		return violates(propGenerationCounts, "generation %d after %d publications and %d replacements", content.status.Generation, content.coverage, len(w.replaced))
 	}
 
-	rows := w.ledgerRows()
+	rows := s.rows
 	published := map[string]bool{}
 	for _, pw := range content.windows {
 		// S-OBJ-1: every referenced object exists, holds the bytes whose
@@ -1829,7 +1849,7 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 		}
 	}
 	// S-OBJ-3: every stored object is published, recorded, or a stray.
-	for _, key := range w.storedKeys() {
+	for _, key := range s.keys {
 		if _, recorded := rows[key]; !published[key] && !recorded && !w.strays[key] {
 			return violates(propStoredObjectsAccounted, "stored object %s (key %d) is neither published nor recorded in the ledger", key, w.modelKey[key])
 		}
@@ -1841,7 +1861,7 @@ func (w *lifecycleWorld) checkInvariants() *violation {
 	// index is published or has a ledger record. (A payload is one PUT,
 	// which can land late: the strays of S-OBJ-3.)
 	if w.s3 != nil {
-		for _, key := range w.storedKeys() {
+		for _, key := range s.keys {
 			if _, recorded := rows[key]; !strings.HasSuffix(key, ".pack") && !published[key] && !recorded {
 				return violates(propCollectedUploadsLeaveNothing, "the index %s (key %d) is stored, and its key is neither published nor recorded: the collector forgot the key and the object of its upload is left", key, w.modelKey[key])
 			}
