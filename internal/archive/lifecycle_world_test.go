@@ -40,6 +40,8 @@ const (
 	propPublishedObjectsDurable      = "S-OBJ-1 PublishedObjectsDurable"
 	propPublishedKeysUnrecorded      = "S-OBJ-2 PublishedKeysUnrecorded"
 	propStoredObjectsAccounted       = "S-OBJ-3 StoredObjectsAccounted"
+	propMonotoneFencing              = "S-LEASE-1 MonotoneFencing"
+	propTokensUnique                 = "S-LEASE-2 TokensUnique"
 	propMultipartUploadsAccounted    = "S-OBJ-5 MultipartUploadsAccounted"
 	propCollectedUploadsLeaveNothing = "S-OBJ-6 CollectedUploadsLeaveNothing"
 	propCollectorSparesPublished     = "S-GC-1 CollectorSparesPublished"
@@ -104,6 +106,20 @@ type lifecycleState struct {
 	// holds an upload ID.
 	Mpu     map[string]int `json:"mpu,omitempty"`
 	Uploads []int          `json:"uploads,omitempty"`
+	// Lease is the lease row of a PostgreSQL catalog, and Held the token
+	// that each archiver process holds (0 without one). Both are left out
+	// on a catalog without a lease.
+	Lease *lifecycleLease `json:"lease,omitempty"`
+	Held  map[string]int  `json:"held,omitempty"`
+}
+
+// lifecycleLease is the lease row: the archiver that owns it (0: none), the
+// last token handed out, and whether the database's clock is before its
+// expiry.
+type lifecycleLease struct {
+	Owner int  `json:"owner"`
+	Token int  `json:"token"`
+	Live  bool `json:"live"`
 }
 
 // lifecycleWindow is a published window or span of the base windows
@@ -181,7 +197,7 @@ type lifecycleWorld struct {
 	t       *testing.T
 	sim     *simtest.Sim
 	cfg     Config
-	repo    *catalog.SQLite
+	repo    catalog.Repository
 	blobs   *objectstore.Local
 	blobDir string
 	ledger  *sql.DB
@@ -240,7 +256,49 @@ type lifecycleWorld struct {
 	packs map[[2]string][]coldSample
 	// sums caches the checksums of the objects of the S3 endpoint (sum).
 	sums map[string]storedSum
+	// pg is the catalog of a world with the archiver lease: a PostgreSQL
+	// catalog in a schema of its own. admin is a connection of the test to
+	// that schema, for the lease row and the database's clock.
+	pg     *catalog.Postgres
+	admin  *sql.DB
+	schema string
+	// leases holds the lease that each archiver process got back from an
+	// acquisition and has not given up, and passLease the token of the lease
+	// that the pass of each task runs under.
+	leases    map[int]catalog.Lease
+	passLease map[string]int
+	// passOwner is the archiver process whose lease the compactor's pass
+	// runs under.
+	passOwner int
+	// The newest token of a commit, and the owner of every token that an
+	// acquisition returned, for S-LEASE-1 and S-LEASE-2.
+	maxToken   int
+	tokenOwner map[uint64]string
+	generation uint64
 }
+
+// The stores and catalogs of a world.
+const (
+	worldDirectory = "directory" // SQLite catalog, directory store
+	worldS3        = "s3"        // SQLite catalog, S3 endpoint with multipart uploads
+	worldPostgres  = "postgres"  // PostgreSQL catalog with the archiver lease, directory store
+)
+
+// lifecyclePostgresDSN names the disposable PostgreSQL database of the
+// worlds with a lease. `make verify` and `make test-dst` start a temporary
+// server when it is not set (scripts/with_postgres.py).
+const lifecyclePostgresDSN = "VMTIER_TEST_POSTGRES_DSN"
+
+// lifecycleLeaseTTL is the lease's time to live on the database's real
+// clock. No test runs that long: a lease expires only when a step says so.
+const lifecycleLeaseTTL = time.Hour
+
+var lifecycleSchemas int
+
+func leaseTask(a int) string { return "lease-" + strconv.Itoa(a) }
+
+// leaseOwner is the owner name of an archiver process.
+func leaseOwner(a int) string { return "archiver-" + strconv.Itoa(a) }
 
 func archiverTask(a int) string { return "archiver-" + strconv.Itoa(a) }
 
@@ -292,8 +350,9 @@ func fillerJob(i int) string {
 // newLifecycleWorld makes the world of a run. With multipart, the store is an
 // S3 endpoint in memory, and every process has a real S3 client. It must run
 // inside a synctest bubble.
-func newLifecycleWorld(t *testing.T, windows, batch int, multipart bool) *lifecycleWorld {
+func newLifecycleWorld(t *testing.T, windows, batch int, kind string) *lifecycleWorld {
 	t.Helper()
+	multipart := kind == worldS3
 	previous := rand.Reader
 	rand.Reader = &counterReader{}
 	t.Cleanup(func() { rand.Reader = previous })
@@ -327,18 +386,27 @@ func newLifecycleWorld(t *testing.T, windows, batch int, multipart bool) *lifecy
 			t.Fatal(err)
 		}
 	}
-	repo, err := catalog.CreateSQLite(context.Background(), catalogDir, "lifecycle-test", archiveContract(cfg), catalog.BlobLocator{Type: "local", Path: blobDir})
-	if err != nil {
-		t.Fatal(err)
+	var repo catalog.Repository
+	var ledger *sql.DB
+	var pg *catalog.Postgres
+	var schema string
+	if kind == worldPostgres {
+		pg, ledger, schema = newLifecyclePostgres(t, cfg, blobDir)
+		repo = pg
+	} else {
+		sqlite, err := catalog.CreateSQLite(context.Background(), catalogDir, "lifecycle-test", archiveContract(cfg), catalog.BlobLocator{Type: "local", Path: blobDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo = sqlite
+		// A second, read-only connection reads the ledger, which the catalog's
+		// interface reports only as counts.
+		u := url.URL{Scheme: "file", Path: filepath.Join(catalogDir, catalog.SQLiteFile), RawQuery: "mode=ro&_busy_timeout=5000"}
+		if ledger, err = sql.Open("sqlite3", u.String()); err != nil {
+			t.Fatal(err)
+		}
+		ledger.SetMaxOpenConns(1)
 	}
-	// A second, read-only connection reads the ledger, which the catalog's
-	// interface reports only as counts.
-	u := url.URL{Scheme: "file", Path: filepath.Join(catalogDir, catalog.SQLiteFile), RawQuery: "mode=ro&_busy_timeout=5000"}
-	ledger, err := sql.Open("sqlite3", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledger.SetMaxOpenConns(1)
 	w := &lifecycleWorld{
 		t: t, sim: simtest.New(), cfg: cfg, repo: repo, blobs: blobs, blobDir: blobDir, ledger: ledger,
 		windows: windows, batch: batch, target: lifecycleTarget, source: source,
@@ -348,6 +416,10 @@ func newLifecycleWorld(t *testing.T, windows, batch int, multipart bool) *lifecy
 		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
 		replacing: map[int]string{}, replaced: map[int]bool{}, late: map[int]bool{}, attemptWindow: map[int]int{},
 		parts: map[string][]byte{}, packs: map[[2]string][]coldSample{}, sums: map[string]storedSum{},
+		pg: pg, schema: schema, leases: map[int]catalog.Lease{}, passLease: map[string]int{}, tokenOwner: map[uint64]string{},
+	}
+	if pg != nil {
+		w.admin = ledger
 	}
 	if multipart {
 		w.s3, w.clients, w.fillers = w.sim.S3(), map[string]*objectstore.S3{}, lifecycleFillers
@@ -355,6 +427,158 @@ func newLifecycleWorld(t *testing.T, windows, batch int, multipart bool) *lifecy
 		t.Setenv("AWS_SECRET_ACCESS_KEY", "simtest")
 	}
 	return w
+}
+
+// newLifecyclePostgres creates a PostgreSQL catalog in a new schema of the
+// test database and returns it with a connection of the test to the schema.
+// The test is skipped without a database.
+func newLifecyclePostgres(t *testing.T, cfg Config, blobDir string) (*catalog.Postgres, *sql.DB, string) {
+	t.Helper()
+	dsn := os.Getenv(lifecyclePostgresDSN)
+	if dsn == "" {
+		t.Skip("set " + lifecyclePostgresDSN + " to a disposable PostgreSQL database (make verify and make test-dst start one)")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		t.Fatal(lifecyclePostgresDSN + " must be a postgres:// URL")
+	}
+	ctx := context.Background()
+	lifecycleSchemas++
+	schema := fmt.Sprintf("vmtier_sim_%d_%d", os.Getpid(), lifecycleSchemas)
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	admin, err := sql.Open("postgres", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.SetMaxOpenConns(1)
+	if _, err := admin.ExecContext(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE; CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create the schema of the test in PostgreSQL: %v", err)
+	}
+	pg, err := catalog.CreatePostgres(ctx, u.String(), "lifecycle-test", archiveContract(cfg), catalog.BlobLocator{Type: "local", Path: blobDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pg, admin, schema
+}
+
+// catalogOf returns the view of the catalog for a task. With the lease it
+// carries the lease of archiver process a (Postgres.Fenced), which is what a
+// leader gives its archive work; a process without a lease gets a view that
+// refuses to publish.
+func (w *lifecycleWorld) catalogOf(task string, a int) *simtest.Catalog {
+	if w.pg == nil {
+		return w.sim.Catalog(task, w.repo)
+	}
+	lease, held := w.leases[a]
+	w.passLease[task] = int(lease.Token)
+	if task == compactorTask {
+		w.passOwner = a
+	}
+	if !held {
+		return w.sim.Catalog(task, w.pg)
+	}
+	return w.sim.Catalog(task, w.pg.Fenced(lease))
+}
+
+// drained reports whether no pass of archiver process a is in flight: its
+// own, or the compactor's under its lease.
+func (w *lifecycleWorld) drained(a int) bool {
+	return !w.sim.Running(archiverTask(a)) && !(w.sim.Running(compactorTask) && w.passOwner == a)
+}
+
+// leaseRow reads the lease row and whether it is live on the database's clock.
+func (w *lifecycleWorld) leaseRow() *lifecycleLease {
+	var owner string
+	var token int
+	var live bool
+	if err := w.admin.QueryRowContext(context.Background(), `SELECT owner, token, expires_at > clock_timestamp() FROM archive_lease WHERE singleton = 1`).Scan(&owner, &token, &live); err != nil {
+		w.t.Fatal(err)
+	}
+	out := &lifecycleLease{Token: token, Live: live && owner != ""}
+	for a := 1; a <= max(w.archiverCount, 2); a++ {
+		if owner == leaseOwner(a) {
+			out.Owner = a
+		}
+	}
+	if owner != "" && out.Owner == 0 {
+		w.t.Fatalf("the lease has the owner %q, which is no archiver of this test", owner)
+	}
+	return out
+}
+
+// leaseStep makes the one call of a lease step as a task of its own.
+func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outcome) *violation {
+	a, task := step.Who, leaseTask(step.Who)
+	if w.pg == nil {
+		return violates(propLifecycleRefinement, "step %s: this catalog has no lease", step)
+	}
+	leases := w.sim.Leases(task, w.pg)
+	held, holds := w.leases[a]
+	var got catalog.Lease
+	// A process acquires and releases only when its archive work has
+	// drained (runArchiveLeadership).
+	if step.Name != "leaseRenew" && !w.drained(a) {
+		return violates(propLifecycleRefinement, "%s: a pass of archiver %d is in flight", step.Name, a)
+	}
+	switch step.Name {
+	case "leaseAcquire":
+		if holds {
+			return violates(propLifecycleRefinement, "leaseAcquire: archiver %d holds the token %d already", a, held.Token)
+		}
+		w.sim.Go(task, func() (err error) {
+			got, err = leases.AcquireLease(context.Background(), leaseOwner(a), lifecycleLeaseTTL)
+			return err
+		})
+	case "leaseRenew", "leaseRelease":
+		if !holds {
+			return violates(propLifecycleRefinement, "%s: archiver %d holds no token", step.Name, a)
+		}
+		w.sim.Go(task, func() (err error) {
+			if step.Name == "leaseRenew" {
+				got, err = leases.RenewLease(context.Background(), held, lifecycleLeaseTTL)
+				return err
+			}
+			return leases.ReleaseLease(context.Background(), held)
+		})
+	}
+	op := w.sim.Step(task, outcome)
+	if w.sim.Running(task) {
+		return violates(propLifecycleRefinement, "step %s: the lease call did not return", step)
+	}
+	switch {
+	case step.Name == "leaseRelease":
+		delete(w.leases, a)
+	case op.Err != nil:
+		// A refused or failed acquisition gives no token; after a refused
+		// or failed renewal the process gives its token up.
+		delete(w.leases, a)
+	default:
+		if got.Owner != leaseOwner(a) || got.Token == 0 {
+			return violates(propTokensUnique, "%s returned the lease %+v to archiver %d", step.Name, got, a)
+		}
+		// S-LEASE-2: a token belongs to one owner.
+		if owner, seen := w.tokenOwner[got.Token]; seen && owner != got.Owner {
+			return violates(propTokensUnique, "the token %d was handed to %s and to %s", got.Token, owner, got.Owner)
+		}
+		w.tokenOwner[got.Token] = got.Owner
+		w.leases[a] = got
+	}
+	return nil
+}
+
+// expireLease moves the expiry of the lease into the past of the
+// database's clock: the moment at which the clock passes it.
+func (w *lifecycleWorld) expireLease() *violation {
+	res, err := w.admin.ExecContext(context.Background(), `UPDATE archive_lease SET expires_at = clock_timestamp() - interval '1 second' WHERE owner <> '' AND expires_at > clock_timestamp()`)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return violates(propLifecycleRefinement, "leaseExpire: the lease is not live")
+	}
+	return nil
 }
 
 // simS3Router sends the requests for the hosts of an S3 endpoint of a
@@ -455,6 +679,14 @@ func (w *lifecycleWorld) close() {
 	if client := w.cfg.HTTPClient; client != nil {
 		client.CloseIdleConnections()
 	}
+	for a := 1; a <= max(w.archiverCount, 2); a++ {
+		w.sim.Crash(leaseTask(a))
+	}
+	if w.pg != nil {
+		if _, err := w.admin.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+w.schema+" CASCADE"); err != nil {
+			w.t.Errorf("remove the schema of the test: %v", err)
+		}
+	}
 	w.ledger.Close()
 	w.repo.Close()
 	if w.blobs != nil {
@@ -499,6 +731,9 @@ func (w *lifecycleWorld) stepNameOf(op *simtest.Op) string {
 			return prefix + suffix
 		}
 		return op.Name
+	}
+	if name := map[string]string{"AcquireLease": "leaseAcquire", "RenewLease": "leaseRenew", "ReleaseLease": "leaseRelease"}[op.Name]; name != "" {
+		return name
 	}
 	if suffix := multipartSteps[op.Name]; suffix != "" {
 		if op.Task == collectorTask {
@@ -636,8 +871,12 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 			return violates(propLifecycleRefinement, "step %s: the collector is not running", step)
 		}
 		w.sim.Crash(collectorTask)
+	case "leaseAcquire", "leaseRenew", "leaseRelease":
+		v = w.leaseStep(step, outcome)
+	case "leaseExpire":
+		v = w.expireLease()
 	case "compLoad":
-		v = w.startCompactor()
+		v = w.startCompactor(step.Who)
 		if v == nil {
 			v = w.stepTask(compactorTask, step.Name, outcome)
 		}
@@ -678,9 +917,14 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 		return violates(propLifecycleRefinement, "archLoad: archiver %d still runs its previous pass and waits at %s", a, w.stepNameOf(w.sim.Pending(name)))
 	}
 	arch := w.archivers[a]
-	if arch == nil {
-		// A new process: it keeps nothing of the one that crashed.
-		arch = &Archiver{Store: w.store(name), Catalog: w.sim.Catalog(name, w.repo), Config: w.cfg, WindowTimeout: lifecycleWindowTimeout}
+	if _, held := w.leases[a]; w.pg != nil && !held {
+		return violates(propLifecycleRefinement, "archLoad: archiver %d holds no lease", a)
+	}
+	if arch == nil || w.pg != nil {
+		// A new process: it keeps nothing of the one that crashed. With the
+		// lease, every pass gets the view of the catalog for the lease that
+		// its process holds now.
+		arch = &Archiver{Store: w.store(name), Catalog: w.catalogOf(name, a), Config: w.cfg, WindowTimeout: lifecycleWindowTimeout}
 		w.archivers[a] = arch
 	}
 	// The pass takes the next attempt number when it has read the catalog.
@@ -694,14 +938,17 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 
 // startCompactor starts a compaction pass of at most one span. Every window
 // is old enough to compact.
-func (w *lifecycleWorld) startCompactor() *violation {
+func (w *lifecycleWorld) startCompactor(who int) *violation {
+	if _, held := w.leases[who]; w.pg != nil && !held {
+		return violates(propLifecycleRefinement, "compLoad: archiver %d holds no lease for the pass", who)
+	}
 	if w.sim.Running(compactorTask) {
 		return violates(propLifecycleRefinement, "compLoad: the compactor still runs its previous pass and waits at %s", w.stepNameOf(w.sim.Pending(compactorTask)))
 	}
 	w.taskAttempt[compactorTask], w.own[compactorTask] = 0, map[string]bool{}
 	// A new process for every pass: a compactor keeps nothing that the model has.
 	compactor := &Compactor{
-		Store: w.store(compactorTask), Catalog: w.sim.Catalog(compactorTask, w.repo),
+		Store: w.store(compactorTask), Catalog: w.catalogOf(compactorTask, who),
 		TargetWindow: time.Duration(w.target) * w.cfg.Window, MaxSpans: 1, SpanTimeout: lifecycleWindowTimeout,
 		PackLimits: w.cfg.PackLimits, IndexEncoding: w.cfg.IndexEncoding,
 	}
@@ -897,6 +1144,22 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 			w.strays[w.lateUpload] = true
 		}
 		w.lateUpload = ""
+	}
+	// S-LEASE-1: a commit (a publication or a compaction that advanced the
+	// generation) must not come after one with a newer token.
+	if w.pg != nil && (op.Name == "PublishWindow" || op.Name == "CompactWindows") {
+		status, err := w.repo.Status(context.Background())
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if status.Generation > w.generation {
+			token := w.passLease[task]
+			if token < w.maxToken {
+				return violates(propMonotoneFencing, "%s committed with the token %d after a commit with the token %d", task, token, w.maxToken)
+			}
+			w.maxToken = token
+		}
+		w.generation = status.Generation
 	}
 	// A pass ends with its commit, and it reports the error of the commit.
 	if strings.HasSuffix(step, "Commit") && replacerPrefix[task] != "" {
@@ -1178,6 +1441,17 @@ func (w *lifecycleWorld) observe() lifecycleState {
 		}
 	}
 	sort.Ints(st.Uploads)
+	if w.pg != nil {
+		// The PostgreSQL ledger takes the record time of every key from the
+		// database's clock at its own statement: the two keys of one attempt
+		// can differ by a millisecond, and two attempts can share one. The
+		// order of the record times decides only what a claim takes, and a
+		// world with the lease has no collector, so it is not observed (the loop below).
+		st.Lease, st.Held = w.leaseRow(), map[string]int{}
+		for a := 1; a <= max(w.archiverCount, 2); a++ {
+			st.Held[strconv.Itoa(a)] = int(w.leases[a].Token)
+		}
+	}
 	if w.s3 != nil {
 		for _, upload := range w.s3.Uploads() {
 			k, ok := w.modelKey[upload.Key]
@@ -1200,7 +1474,9 @@ func (w *lifecycleWorld) observe() lifecycleState {
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	for _, created := range times {
 		sort.Ints(byTime[created])
-		st.Order = append(st.Order, byTime[created])
+		if w.pg == nil {
+			st.Order = append(st.Order, byTime[created])
+		}
 	}
 	// Every archiver of the run, also one that has not started a pass.
 	for a := 1; a <= max(w.archiverCount, 1); a++ {
@@ -1260,13 +1536,15 @@ func diffStates(model, code lifecycleState) string {
 		{"windows", model.Windows, code.Windows},
 		{"objects", model.Objects, code.Objects},
 		{"ledger", model.Ledger, code.Ledger},
-		{"order", model.Order, code.Order},
+		{"order", orderOf(model, code), code.Order},
 		{"gc.pc", model.Gc.Pc, code.Gc.Pc},
 		{"comp", model.Comp, code.Comp},
 		{"bf", model.Bf, code.Bf},
 		{"late", model.Late, code.Late},
 		{"uploads", sortedInts(model.Uploads), sortedInts(code.Uploads)},
 		{"mpu", openUploads(model.Mpu), openUploads(code.Mpu)},
+		{"lease", model.Lease, code.Lease},
+		{"held", model.Held, code.Held},
 	}
 	// An archiver that never ran is idle in the model and unknown to the test.
 	for a, pc := range model.Arch {
@@ -1290,6 +1568,16 @@ func diffStates(model, code lifecycleState) string {
 		}
 	}
 	return ""
+}
+
+// orderOf is the order of the record times that the code is compared with:
+// the model's, or none on a catalog with the lease, where the code observes
+// none (see observe).
+func orderOf(model, code lifecycleState) [][]int {
+	if code.Lease != nil {
+		return [][]int{}
+	}
+	return model.Order
 }
 
 // openUploads is the map of the open uploads, never nil.

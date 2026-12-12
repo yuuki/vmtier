@@ -63,7 +63,19 @@ func TestLifecycleTraces(t *testing.T) {
 // outcome in the code differs from the trace.
 func replayLifecycleTrace(t *testing.T, file string, trace *simtest.Trace) {
 	// A trace of an instance with multipart uploads runs on the S3 store.
-	w := newLifecycleWorld(t, trace.Params["NUM_WINDOWS"], trace.Params["BATCH"], trace.Params["MULTIPART"] == 1)
+	kind := worldDirectory
+	switch {
+	case trace.Params["MULTIPART"] == 1:
+		kind = worldS3
+	case trace.Params["LEASE"] == 1:
+		// A trace of an instance with the lease runs on a PostgreSQL catalog.
+		kind = worldPostgres
+	}
+	w := newLifecycleWorld(t, trace.Params["NUM_WINDOWS"], trace.Params["BATCH"], kind)
+	if kind == worldPostgres {
+		// The two processes that compete for the lease.
+		w.archiverCount = 2
+	}
 	w.target = trace.Params["TARGET"]
 	defer w.close()
 	abs, err := filepath.Abs(file)

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/simtest"
 )
 
@@ -179,6 +180,107 @@ func TestLifecycleSimulationMultipart(t *testing.T) {
 	t.Logf("%d multipart runs: %+v", len(seeds), met)
 }
 
+// TestLifecycleSimulationLease is the simulation on a PostgreSQL catalog:
+// two archiver processes acquire, renew, release and lose the lease while
+// they archive, and the compactor runs under the lease of one of them. The
+// lease expires when a step says so (the test moves its expiry into the past
+// of the database's clock). There is no collector and no Cold retention:
+// their record times come from the database's clock, which the test does
+// not control. The test is skipped without VMTIER_TEST_POSTGRES_DSN; `make
+// test-dst` starts a temporary server. It runs
+// VMTIER_DST_SEEDS/lifecycleLeaseShare seeds from VMTIER_DST_BASE, at least one, or the one seed of VMTIER_DST_SEED, and then the
+// regression seeds.
+func TestLifecycleSimulationLease(t *testing.T) {
+	if os.Getenv(lifecyclePostgresDSN) == "" {
+		t.Skip("set " + lifecyclePostgresDSN + " to a disposable PostgreSQL database (make test-dst starts one)")
+	}
+	steps := envInt(t, "VMTIER_DST_STEPS", 60)
+	base, count := envInt(t, "VMTIER_DST_BASE", 1), max(envInt(t, "VMTIER_DST_SEEDS", 40)/lifecycleLeaseShare, 1)
+	if one := os.Getenv("VMTIER_DST_SEED"); one != "" {
+		base, count = envInt(t, "VMTIER_DST_SEED", 0), 1
+	}
+	seeds := make([]int, 0, count+len(lifecycleLeaseRegressionSeeds))
+	for seed := base; seed < base+count; seed++ {
+		seeds = append(seeds, seed)
+	}
+	if os.Getenv("VMTIER_DST_SEED") == "" {
+		seeds = append(seeds, lifecycleLeaseRegressionSeeds...)
+	}
+	// What the runs met before their recoveries.
+	var met leaseStats
+	for _, seed := range seeds {
+		name := strconv.Itoa(seed) + "-" + modeLease
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := runLifecycleSimulation(t, uint64(seed), steps, modeLease)
+				met.add(run.lease)
+				if dir := os.Getenv("VMTIER_DST_TRACES"); dir != "" {
+					if err := simtest.WriteTrace(filepath.Join(dir, "dst-"+name+".json"), run.trace); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+	// The runs must meet what the lease is for: a lease that changes hands,
+	// and a commit that the catalog refuses for the lease alone.
+	if len(seeds) >= 20 && !t.Failed() && (met.takeovers == 0 || met.fenced == 0 || met.commits == 0) {
+		t.Fatalf("%d runs with the lease: %+v; takeovers, fenced and commits must be positive", len(seeds), met)
+	}
+	t.Logf("%d runs with the lease: %+v", len(seeds), met)
+}
+
+// lifecycleLeaseRegressionSeeds are seeds of runs with the lease that once
+// failed. Add the seed of a failure here, with what it showed; never remove
+// one.
+var lifecycleLeaseRegressionSeeds = []int{}
+
+// leaseStats counts what the lease of a run met before the recovery.
+type leaseStats struct {
+	// takeovers: acquisitions that returned a token above 1.
+	takeovers int
+	// fenced: publications and compactions that the catalog refused with
+	// ErrLeaseLost.
+	fenced int
+	// commits: publications and compactions that committed.
+	commits int
+	// held: acquisitions refused because another process held the lease.
+	held int
+}
+
+func (m *leaseStats) add(o leaseStats) {
+	m.takeovers += o.takeovers
+	m.fenced += o.fenced
+	m.commits += o.commits
+	m.held += o.held
+}
+
+// leaseStats counts what the lease met so far, from the log of the calls.
+func (w *lifecycleWorld) leaseStats() leaseStats {
+	var m leaseStats
+	for _, op := range w.sim.Log() {
+		switch op.Name {
+		case "AcquireLease":
+			if errors.Is(op.Err, catalog.ErrLeaseHeld) {
+				m.held++
+			}
+		case "PublishWindow", "CompactWindows":
+			if errors.Is(op.Err, catalog.ErrLeaseLost) {
+				m.fenced++
+			}
+			if op.Err == nil {
+				m.commits++
+			}
+		}
+	}
+	for token := range w.tokenOwner {
+		if token > 1 {
+			m.takeovers++
+		}
+	}
+	return m
+}
+
 // lifecycleMultipartRegressionSeeds are seeds of multipart runs that once
 // failed. Add the seed of a failure here, with what it showed; never remove
 // one.
@@ -189,12 +291,20 @@ const (
 	modeBase      = "base"
 	modeReplace   = "replace"
 	modeMultipart = "multipart"
+	// modeLease: two archiver processes that compete for the lease of a
+	// PostgreSQL catalog, and the compactor under the lease of one of them.
+	modeLease = "lease"
 	// lifecycleMultipartShare: TestLifecycleSimulationMultipart runs one
 	// seed for this many seeds of TestLifecycleSimulation.
 	lifecycleMultipartShare = 20
+	// lifecycleLeaseShare: the same for TestLifecycleSimulationLease.
+	lifecycleLeaseShare = 4
 )
 
-var lifecycleModes = []string{modeBase, modeReplace, modeMultipart}
+var lifecycleModes = []string{modeBase, modeReplace, modeMultipart, modeLease}
+
+// worldOf is the store and the catalog of each run.
+var worldOf = map[string]string{modeBase: worldDirectory, modeReplace: worldDirectory, modeMultipart: worldS3, modeLease: worldPostgres}
 
 // multipartStats counts what the multipart uploads of a run met before the
 // recovery.
@@ -245,6 +355,10 @@ func TestLifecycleSimulationIsDeterministic(t *testing.T) {
 			// The multipart run of one seed, with fewer steps, and not
 			// under the race detector: it is ten times slower there.
 			steps := 80
+			// The run with the lease needs a PostgreSQL database.
+			if mode == modeLease && os.Getenv(lifecyclePostgresDSN) == "" {
+				continue
+			}
 			if mode == modeMultipart {
 				if seed != 16 || raceDetector {
 					continue
@@ -269,6 +383,7 @@ type simulationRun struct {
 	// published before the recovery.
 	replacedUnderFaults int
 	multipart           multipartStats
+	lease               leaseStats
 }
 
 // lifecycleOutcomes lists, for each step, the outcomes other than ok that
@@ -286,6 +401,9 @@ var lifecycleOutcomes = map[string][]simtest.Outcome{
 	"gcForget":     {simtest.Fail, simtest.Lost},
 	"gcDefer":      {simtest.Fail, simtest.Lost},
 	"gcAbort":      {simtest.Fail, simtest.Lost},
+	"leaseAcquire": {simtest.Fail, simtest.Lost},
+	"leaseRenew":   {simtest.Fail, simtest.Lost},
+	"leaseRelease": {simtest.Fail, simtest.Lost},
 }
 
 // multipartOutcomes are the outcomes of the steps of a multipart upload,
@@ -359,8 +477,13 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 	if mode == modeMultipart {
 		steps *= 2
 	}
+	// The lease: two processes compete for it, and the model has no process
+	// that stops and no deadline with it.
+	if mode == modeLease {
+		archivers, crashRate, timeoutRate = 2, 0, 0
+	}
 
-	w := newLifecycleWorld(t, windows, batch, mode == modeMultipart)
+	w := newLifecycleWorld(t, windows, batch, worldOf[mode])
 	defer w.close()
 	w.archiverCount = archivers
 	source := "TestLifecycleSimulation"
@@ -372,8 +495,16 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 	if mode == modeMultipart {
 		trace.Params["MULTIPART"] = 1
 	}
+	if mode == modeLease {
+		trace.Params["LEASE"] = 1
+		source = "TestLifecycleSimulationLease"
+		trace.Source = source
+	}
 	digest := sha256.New()
 	reproduce := fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_MODE="+mode+" VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulation$' -count=1", seed, asked)
+	if mode == modeLease {
+		reproduce = fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulationLease$' -count=1 (with "+lifecyclePostgresDSN+")", seed, asked)
+	}
 	if mode == modeMultipart {
 		reproduce = fmt.Sprintf("VMTIER_DST_SEED=%d VMTIER_DST_STEPS=%d go test -mod=vendor ./internal/archive -run 'TestLifecycleSimulationMultipart$' -count=1", seed, asked)
 	}
@@ -465,6 +596,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 	}
 	replacedUnderFaults := len(w.replaced)
 	underFaults := w.multipartStats()
+	leaseUnderFaults := w.leaseStats()
 	// Recovery: with no more faults, the processes must finish the work.
 	for _, step := range w.recoverySteps(archivers, replacements) {
 		if v := w.apply(step); v != nil {
@@ -500,7 +632,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 	if len(trace.Steps) == 0 {
 		t.Fatalf("seed %d took no step", seed)
 	}
-	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil)), replacedUnderFaults: replacedUnderFaults, multipart: underFaults}
+	return simulationRun{trace: trace, digest: hex.EncodeToString(digest.Sum(nil)), replacedUnderFaults: replacedUnderFaults, multipart: underFaults, lease: leaseUnderFaults}
 }
 
 // multipartStats counts what the multipart uploads met so far, from the log
@@ -557,6 +689,9 @@ func (w *lifecycleWorld) multipartStats() multipartStats {
 // order. Outcomes are chosen afterwards.
 func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash, replacements, retire bool) []simtest.TraceStep {
 	var out []simtest.TraceStep
+	if w.pg != nil {
+		return w.enabledLeaseSteps(state, archivers)
+	}
 	for a := 1; a <= archivers; a++ {
 		pending := w.sim.Pending(archiverTask(a))
 		switch {
@@ -643,6 +778,54 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 	return out
 }
 
+// enabledLeaseSteps lists the steps of a run with the lease: the lease calls
+// of the two archiver processes, their passes, the expiry of the lease, and
+// the compactor under the lease of a process that holds one.
+func (w *lifecycleWorld) enabledLeaseSteps(state lifecycleState, archivers int) []simtest.TraceStep {
+	var out []simtest.TraceStep
+	compacting := w.sim.Pending(compactorTask)
+	for a := 1; a <= archivers; a++ {
+		pending := w.sim.Pending(archiverTask(a))
+		_, held := w.leases[a]
+		switch {
+		case pending != nil:
+			for range 3 {
+				out = append(out, simtest.TraceStep{Name: w.stepNameOf(pending), Who: a})
+			}
+		case !held:
+			if w.drained(a) {
+				out = append(out, simtest.TraceStep{Name: "leaseAcquire", Who: a})
+			}
+		default:
+			if state.Coverage < w.windows && w.attempts < maxSimulatedAttempts {
+				out = append(out, simtest.TraceStep{Name: "archLoad", Who: a}, simtest.TraceStep{Name: "archLoad", Who: a})
+			}
+			// A renewal and a release at one step in four: a lease that
+			// changes hands at every step lets no pass finish.
+			if len(w.steps)%4 == a%4 {
+				out = append(out, simtest.TraceStep{Name: "leaseRenew", Who: a})
+			}
+			// A release when no pass under the lease is in flight.
+			if len(w.steps)%4 == (a+2)%4 && w.drained(a) {
+				out = append(out, simtest.TraceStep{Name: "leaseRelease", Who: a})
+			}
+			if compacting == nil && w.compactable(state) {
+				out = append(out, simtest.TraceStep{Name: "compLoad", Who: a}, simtest.TraceStep{Name: "compLoad", Who: a})
+			}
+		}
+	}
+	if compacting != nil {
+		for range 3 {
+			out = append(out, simtest.TraceStep{Name: w.stepNameOf(compacting)})
+		}
+	}
+	// The expiry at one step in three.
+	if state.Lease != nil && state.Lease.Live && len(w.steps)%3 == 0 {
+		out = append(out, simtest.TraceStep{Name: "leaseExpire"})
+	}
+	return out
+}
+
 // compactable reports whether a compaction pass would find a bucket to merge:
 // a bucket that the coverage completes and that holds two stored windows
 // (specs/lifecycle.qnt, compSelect).
@@ -712,17 +895,39 @@ func (w *lifecycleWorld) recoverySteps(archivers int, replacements bool) func(fu
 					unwritten = i
 				}
 			}
+			// With the lease, archiver 1 must hold a live lease for the
+			// work that is left: it gives a lost one up, the lease of the
+			// other process expires, and it acquires a new one.
+			_, holds := w.leases[1]
+			work := state.Coverage < w.windows || (replacements && w.compactable(state))
+			valid := holds && state.Lease != nil && state.Lease.Live && state.Lease.Owner == 1 && state.Lease.Token == state.Held["1"]
 			switch {
+			case w.pg != nil && work && !valid:
+				next := simtest.TraceStep{Name: "leaseAcquire", Who: 1, Outcome: ok}
+				if holds {
+					next.Name = "leaseRelease"
+				} else if state.Lease.Live && state.Lease.Owner != 1 {
+					next = simtest.TraceStep{Name: "leaseExpire"}
+				}
+				if !emit(next) {
+					return
+				}
+				progressed = true
 			case state.Coverage < w.windows:
 				if !emit(simtest.TraceStep{Name: "archLoad", Who: 1, Outcome: ok}) {
 					return
 				}
 				progressed = true
-			case unwritten >= 0:
+			case w.pg == nil && unwritten >= 0:
 				// A late sample for every retained base window, so that the
 				// backfills of the recovery add to each base window of a
 				// span.
 				if !emit(simtest.TraceStep{Name: "lateWrite", Lo: unwritten, Hi: unwritten + 1}) {
+					return
+				}
+				progressed = true
+			case w.pg != nil && w.compactable(state):
+				if !emit(simtest.TraceStep{Name: "compLoad", Who: 1, Outcome: ok}) {
 					return
 				}
 				progressed = true
@@ -736,7 +941,7 @@ func (w *lifecycleWorld) recoverySteps(archivers int, replacements bool) func(fu
 					return
 				}
 				progressed = true
-			case len(state.Ledger) > 0:
+			case w.pg == nil && len(state.Ledger) > 0:
 				// The newest pending or retired record: the claim takes
 				// every key, up to its batch.
 				upto := 0
@@ -774,6 +979,11 @@ func (w *lifecycleWorld) checkRecovered(replacements bool) *violation {
 	}
 	if window, lacks := lacking(state); replacements && lacks {
 		return violates(propReplacementsComplete, "after the recovery the window [%d,%d) still lacks a late sample of the source (late: %v, held: %v)", window.Lo, window.Hi, state.Late, window.Fill)
+	}
+	// A run with the lease has no collector: the keys of its failed attempts
+	// stay recorded.
+	if w.pg != nil {
+		return nil
 	}
 	if len(state.Ledger) != 0 {
 		return violates(propOrphansAreCollected, "after the recovery the ledger still holds %v", state.Ledger)
