@@ -685,6 +685,15 @@ the S3 endpoint and 666 multipart traces; it has not run with them, and no
 time was measured for it. The changes that added these checks do not edit
 the workflows.
 
+The `verify` job is close to its limit of 30 minutes. With 50 mutants it
+took 17 and 18 minutes on two runs and was stopped at 30 minutes on two
+others, on the commit that added the lease and on the next pull request: a
+slow runner takes twice as long for a suite. `make test-mutation` now runs
+one mutant for each processor, at most four, instead of two (10 minutes
+instead of 13 on the machine of the results). That is a margin, not a cure:
+whoever adds mutants must raise the limit of the job or split it, which is
+an edit of the workflow.
+
 The lease adds to each of these. On the pull request that added it, with 92
 model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)` 28 and
 31 minutes (limit 45), `verify` 16 minutes (limit 30; it found a PostgreSQL

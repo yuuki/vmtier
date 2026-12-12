@@ -34,8 +34,11 @@ DST_BASE ?= 1
 DST_STEPS ?= 60
 DST_TIMEOUT ?= 120m
 TV_SEEDS ?= 3
-# Mutants that `make test-mutation` builds and tests at the same time.
-MUTATION_JOBS ?= 2
+# Mutants that `make test-mutation` builds and tests at the same time: one
+# for each processor, at most four. A suite uses about one processor, and
+# with 50 mutants two at a time took 13 minutes where four take 10; on a
+# slow CI runner the verify job passed its limit of 30 minutes.
+MUTATION_JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ "$$n" -gt 4 ] && n=4; echo "$$n")
 QUINT_JOBS ?= 2
 # The tests of the archiver lease need a PostgreSQL database: this runs a
 # command with VMTIER_TEST_POSTGRES_DSN, and starts a temporary server when
