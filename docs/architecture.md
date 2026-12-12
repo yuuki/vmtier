@@ -35,7 +35,8 @@ against retention and garbage collection, the cache, query admission and the S3
 budget; `make test-quint` checks them with Apalache and TLC. One of them,
 `specs/lifecycle.qnt`, models the life cycle of archive objects call by call:
 its traces are replayed against the archiver, the collector, the compactor,
-the backfiller and the S3 client's multipart upload, and simulated
+the backfiller, the S3 client's multipart upload and the archiver lease of
+the PostgreSQL catalog, and simulated
 runs of that code under faults and crashes are checked against it
 ([Verification](verification.md)).
 

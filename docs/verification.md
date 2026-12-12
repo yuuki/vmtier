@@ -24,7 +24,7 @@ which does not meet the stated checks is not accepted.
 
 | Existing | Tool | Covers | Did not cover |
 | --- | --- | --- | --- |
-| [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill and multipart uploads are now also in the life-cycle model, which the code runs against |
+| [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
 | [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`) | Clocks and processes |
 | [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
@@ -33,8 +33,10 @@ which does not meet the stated checks is not accepted.
 This table describes the state before the path below. Compaction and
 backfill joined the path later
 ([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)),
-and multipart uploads after them
-([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md));
+multipart uploads after them
+([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md)), and the
+archiver lease last
+([ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md));
 they are still in the TLA+ model too.
 
 The gap was the link between model and code on the write path. Every model
@@ -153,12 +155,20 @@ the view of the catalog for the lease that its process holds
 database's real clock; the step `leaseExpire` moves its expiry into the past
 with one SQL statement of the test, which is the moment at which the clock
 passes it. A process acquires and releases only when none of its passes is
-in flight, as the service's loop does. These runs have no collector and no
-Cold retention: the PostgreSQL ledger takes its record times from the
-database's clock, which the test does not control. The tests are skipped
-without `VMTIER_TEST_POSTGRES_DSN`; the `make` targets of this path start a
-temporary server when it is not set
-([`scripts/with_postgres.py`](../scripts/with_postgres.py)).
+in flight, and after a renewal that failed it starts no pass and releases
+its lease, as the service's loop does. After every lease call the test reads
+the row: it compares the change with S-LEASE-4, and a call that met no
+injected fault with what the model's step gives (the error, the row, and the
+time to live, which the model does not have). After every commit of a
+publication or a compaction it reads the row for S-LEASE-3. These runs have
+no collector and no Cold retention: the PostgreSQL ledger takes its record
+times from the database's clock, which the test does not control. Without
+`VMTIER_TEST_POSTGRES_DSN`, `TestLifecycleSimulationLease` and the lease
+traces of `TestLifecycleTraces` are skipped, and the determinism check logs
+that it leaves the lease out; the `make` targets of this path start a
+temporary server when the variable is not set
+([`scripts/with_postgres.py`](../scripts/with_postgres.py)), and fail when
+they cannot.
 
 One thing differs from the other calls of the S3 endpoint. The client gives the abort that
 follows a failed request five seconds. A step of the test is 15 minutes of
@@ -251,7 +261,8 @@ the trace file. To act on a failure:
 3. Keep the failure as a regression. How depends on where it came from:
    - **A simulation seed.** Add the seed to `lifecycleRegressionSeeds` in
      `internal/archive/lifecycle_dst_test.go`, with what it showed (to
-     `lifecycleMultipartRegressionSeeds` for a run on the S3 endpoint). The seed
+     `lifecycleMultipartRegressionSeeds` for a run on the S3 endpoint, to
+     `lifecycleLeaseRegressionSeeds` for a run with the lease). The seed
      then runs with every `go test`. Do not copy the saved trace of a
      simulation failure to `testdata`: it holds the steps that the defective
      code took, the corrected code may refuse one of them, and the replay
@@ -275,7 +286,7 @@ regression test.
 
 | Command | What it runs | Needs |
 | --- | --- | --- |
-| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, 2 seeds on the S3 endpoint (1 under the race detector), the determinism check, the crash tests | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
+| `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, 2 seeds on the S3 endpoint (1 under the race detector), the determinism check, the crash tests. With `VMTIER_TEST_POSTGRES_DSN` also the 9 kept traces of the lease, 10 seeds with the lease and the determinism check with the lease; without it these are skipped | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
 | `make test-mbt` | Fresh traces of ten model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the three with compaction and backfill, the two with the lease and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones | Go, Node.js 20+, PostgreSQL |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each, a twentieth as many seeds on the S3 endpoint and a quarter as many on PostgreSQL with the lease | Go, PostgreSQL |
@@ -284,7 +295,7 @@ regression test.
 | `make test-quint QUINT_SPEC=lifecycle.qnt` | The model's checks | Node.js 20+, Java 17+ |
 | `make test-veil` | The inductive invariant | elan |
 | `make verify` | `test-properties`, `test-mbt`, `test-trace-validation`, `test-mutation` | all of the above but Java and elan |
-| `make verify-deep` | The same with 1,000 traces per instance (333 for the two with multipart uploads), 5,000 seeds of 120 steps and 250 seeds on the S3 endpoint, and the runs of 20 seeds validated (41 runs) | the same |
+| `make verify-deep` | The same with 1,000 traces per instance (333 for the two with multipart uploads), 5,000 seeds of 120 steps, 250 seeds on the S3 endpoint and 1,250 with the lease, and the runs of 20 seeds validated (46 runs: 40 on SQLite, 1 on the S3 endpoint, 5 with the lease) | the same |
 
 "PostgreSQL" in the last column: a database in `VMTIER_TEST_POSTGRES_DSN`, or
 a local PostgreSQL installation or docker, from which the target starts a
@@ -374,15 +385,18 @@ not run that code.
 
 | Mutant | Defect | Model variant | Model-based test | Simulation on PostgreSQL |
 | --- | --- | --- | --- | --- |
-| `publish-without-lease-check` | `publishWindow` does not check the lease and its token. | `lifecycle_lease_no_fencing` | must name R-LIFE-1: does | must name S-LEASE-1: does |
-| `compact-without-lease-check` | `CompactWindows` does not check the lease and its token. | `lifecycle_lease_compact_no_fencing` | must name R-LIFE-1: does | not run (nothing required) |
+| `publish-without-lease-check` | The fenced view's `PublishWindow` passes a lease that `validateLease` accepts without a check: a publication does not check the lease and its token. | `lifecycle_lease_no_fencing` | must name S-LEASE-3: does | must name S-LEASE-3: does |
+| `compact-without-lease-check` | `compactWindowsTx` ignores the result of its three lease checks. | `lifecycle_lease_compact_no_fencing` | must name S-LEASE-3: does | must name S-LEASE-1: does |
 | `lease-token-reused` | `AcquireLease` hands out the token of the expired lease again. | `lifecycle_lease_reused_token` | must name S-LEASE-2: does | must name S-LEASE-2: does |
-| `lease-ignores-expiry` | The lease check of a commit ignores the expiry. | none | must name R-LIFE-1: does | not run (nothing required) |
-| `lease-acquire-steals` | `AcquireLease` takes a live lease of another owner. | none | must name R-LIFE-1: does | not run (nothing required) |
-| `lease-release-by-anyone` | `ReleaseLease` clears the row also after another process took the lease over. | none | must name R-LIFE-1: does | not run (nothing required) |
-| `lease-renew-revives` | `RenewLease` extends a lease that has expired. | none | must name R-LIFE-1: does | not run (nothing required) |
+| `lease-ignores-expiry` | The lease check of a commit ignores the expiry. | none | must name S-LEASE-3: does | must name S-LEASE-3: does |
+| `lease-acquire-steals` | `AcquireLease` takes a live lease of another owner. | `lifecycle_lease_steals` | must name S-LEASE-4: does | must name S-LEASE-4: does |
+| `lease-release-by-anyone` | `ReleaseLease` clears the row also after another process took the lease over. | none | must name S-LEASE-4: does | must name S-LEASE-4: does |
+| `lease-renew-revives` | `RenewLease` extends a lease that has expired. | none | must name S-LEASE-4: does | must name S-LEASE-4: does |
+| `lease-retry-extends` | `AcquireLease` extends the live lease of the same owner. | none (the model has no time to live) | must name R-LIFE-1: does | must name R-LIFE-1: does |
+| `lease-renew-keeps-expiry` | `RenewLease` reports success and does not extend the expiry. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
+| `lease-ttl-in-seconds` | `AcquireLease` takes the time to live in seconds. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 
-All 47 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 50 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -403,12 +417,28 @@ How to read the table:
   `backfill-changes-bounds` needs, was not reached either before every seed
   had a run with compaction under faults; now the simulation detects that
   mutant, and the manifest requires it.
-- Four of the lease mutants break no safety property of the model: a lease
-  that expired and that nobody took over, a renewal of it, and a release by
-  a process that lost the lease change who may archive, and S-LEASE-1 still
-  holds. Only the comparison with the model sees them.
-  `compact-without-lease-check` breaks S-LEASE-1 in the model; the simulation
-  on PostgreSQL was not required to find it.
+- The lease mutants first named R-LIFE-1 in the model-based test and, except
+  two, were not required of the simulation on PostgreSQL. A review showed
+  why that was too little: S-LEASE-1 and S-LEASE-2 see a lease defect only
+  when a commit follows one with a newer token or a token has two owners.
+  The tests now check S-LEASE-3 at every commit and S-LEASE-4 at every lease
+  call, and compare each lease call with the model's step. These checks come
+  before the comparison with the model's state, so the model-based test now
+  names them, and the manifest's expectations for six lease mutants changed
+  with them (commit "test: require the lease mutants on PostgreSQL"). No
+  mutant that was detected is undetected now.
+- `publish-without-lease-check` names S-LEASE-3, not S-LEASE-1, in the
+  simulation: a commit after the lease expired comes before a commit after
+  a successor's. `compact-without-lease-check` keeps the check of S-LEASE-1
+  required: the simulation must name that property for it.
+- `lease-retry-extends`, `lease-renew-keeps-expiry` and
+  `lease-ttl-in-seconds` change only the expiry time. They were among the
+  defects of a review that passed every suite; the tests now read the time
+  to live after each lease call.
+- Lease defects that still pass every suite: a lease check, a renewal or a
+  release that compares the owner and not the token; one of the three lease
+  checks of a transaction removed; a lease change that does not lock the
+  catalog state. [Limits](#limits) says why.
 - The model-based column of the multipart mutants says nothing about
   S-OBJ-5 in the Go tests: with the check of S-OBJ-5 removed from the test
   code, the replay still fails at R-LIFE-1. Only the suite on the S3
@@ -439,7 +469,8 @@ How to read the table:
   detected one. `backfill-changes-bounds` changes the check of
   `BackfillWindow` alone and `compact-ignores-digests` the check of
   `CompactWindows` alone; the PostgreSQL catalog uses the same two
-  functions, but no suite runs it.
+  functions, and the suites with the lease run its `CompactWindows` but not
+  its `BackfillWindow`.
 - `backfill-changes-bounds` removes two guards at once: the comparison of
   the bounds and the comparison of the digest. The digest covers the bounds,
   so a mutant that removes only one of the two passes every suite: the
@@ -475,23 +506,27 @@ Compaction and backfill are stated in `spec/VmtierPublication.tla` and, since
 [ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md), in
 `specs/lifecycle.qnt`; multipart uploads since
 [ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md). Nothing was
-removed from the TLA+ model. This table says, for each of its configurations
-about compaction, backfill or multipart uploads, what the Quint model has in
-its place. The Quint instances have one catalog owner and
-no lease; the code runs against them, which it does not against TLA+.
+removed from the TLA+ model. This table says, for each of its
+configurations, what the Quint model has in its place. The instances
+`lifecycle_lease…` have two processes under the lease
+([ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md)); all others
+have one catalog owner and no lease. The code runs against the Quint
+instances, which it does not against TLA+. "Yes" in the last column means
+that the Quint check fails for the same defect; it does not mean the same
+bounds.
 
 | TLA+ configuration | Expected there | Quint counterpart | The same reason? |
 | --- | --- | --- | --- |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_compact_unrecorded`: `StoredObjectsAccounted` violated | Yes: a compaction that does not record the superseded source keys leaves their objects without a record |
 | `VmtierPublication_BackfillUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_backfill_unrecorded`: `StoredObjectsAccounted` violated | Yes: the same for the one window that a backfill replaces |
 | `VmtierPublication_BackfillSpanReached.cfg` | `NeverBackfillsCompactedSpan` violated (a witness) | `lifecycle_replace`: `NeverBackfillsCompactedSpan` reachable | Yes: the bounds reach a backfill of a compacted span |
-| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_compact_no_fencing`: `MonotoneFencing` violated | Yes: without the lease check, a process whose lease another one took over compacts after its successor published |
-| `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_no_fencing`: `MonotoneFencing` violated | Yes: without the lease check, a process whose lease another one took over publishes after its successor |
-| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | Yes: without the lease check the catalog stays consistent (objects, records, coverage, generation) |
-| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, one fault. The TLA+ configurations have a clock with a time to live, two streams in the first, and Cold retention in the second; the Quint instance has an expiry step, one stream and no retention |
-| `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact` and `lifecycle_lease_compact`: `Safety` | In part: the first has compaction against publication, retirement and, in addition, the collector; the second has two archivers under the lease and compaction under the lease of one, without retirement, a fault or a lost reply |
+| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_compact_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | In part. The TLA+ switch removes the lease check of publication and of compaction together, so its counterexample may be a stale publication. The Quint variant removes the check of compaction only: a process whose lease another one took over compacts after its successor published |
+| `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | Yes: without the lease check, a process whose lease another one took over publishes after its successor. The Quint variant has two attempts and no fault; the TLA+ configuration three attempts |
+| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | In part: without the lease check the catalog stays consistent (objects, records, coverage, generation, append-only windows). The TLA+ configuration has two streams, three attempts and one lost reply, and checks `ReferencedObjectsImmutable`; the Quint variant has one stream, two attempts and no fault |
+| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, three attempts, one fault of any kind, no process that stops. The TLA+ configurations have a clock with a time to live, four attempts, two lost replies, an attempt abandoned at any point, two streams in the first, and Cold retention in the second, and they check `ReferencedObjectsImmutable`; the Quint instance has an expiry step, one stream and no retention |
+| `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact` and `lifecycle_lease_compact`: `Safety` | In part: the first has compaction against publication, retirement and, in addition, the collector; the second has two archivers under the lease and compaction under the lease of one, without retirement, a fault or a lost reply. The Quint model has one compaction pass at a time for both processes; in TLA+ each process has its own, so a stale compaction against the successor's compaction is in TLA+ only |
 | `VmtierPublication_CompactReplay.cfg` | pass | `lifecycle_compact`: `Safety`, with the witnesses `NeverLostCompaction` and `NeverCompactionRerunAfterLostReply` | In part: a lost reply of the commit. The TLA+ archiver may send the same compaction again; the code never does, so the Quint model has the next pass instead |
-| `VmtierPublication_Backfill.cfg` | pass | `lifecycle_backfill`: `Safety` | In part, as for `Compact.cfg`; the TLA+ configuration has two windows, the Quint instance one |
+| `VmtierPublication_Backfill.cfg` | pass | `lifecycle_backfill`: `Safety` | In part: one catalog owner and one window. The TLA+ configuration has two windows and two archivers under the lease, and a backfill needs the lease there; a backfill under the lease, with a takeover, is in TLA+ only |
 | `VmtierPublication_BackfillReplay.cfg` | pass | `lifecycle_backfill`: `Safety`, with the witness `NeverBackfillRerunAfterLostReply` | In part, as for `CompactReplay.cfg`; one window instead of two |
 | `VmtierPublication_BackfillSpan.cfg` | pass | `lifecycle_replace` and `lifecycle_backfill_span`: `Safety` | In part: two publications, their compaction and a backfill of the span, without retirement. The TLA+ configuration also has a lost reply, an attempt abandoned at any point and a collector without a bound on its claims; the Quint instances have no fault and no crash, and one claim or none. A backfill of a span after an interrupted replacement or a lost reply is in no Quint instance |
 | `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | `lifecycle_multipart_unrecorded`: `MultipartUploadsAccounted` violated | Yes: parts uploaded without the record of the upload ID are parts that no ledger record names |
@@ -508,18 +543,41 @@ The properties of the TLA+ model for these subjects:
 | `ReferencedObjectsImmutable` (a property of every step) | Not stated. `PublishedObjectsDurable` holds in every state, so a published object is good in every state in which it is published; the step property is still only in TLA+ (S-OBJ-4) |
 | `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the Quint model has one step for each of two parts, and each request can fail or lose its reply |
 | `MonotoneFencing`, `TokensUnique` | `MonotoneFencing` (an invariant over history variables that every commit sets, as `WindowsAppendOnly`; it compares the tokens of commits in their order, where the TLA+ model also compares the tokens of the window rows) and `TokensUnique` |
+| Not stated | `CommitsUnderLease` (S-LEASE-3) and `LeaseExclusive` (S-LEASE-4), invariants over history variables that every commit and every lease call set |
 
-`VmtierPublication_Collect.cfg`, `VmtierPublication_RetainCollect.cfg`,
-`VmtierPublication_NoPendingCheck.cfg`, `VmtierPublication_RetireUnrecorded.cfg`,
-`VmtierPublication_ReusedKeys.cfg` and `VmtierPublication_NoReadBack.cfg` are
-about the ledger, the collector, retention and the read back. Their Quint
-counterparts are the instances and variants of the first path
-(`lifecycle_impl`, `lifecycle_publish_claimed_keys`,
-`lifecycle_retire_unrecorded`, `lifecycle_no_read_back`), without the lease;
-fresh keys have a mutant (`reuse-attempt-keys`) and no model variant.
+The six configurations about the ledger, the collector, retention and the
+read back have their counterparts in the instances and variants of the first
+path, all without the lease:
 
-Eight variants of the Quint model have no TLA+ configuration:
-`lifecycle_lease_reused_token` (`TokensUnique`),
+| TLA+ configuration | Expected there | Quint counterpart | The same reason? |
+| --- | --- | --- | --- |
+| `VmtierPublication_Collect.cfg`, `VmtierPublication_RetainCollect.cfg` | pass | `lifecycle_impl`, `lifecycle_two_archivers`, `lifecycle_batch_one`: `Safety` | In part: the collector, Cold retention and abandoned attempts with one catalog owner. The TLA+ configurations have two archivers under the lease (and check `MonotoneFencing` and `TokensUnique`) together with the collector; that combination is in TLA+ only |
+| `VmtierPublication_NoPendingCheck.cfg` | violation | `lifecycle_publish_claimed_keys` | Yes |
+| `VmtierPublication_RetireUnrecorded.cfg` | violation | `lifecycle_retire_unrecorded` | Yes |
+| `VmtierPublication_NoReadBack.cfg` | violation | `lifecycle_no_read_back` | Yes |
+| `VmtierPublication_ReusedKeys.cfg` | violation | None in the model. The Go mutant `reuse-attempt-keys` is detected through R-LIFE-1, not through the property that the TLA+ configuration violates | No |
+
+What only the TLA+ model has, from its configurations and the two models:
+
+- The lease together with the collector, Cold retention, multipart uploads,
+  a backfill, abandoned attempts or two lost replies.
+- A clock with a time to live, and a renewal that extends the expiry. (The
+  Go tests of this path compare the time to live after each lease call; the
+  Quint model has an expiry step.)
+- The service's leadership states (`StepDown`, and a process that drains
+  after it was refused a commit). The Quint model has the drain after a
+  failed renewal and the release after it.
+- The clause of `MonotoneFencing` about the tokens of the window rows, and
+  `ReferencedObjectsImmutable` (S-OBJ-4).
+- Two streams.
+- The same compaction or backfill sent twice, and a compaction pass for
+  each process.
+- `ReusedKeys`, and a collector without a bound on its claims.
+
+Variants of the Quint model for compaction, backfill, multipart uploads and
+the lease that have no TLA+ configuration:
+`lifecycle_lease_reused_token` (`TokensUnique`), `lifecycle_lease_steals`
+(`LeaseExclusive`, a property that the TLA+ model does not state),
 `lifecycle_multipart_record_claimed` and `lifecycle_multipart_no_abort`
 (`MultipartUploadsAccounted`), `lifecycle_multipart_delete_first`
 (`CollectedUploadsLeaveNothing`, a property that the TLA+ model does not
@@ -539,8 +597,8 @@ replaces the other.
 | --- | --- | --- |
 | A crash is | The process's memory discarded at a call, inside one test process | SIGKILL of a child process |
 | Processes | The archiver, the collector and Cold retention; in the second run of every seed also the compactor, the backfiller and late writes to the source; for a twentieth as many seeds a run with all of them on the S3 endpoint, and for a quarter as many a run of two archivers and the compactor under the lease of a PostgreSQL catalog | The archiver and the collector |
-| Crash points | Every call, chosen by the seed | Seven named points |
-| Progress | Every run ends with a recovery without faults: every window must then be published, every complete bucket compacted and every late sample backfilled (the runs with those processes), and the ledger empty | Recovery by new processes must publish every window and leave nothing but published objects |
+| Crash points | Every call, chosen by the seed. The runs with the lease have no crash and no attempt deadline | Seven named points |
+| Progress | Every run ends with a recovery without faults: every window must then be published, every complete bucket compacted and every late sample backfilled (the runs with those processes), and the ledger empty (not checked in the runs with the lease, which have no collector) | Recovery by new processes must publish every window and leave nothing but published objects |
 | Shows | No schedule of calls, faults and crashes that it ran breaks a property | The files that a killed process left can be opened, hold the properties, and recovery completes |
 | Does not show | That a real process death leaves the files as the simulation assumes | Other crash points; power loss |
 
@@ -560,7 +618,8 @@ in the `mvp` CI job.
 - **The Go runtime is not controlled.** Map iteration order and goroutines
   inside one call are the runtime's. `TestLifecycleSimulationIsDeterministic`
   runs nine seeds twice in one process, each without and with compaction and
-  backfill and one of them on the S3 endpoint (not under the race detector), and compares the calls, the object
+  backfill, one of them on the S3 endpoint (not under the race detector) and,
+  when a database is set, each with the lease, and compares the calls, the object
   keys, the uploaded bytes, the virtual times, the results and the states.
   It cannot show the same for every seed, and it does not compare the
   arguments of catalog calls beyond the keys.
@@ -569,9 +628,14 @@ in the `mvp` CI job.
   fails when 20 or more runs with compaction and backfill commit no
   replacement before their recovery, and when 20 or more runs on the S3
   endpoint have no completed upload, no abort by a client or no abort by the
-  collector of an upload that held parts. Fewer runs are not judged: the
-  unit tests (2 runs on the S3 endpoint), the mutation suite (12) and trace
-  validation (1) are below the threshold; `make test-dst` (20) is at it.
+  collector of an upload that held parts, and when 20 or more runs with the
+  lease have no second token, no commit that the lease check refused, no
+  commit, or no release of a live lease after a failed renewal. Fewer runs
+  are not judged: the unit tests (2 runs on the S3 endpoint, 10 with the
+  lease), the mutation suite on the S3 endpoint (12) and trace validation
+  (1 of each) are below the threshold; `make test-dst` (20 on the S3
+  endpoint, 100 with the lease) and the mutation suite on PostgreSQL (40) are
+  at or above it.
 - **A fixed seed alone is not what makes this deterministic.** The seed
   decides the schedule because the test, not the runtime, decides which
   process makes the next call and what it returns.
@@ -583,12 +647,12 @@ The cost of a check decides where it runs. The measured times are under
 
 | When | Check | Job |
 | --- | --- | --- |
-| Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests | `mvp` |
+| Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `mvp` |
 | | Static analysis | `lint`; the `security` workflow |
 | | Model checking of every Quint model and the TLA+ model; Lean proofs | `quint`, `tla`, `lean` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |
 | | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs, all mutants; the job has no database service, so the targets start a temporary PostgreSQL server from the runner's installation or a container | `verify` |
-| Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, and 250 seeds on the S3 endpoint; the runs of 20 seeds validated (41 runs); all mutants | `verify` (`make verify-deep`) |
+| Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
@@ -598,8 +662,8 @@ modules of one instance each, and the 16 witnesses of compaction and backfill
 are checked by their kept traces instead of a search
 ([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)):
 with every instance in one file and every witness on TLC the job passed its
-limit of 45 minutes. With multipart uploads the job has 78 checks: one of its two runs for a
-commit took 32 minutes and the other was stopped at 45. A check of a few
+limit of 45 minutes. With multipart uploads the job had 78 checks: one of its two runs for a
+commit took 32 minutes and the other was stopped at 45. With the lease it has 97. A check of a few
 hundred states takes 17 seconds, most of it the start of Quint and of the
 Java machine, so `scripts/quint.py` now runs two checks at the same time
 (`QUINT_JOBS`); the checks and their results are the same. The `verification` job of `release.yml` has a limit of 60
@@ -618,6 +682,18 @@ weekly `verify-deep` run (limit 120 minutes) gains 250 runs of 120 steps on
 the S3 endpoint and 666 multipart traces; it has not run with them, and no
 time was measured for it. The changes that added these checks do not edit
 the workflows.
+
+The lease adds to each of these. On the pull request that added it, with 92
+model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)` 28 and
+31 minutes (limit 45), `verify` 16 minutes (limit 30; it found a PostgreSQL
+installation or docker on the runner), and `mvp` 26 and 29 minutes (limit
+35; it now also runs the lease traces, 10 seeds with the lease and the
+determinism check with the lease). The times with the 97 checks and 50
+mutants of the review are in the pull request, not here. The release job
+gains 500 runs with the lease, 600 traces of the two lease instances and
+the lease mutants, and `verify-deep` 1,250 runs with the lease and 2,000
+lease traces; neither has run with them, and the release job was already
+estimated above its limit.
 
 A failed `verify` job uploads `.cache/verify/failures/` (the steps of each
 failed run), `.cache/verify/dst-traces/` (the recorded runs that the model
@@ -816,18 +892,20 @@ machine, with PostgreSQL 16 on the loopback interface.
 
 | Check | Result | Time |
 | --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 92 of 92 checks as expected. The eleven instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_lease` 477,325 distinct states; `lifecycle_lease_compact` 83,243. `CatalogConsistent` holds on `lifecycle_lease_no_fencing`. 51 witnesses reached (the 8 new ones by their kept traces); 25 violation checks each caught by their property: `MonotoneFencing` for 2 new ones and `TokensUnique` for 1 | 22 min, two checks at a time |
-| `go test -race ./internal/archive ./internal/simtest ./internal/catalog` with a database | pass, with 51 kept traces and 10 seeds with the lease | 242 s for `internal/archive` |
-| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | the four parts pass; the targets started their own PostgreSQL servers. 520 fresh traces of ten instances and the 51 kept ones: no difference from the model. 8 recorded runs are executions of the model: 6 on SQLite, 1 on the S3 endpoint (261 steps) and 1 with the lease (154 steps). 47 of 47 mutants detected through the named property, in every suite that the manifest requires | 987 s |
-| `TestLifecycleSimulationLease` with `VMTIER_DST_SEEDS=800` (200 runs) | no property violated; every run recovers. Before the recoveries: 1,858 tokens above the first handed out, 874 publications or compactions refused for the lease alone, 290 committed, 3,075 acquisitions refused because another process held the lease | 222 s |
-| `scripts/spectrace.py validate` of the runs of seeds 1 to 12 with the lease | 12 of 12 runs are executions of the model, after the correction below | 10 min |
-| `make test-properties` | 33 properties, 14 assumptions: every reference exists | under 1 s |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 97 of 97 checks as expected. The eleven instances above have the same numbers of states as before. `Safety`, no violation (TLC, exhaustive): `lifecycle_lease` 515,101 distinct states; `lifecycle_lease_compact` 98,795. `CatalogConsistent` holds on `lifecycle_lease_no_fencing` (10,399 states). 53 witnesses reached (9 of the 10 for the lease by their kept traces, `NeverFencedAfterSuccessor` by TLC); 28 violation checks each caught by their property: for the lease, `MonotoneFencing` 2, `CommitsUnderLease` 2, `LeaseExclusive` 1 and `TokensUnique` 1 | 23 min, two checks at a time |
+| `go test -race ./internal/archive ./internal/simtest ./internal/catalog` with a database | pass, with 52 kept traces (9 of them with the lease) and 10 seeds with the lease | 3 min 56 s for the three packages |
+| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | the four parts pass; the targets started their own PostgreSQL servers. 520 fresh traces of ten instances and the 52 kept ones: no difference from the model. 8 recorded runs are executions of the model: 6 on SQLite, 1 on the S3 endpoint (261 steps) and 1 with the lease (153 steps). 50 of 50 mutants detected through the named property, in every suite that the manifest requires | 18 min |
+| `TestLifecycleSimulationLease` with `VMTIER_DST_SEEDS=800` (200 runs) | no property violated; every run recovers. Before the recoveries: 1,876 tokens above the first handed out, 869 publications or compactions refused for the lease alone, 292 committed, 2,868 acquisitions refused because another process held the lease, 67 releases of a live lease after a failed renewal | 227 s |
+| `scripts/spectrace.py validate` of the runs of seeds 1 to 12 with the lease | 12 of 12 runs are executions of the model | under 10 min |
+| `make test-properties` | 35 properties, 14 assumptions: every reference exists | under 1 s |
 
 `make test-dst`, `make test-veil` and `make verify-deep` were not run for
-this change.
+this change. The numbers above are of the model and the tests after the
+review below; the first version of the lease stage had 477,325 and 83,243
+states and 92 checks.
 
-No defect was found in the code by the checks of the lease. Two things were
-found on the way:
+No defect was found in the code by the checks of the lease. These things
+were found on the way:
 
 - The model rejected the third recorded run. A process had lost its lease
   with a compaction in flight, acquired a new one, and released that one
@@ -836,9 +914,32 @@ found on the way:
   the tests now require a drained process for an acquisition and a release.
 - The first replay of a kept trace on PostgreSQL differed from the model in
   the order of the record times: PostgreSQL stamps the two keys of one
-  attempt at their own statements. It is no defect (see
+  attempt at their own statements. We judge it no defect (see
   [ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md)); the runs
   with the lease do not compare that order.
+- A review by three agents, each without the context of the change:
+  - The model forbade a call that the service always makes. After a failed
+    renewal the service keeps its lease, drains and releases it; the model
+    dropped the token at the failed renewal. The model was wrong and was
+    corrected.
+  - `MonotoneFencing` and `TokensUnique` caught one of nine changes to the
+    lease in the model, and 17 of 26 defects in the lease code passed both
+    Go suites. The model and the tests now also check S-LEASE-3 and
+    S-LEASE-4, the tests compare every lease call with the model's step and
+    read the time to live, and the manifest requires the lease mutants of
+    the simulation on PostgreSQL. What still passes is under
+    [Limits](#limits).
+  - The kept trace of `NeverPublishedUnderTwoTokens` had no commit under the
+    first token; the witness now requires one.
+  - The lease traces reported a pass without a database (a skip inside the
+    bubble of `synctest`); they now report a skip.
+  - `scripts/properties.py` accepted S-LEASE-1 with an instance that has no
+    lease; it now requires one with the lease.
+  - The temporary PostgreSQL server had trust authentication on the loopback
+    interface, and a terminated run left it behind.
+  - Two checks of `make test-quint` that start at the same time could both
+    fail to create Apalache's output directory (a failed CI job showed it);
+    the script creates it first.
 
 ## Limits
 
@@ -871,14 +972,30 @@ found on the way:
   of `BackfillWindow` are separate code with their own tests and no mutant.
 - **The lease.** The tests drive the three lease calls themselves. The
   loop of the service that acquires, renews, drains and releases
-  (`cmd/vmtier/postgres_service.go`) is not on the path; the tests state its
-  one rule that the model needs, that a process acquires and releases only
-  when its passes have ended, as a condition of their steps. The expiry is a
-  step of the test, not the passing of time. Every archiver process keeps
-  one owner name: a process that stops while it holds the lease and returns
-  with a new name is not on the path, and neither is a failover of the
-  database. The lease instances of the model have no crash, no collector and
-  no retention.
+  (`runArchiveLeadership` in `cmd/vmtier/postgres_service.go`) is not on the
+  path; the model and the tests state its two rules as conditions of their
+  steps: a process acquires and releases only when its passes have ended,
+  and after a failed renewal it starts no pass and releases. Its own tests
+  cover the loop (`TestArchiveLeaseFailureAndShutdownDrainBeforeRelease` in
+  `cmd/vmtier`), and `TestPostgresLeaseExpiresDuringPublication` and
+  `TestPostgresLeaseRenewalReleaseAndConcurrentAcquisition` in
+  `internal/catalog` cover an expiry by real time and two acquisitions at
+  the same time, which this path does not have. Under these rules a process
+  never has a pass under an older token of its own, so the comparison of the
+  token in `validateLease`, `RenewLease` and `ReleaseLease` cannot decide
+  anything here: a change that drops it, and keeps the comparison of the
+  owner, passes every suite (a reviewer tried three such changes). The
+  expiry is a step of the test between two calls, never inside a
+  publication or compaction transaction, so the three lease checks of one
+  transaction are one check for this path, and the lock that lease changes
+  take on the catalog state is not exercised. The lease uses the database's
+  clock, so clock skew between processes does not apply. Two processes
+  only. Every archiver process keeps one owner name: a process that stops
+  while it holds the lease and returns with a new name is not on the path,
+  and neither is a failover of the database. The runs with the lease have
+  no crash, no attempt deadline, no collector, no retention and no backfill;
+  `scripts/spectrace.py validate` refuses a recorded run with the lease that
+  has such a step.
 - **S3.** The S3 endpoint of the tests is a model of S3 written for this
   path (A-STORE-3); no run of the path talks to an S3 service. It accepts no
   part after an abort, where a provider may accept one whose request
@@ -975,11 +1092,11 @@ found on the way:
   reading a source object fail but never lose a reply or return damaged
   bytes.
 - **Sampling.** The model-based traces are samples of Quint's random
-  simulator from eight small instances (at most four attempts, two faults
+  simulator from ten small instances (at most four attempts, two faults
   and one crash); they are not coverage-guided, and rare outcomes are thin
   (in 60 traces of the main instance: four torn uploads and one partial).
-  The traces of the three instances with compaction and backfill and of the
-  two with multipart uploads, and every kept trace, are sampled with `sampleStep`, which takes seven steps in
+  The traces of the three instances with compaction and backfill, of the two
+  with multipart uploads and of the two with the lease, and every kept trace, are sampled with `sampleStep`, which takes seven steps in
   eight from a list of calls that succeed and a few chosen faults (a lost
   commit, a failed record, a damaged upload, a retirement under a
   compaction): they reach deep situations and under-sample other faults.
@@ -1013,9 +1130,10 @@ found on the way:
   bucket; one late sample). The Veil model removes the bounds for its
   relational abstraction only, and nothing checks that this abstraction
   covers the Quint model: a change to `lifecycle.qnt` does not fail `make
-  test-veil`. The Veil model has no compaction, no backfill and no multipart
-  upload: its steps are the ones of the model before ADR 0025, and S-COV-3,
-  S-COV-4, S-OBJ-5 and S-OBJ-6 are not in its invariant.
+  test-veil`. The Veil model has no compaction, no backfill, no multipart
+  upload and no lease: its steps are the ones of the model before ADR 0025,
+  and S-COV-3, S-COV-4, S-OBJ-5, S-OBJ-6 and S-LEASE-1 to S-LEASE-4 are not
+  in its invariant.
 - **Platforms.** The tests run on Linux with cgo (SQLite, `flock`).
 
 ### Residual risks
@@ -1023,7 +1141,9 @@ found on the way:
 - A defect that needs a schedule point inside a call (for example inside one
   SQLite transaction, or between the two statements of one) is invisible to
   the simulation.
-- A defect of the PostgreSQL catalog that the SQLite catalog does not share.
+- A defect of the PostgreSQL catalog that the SQLite catalog does not share,
+  in the code that the lease runs do not reach: the ledger calls of the
+  collector, `RetireWindows` and `BackfillWindow`.
 - A storage provider that violates A-STORE-1 (returns other bytes as a
   success for a fresh key): the read back and the checksums are the only
   defense, and they are tested with the directory store, the S3 endpoint of the tests and
@@ -1043,10 +1163,11 @@ In order of expected value for the cost:
 2. **The rest of the PostgreSQL catalog in the same harness.** The lease,
    the publication and a compaction run on it now. The collector and Cold
    retention need control of the database's clock; the service's leadership
-   loop needs to be reachable from a test.
+   loop has its own tests in `cmd/vmtier` and is not driven by this harness.
 3. **The decision about the TLA+ model.** Compaction, backfill, multipart
    uploads and the lease are steps of the life-cycle model now (issue #96).
-   What the TLA+ model still has alone is listed under
+   What the TLA+ model still has alone is the list "What only the TLA+ model
+   has" under
    [its configurations](#tla-configurations-and-their-quint-counterparts). A compaction pass of several spans and a backfill of several
    windows are smaller additions to the present model.
 4. **S3 behavior**: per-request timeouts and retries of the client, and the budget transport, on the in-memory S3 endpoint of `internal/simtest`.

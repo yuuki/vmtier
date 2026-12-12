@@ -94,7 +94,9 @@ backfill run in separate small instances (`lifecycle_compact`,
 `lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
 the main instance keeps its size. `make test-quint` runs each check on a copy
 of the file with the modules of its instance only, and checks the witnesses
-of these instances and of the two with multipart uploads by their kept traces. `WindowsAppendOnly`, a property of steps, is an invariant over a
+of these instances, of the two with multipart uploads and of the two with
+the lease by their kept traces (one witness of the lease, which the sampling
+does not reach, on TLC). `WindowsAppendOnly`, a property of steps, is an invariant over a
 history variable here; the model says why it is as strong. Unlike the other
 models, this one is also a test model: `scripts/spectrace.py` turns its traces
 into schedules that `TestLifecycleTraces` replays against the code.

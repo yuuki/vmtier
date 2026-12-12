@@ -20,7 +20,9 @@ interleaving of two archivers over a few windows while:
 - Cold retention retires the oldest window of a stream at any time.
 
 [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) restates five of the
-invariants below and `WindowsAppendOnly` for a single catalog owner, with one step for every call of
+invariants below and `WindowsAppendOnly` for a single catalog owner (and
+`MonotoneFencing` and `TokensUnique` for two processes under the lease, see
+below), with one step for every call of
 the Go code, so that its traces can drive the code
 ([ADR 0024](../docs/adr/0024-lifecycle-verification-path.md)), and since
 [ADR 0025](../docs/adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)
