@@ -32,10 +32,18 @@ collector on PostgreSQL needs control of the database's clock).
 - **The two small gaps are closed.** `specs/lifecycle.qnt` states
   `ReferencedObjectsImmutable` as an invariant over a history variable that
   every step sets, as it does for `WindowsAppendOnly`, and it is part of
-  `Safety` in every instance. The model has the switch `FRESH_KEYS`; the
-  variant `lifecycle_reused_keys` derives the keys from the window and must
-  violate `PublishedObjectsDurable` and `ReferencedObjectsImmutable`, for the
-  reason of `VmtierPublication_ReusedKeys.cfg`.
+  `Safety` in every instance. The variant `lifecycle_retire_deletes_objects`
+  (a retirement that removes the objects in its own step) must violate it
+  while `PublishedObjectsDurable` holds: it is the defect that only this
+  property sees.
+- **Reused keys.** The model has the switch `FRESH_KEYS`, and its record
+  step now refuses a key that has a record or is published, as
+  `RecordPendingObjects` does (`RECORD_REFUSES_KNOWN`); the first version of
+  this change lacked the refusal, and a review found it. The variant
+  `lifecycle_reused_keys` derives the keys from the window and removes the
+  refusal, as `VmtierPublication_ReusedKeys.cfg` removes the ledger: it must
+  violate `PublishedObjectsDurable` and `ReferencedObjectsImmutable`, because
+  an attempt overwrites a published object.
 - **The TLA+ model stays.** Nothing is removed from
   `spec/VmtierPublication.tla` or its configurations, `make test-tla` and the
   `tla` CI job keep running, and the rule stays that a change to the lease,
@@ -49,7 +57,7 @@ collector on PostgreSQL needs control of the database's clock).
 | Remove the TLA+ model now | The combinations above would be checked by nothing |
 | Move every combination to Quint first | Large instances for combinations that the Go tests cannot run; the TLA+ model checks them in seconds today |
 | Leave S-OBJ-4 and `ReusedKeys` in TLA+ only | Both are small in Quint, and the registry then has no property whose only formal statement is the TLA+ one |
-| A Go check of S-OBJ-4 of its own | The tests compare the bytes of every published object with the checksum in its catalog row after every step (S-OBJ-1), and S-COV-3 keeps the row; a second comparison would detect nothing more that a mutant could show |
+| A Go check of S-OBJ-4 of its own | For a key that stays published, the tests compare the bytes of its object with the checksum in its catalog row after every step (S-OBJ-1). A change of an object in the step in which its key leaves the catalog would be a store call that the model's step does not have, which the comparison with the model reports (R-LIFE-1); no catalog call can touch the store |
 
 ## Consequences
 

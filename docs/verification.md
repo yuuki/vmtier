@@ -336,7 +336,7 @@ detection of it (the last table of this section).
 | `swallow-record-error` | uploadPack ignores a failure to record the keys in the ledger and uploads anyway. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
 | `record-after-put` | uploadPack records the keys in the ledger after both PUTs instead of before the first. | `lifecycle_record_after_put` | must name R-LIFE-1: does | must name S-OBJ-3: does |
 | `swallow-put-error` | uploadPack ignores the error of the payload PUT. The read back still stops the attempt, so no safety property fails; only the comparison with the model sees the extra calls. | none | must name R-LIFE-1: does | passes (nothing required) |
-| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | `lifecycle_reused_keys` | must name R-LIFE-1: does | fails, names L-ARCH-1 (nothing required) |
+| `reuse-attempt-keys` | Every attempt of a window uses the same object keys instead of fresh ones. | none (`lifecycle_reused_keys` also removes the catalog's refusal of a known key, which this mutant keeps) | must name R-LIFE-1: does | fails, names L-ARCH-1 (nothing required) |
 | `claim-without-mark` | A claim returns keys without moving them to deleting, so a claimed key can still be published. | `lifecycle_claim_without_mark` | must name R-LIFE-1: does | must name S-GC-1: does |
 | `publish-claimed-keys` | Publication consumes a ledger record in any state, so it publishes keys that the collector has claimed. | `lifecycle_publish_claimed_keys` | must name R-LIFE-1: does | must name S-GC-1: does |
 | `publish-keeps-records` | Publication leaves the ledger records of the keys that it publishes. | `lifecycle_publish_keeps_records` | must name S-OBJ-2: does | must name S-OBJ-2: does |
@@ -540,7 +540,7 @@ The properties of the TLA+ model for these subjects:
 | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `ReferencedObjectsVerified` | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `PublishedObjectsDurable`, with spans |
 | `GenerationCounts` (a lower bound with compaction) | `GenerationCounts` (an equality: publications plus replacements) |
 | `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (an invariant over a history variable that every step sets; as strong for the model's steps, see the model's comment). It does not cover the generation and the fencing token of a window row, which the Quint window does not have |
-| `ReferencedObjectsImmutable` (a property of every step) | `ReferencedObjectsImmutable` (S-OBJ-4; an invariant over a history variable that every step sets, as `WindowsAppendOnly`: no step changes the object of a key that was published before it). `PublishedObjectsDurable` already implies it for a key that stays published |
+| `ReferencedObjectsImmutable` (a property of every step) | `ReferencedObjectsImmutable` (S-OBJ-4; an invariant over a history variable that every step sets, as `WindowsAppendOnly`: no step changes the object of a key that was published before it). `PublishedObjectsDurable` already implies it for a key that stays published; the variant `lifecycle_retire_deletes_objects` breaks this property alone |
 | `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the Quint model has one step for each of two parts, and each request can fail or lose its reply |
 | `MonotoneFencing`, `TokensUnique` | `MonotoneFencing` (an invariant over history variables that every commit sets, as `WindowsAppendOnly`; it compares the tokens of commits in their order, where the TLA+ model also compares the tokens of the window rows) and `TokensUnique` |
 | Not stated | `CommitsUnderLease` (S-LEASE-3) and `LeaseExclusive` (S-LEASE-4), invariants over history variables that every commit and every lease call set |
@@ -555,7 +555,7 @@ path, all without the lease:
 | `VmtierPublication_NoPendingCheck.cfg` | violation | `lifecycle_publish_claimed_keys` | Yes |
 | `VmtierPublication_RetireUnrecorded.cfg` | violation | `lifecycle_retire_unrecorded` | Yes |
 | `VmtierPublication_NoReadBack.cfg` | violation | `lifecycle_no_read_back` | Yes |
-| `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | `lifecycle_reused_keys`: `PublishedObjectsDurable` and `ReferencedObjectsImmutable` violated | Yes: with keys derived from the window, two archivers take the same window, one publishes it, and the upload of the other overwrites the published objects. The TLA+ configuration has no ledger; the Quint variant keeps it. The Go mutant `reuse-attempt-keys` is detected through R-LIFE-1 |
+| `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | `lifecycle_reused_keys`: `PublishedObjectsDurable` and `ReferencedObjectsImmutable` violated | Yes: with keys derived from the window, two archivers take the same window, one publishes it, and the upload of the other overwrites the published objects. The TLA+ configuration has no ledger, whose record refuses a known key; the Quint variant keeps the ledger and removes that refusal (`RECORD_REFUSES_KNOWN`), and has no collector. With the refusal, as in the code and in the Go mutant `reuse-attempt-keys`, the second attempt of a window fails at its record: that mutant is detected through R-LIFE-1 |
 
 What only the TLA+ model has, from its configurations and the two models:
 
@@ -952,11 +952,22 @@ and added the variant with reused keys
 
 | Check | Result | Time |
 | --- | --- | --- |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | 99 of 99 checks as expected. `Safety` now includes `ReferencedObjectsImmutable`; the thirteen instances that pass it have the same numbers of states as before. `lifecycle_reused_keys` violates `PublishedObjectsDurable` and `ReferencedObjectsImmutable` (TLC, about 9,000 states each) | 25 min, two checks at a time |
-| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | @VERIFY5@ |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 101 of 101 checks as expected. `Safety` now includes `ReferencedObjectsImmutable`; the thirteen instances that pass it have the same numbers of states as before. `lifecycle_reused_keys` violates `PublishedObjectsDurable` and `ReferencedObjectsImmutable` (TLC, about 500 states each). `lifecycle_retire_deletes_objects` violates `ReferencedObjectsImmutable`, and `PublishedObjectsDurable` holds on it (441,072 states, exhaustive) | 28 min, two checks at a time, with other work on the machine |
+| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | the four parts pass, with 50 of 50 mutants detected, on the model before the correction after the review. On the corrected model `make test-mbt` and `make test-trace-validation` were run again: 520 fresh traces and the 52 kept ones show no difference, and 8 recorded runs are executions of the model. The mutants change Go code, which this change does not touch | 25 min; 6 min for the two parts run again |
 
 No Go test changed. The Go tests have no check of S-OBJ-4 of their own; the
 registry says why.
+
+A review by an agent without the context of the change found that the first
+version of the variant failed for another reason than the TLA+
+configuration: its counterexample recorded a published key again, which
+`RecordPendingObjects` refuses ("object key is already recorded") and the
+model's record step did not. The model lacked that refusal; the code and the
+TLA+ model have it. The model now has it (`RECORD_REFUSES_KNOWN`; with fresh
+keys it never happens, so no instance changes), and the variant removes it
+on purpose, as the TLA+ configuration removes the ledger. The same review
+found that no check showed a defect that only `ReferencedObjectsImmutable`
+sees; `lifecycle_retire_deletes_objects` is that check.
 
 ## Limits
 

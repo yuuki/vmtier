@@ -52,7 +52,7 @@ An object never changes once the catalog references it.
 - Checked by: `model-checking`
 - Tests: `TestRunPassCommitAndIdempotentRestart`
 - Assumes: A-KEY-1, A-STORE-2
-- Note: The Quint life-cycle model states it as an invariant over a history variable that every step sets; the variant lifecycle_reused_keys (keys derived from the window, as VmtierPublication_ReusedKeys.cfg) violates it. The Go tests have no check of their own for it: after every step they compare the bytes of every published object with the checksum in its catalog row (S-OBJ-1), and S-COV-3 keeps the row, so a published object that changed is reported as S-OBJ-1. The Go mutant reuse-attempt-keys is detected through R-LIFE-1.
+- Note: The Quint life-cycle model states it as an invariant over a history variable that every step sets. Two variants violate it: lifecycle_reused_keys (keys derived from the window and no refusal of a known key, as VmtierPublication_ReusedKeys.cfg) and lifecycle_retire_deletes_objects (a retirement that removes the objects in its own step), which violates this property alone. The Go tests have no check of their own for it. For a key that stays published, they compare the bytes of its object with the checksum in its catalog row after every step (S-OBJ-1). A change of an object in the step in which its key leaves the catalog would be a store call that the model's step does not have; the comparison with the model reports it as R-LIFE-1 in the replayed and the validated runs, and the simulation alone would not see it. The Go mutant reuse-attempt-keys is detected through R-LIFE-1: the catalog refuses the record of a known key, so the second attempt of a window fails.
 
 ### S-GC-1 CollectorSparesPublished
 

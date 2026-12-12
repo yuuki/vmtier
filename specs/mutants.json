@@ -155,7 +155,7 @@
       "class": "a retry is not idempotent",
       "description": "Every attempt of a window uses the same object keys instead of fresh ones.",
       "file": "internal/archive/pipeline.go",
-      "model": "lifecycle_reused_keys",
+      "model": null,
       "edits": [
         {
           "find": "if _, err = rand.Read(nonce[:]); err != nil {",
