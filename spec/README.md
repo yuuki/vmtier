@@ -37,7 +37,7 @@ it also has multipart uploads, with a variant that fails for the reason of
 the archiver lease and the fencing token too, with variants that fail for
 the reason of `VmtierPublication_NoFencing.cfg` and
 `VmtierPublication_CompactNoFencing.cfg`, checked against the PostgreSQL
-catalog. Since [ADR 0028](../docs/adr/0028-tla-model-stays.md) the Quint
+catalog. Since [ADR 0029](../docs/adr/0029-tla-model-stays.md) the Quint
 model states `ReferencedObjectsImmutable` and has a variant that fails for
 the reason of `VmtierPublication_ReusedKeys.cfg`. The TLA+ model keeps all
 of its steps and stays: nothing was removed from it, and it alone has the

@@ -1,4 +1,4 @@
-# ADR 0028: The TLA+ publication model stays next to the life-cycle model
+# ADR 0029: The TLA+ publication model stays next to the life-cycle model
 
 ## Status
 
