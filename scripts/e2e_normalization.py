@@ -414,6 +414,46 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'with every archived row also in Hot, stock vmselect over Hot and Cold returns the raw samples, the query results and the metadata of the reference')
 
+    def wait_hot_all_series(self, late):
+        """Wait until the recreated Hot serves its written series to the all-series selector.
+
+        Every series is new to the recreated Hot. Stock VM serves a new series
+        to a selector that names it some seconds before it serves it to the
+        all-series selector (ADR 0010, ADR 0023), and the comparisons that
+        follow export every series with {__name__!=""}. Hot is ready when, for
+        each tenant, the all-series export equals the exports of the written
+        metric names, and each written name is served. Only Hot is read, so
+        the comparisons that follow stay exact.
+        """
+        began, attempts = time.monotonic(), 0
+        while True:
+            attempts += 1
+            missing = []
+            for i, tenant in enumerate(self.tenants):
+                written = [labels for labels, samples in fixture(self.start, self.boundary, self.end, i)
+                           if any(t >= self.boundary for t, _ in samples)]
+                if tenant != EMPTY_TENANT:
+                    written += [labels for labels, _ in late]
+                names = sorted({labels['__name__'] for labels in written})
+                named = {}
+                for name in names:
+                    body = request(f'http://127.0.0.1:{self.hot.select}/select/{tenant}/prometheus/api/v1/export?' +
+                                   urllib.parse.urlencode({'match[]': '{__name__="%s"}' % name,
+                                                           'start': self.start / 1000, 'end': self.end / 1000}))
+                    named[name] = sorted(json.dumps(json.loads(line), sort_keys=True)
+                                         for line in body.decode().splitlines() if line)
+                served = sorted(line for lines in named.values() for line in lines)
+                if raw_export(self.hot.select, tenant, self.start, self.end) != served or \
+                        not all(named.values()):
+                    missing.append(tenant)
+            if not missing:
+                self.report['hot_all_series_wait'] = {'attempts': attempts,
+                                                      'seconds': round(time.monotonic() - began, 3)}
+                return
+            assert time.monotonic() - began < 60, \
+                f'the recreated Hot does not serve the written series of {missing} to {{__name__!=""}} after 60s'
+            time.sleep(1)
+
     def check_conflicting_overlap(self):
         """Hot loses the archived rows and receives other rows at archived timestamps."""
         self.hot.stop()
@@ -427,6 +467,7 @@ class _NormalizationRunner:
                     remote_write(cluster.insert, tenant, late)
         self.ref.flush()
         self.hot.flush()
+        self.wait_hot_all_series(late)
         before = {form: snapshot(service['store'].parent / 'catalog' / 'catalog.db')
                   for form, service in self.services.items()}
         for form, service in self.services.items():
