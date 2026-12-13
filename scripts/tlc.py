@@ -5,12 +5,11 @@ Each configuration <Module>*.cfg states its expected outcome on its first
 line, as a TLC comment:
 
     \\* expect: pass
-    \\* expect: violation <InvariantName>
+    \\* expect: violation <PropertyName>
 
 A "pass" configuration must finish without an error. A "violation"
-configuration must report that invariant as violated: it shows that the
-check would catch the defect the variant introduces, so that a passing
-model cannot pass vacuously.
+configuration must report the named invariant or action property as violated.
+This checks that the property catches the defect the variant introduces.
 
 The pinned tla2tools.jar is downloaded once and verified against its
 SHA-256 digest. Only the Python standard library and a Java runtime
@@ -58,7 +57,7 @@ def outcome_matches(expectation: Expectation, returncode: int, output: str) -> b
     """Report whether a TLC run ended as the configuration expects."""
     if expectation.violation is None:
         return returncode == 0 and PASS_MESSAGE in output
-    pattern = rf"Invariant {re.escape(expectation.violation)} is violated"
+    pattern = rf"Error: (?:Invariant|Action property) {re.escape(expectation.violation)} is violated\b"
     return returncode != 0 and re.search(pattern, output) is not None and PASS_MESSAGE not in output
 
 

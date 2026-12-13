@@ -152,8 +152,12 @@ that a deployment meets this constraint. VM retention remains independent of
 vmtier; vmtier neither deletes Hot data nor changes Hot retention.
 [`spec/lean/VmtierTiming.lean`](../spec/README.md#the-timing-contract-in-lean)
 proves that these checks leave every window archivable for `R - H - s - w`
-milliseconds, that a published window is complete, and that a query the
-gateway accepts misses no accepted sample.
+milliseconds. Under the stated ingress and Hot assumptions, samples are
+searchable before export and retained throughout it. For queries, `R ≥ H + w`
+alone prevents a retention gap at the coverage end. A sample on the Hot
+side must also have become searchable by query time. A successful write
+can still be awaiting visibility at that point (ADR 0010). Cold coverage
+begins at each stream's retained start.
 
 Freeze coverage start, `H`, `L`, `w`, dedup interval, tenants, sources, VM codec
 identity, and the blob locator in the catalog contract. The blob locator includes

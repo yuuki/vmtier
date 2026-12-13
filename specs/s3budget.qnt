@@ -309,6 +309,11 @@ module s3budget {
   val ConnectionsBounded =
     ATTEMPTS.filter(a => b.pc.get(a) == Holding or isBodyOpen(b.pc.get(a))).size() <= MAX_IN_FLIGHT
 
+  // An open body must itself hold a permit, even before another attempt
+  // arrives. Check the actual holds map independently of BodyOpen's flag.
+  val OpenBodiesHoldPermits =
+    ATTEMPTS.forall(a => isBodyOpen(b.pc.get(a)) implies b.holds.get(a))
+
   // Every held permit belongs to a running request or an open body.
   val PermitsBelongToLiveAttempts =
     ATTEMPTS.forall(a => b.holds.get(a) implies (b.pc.get(a) == Holding or b.pc.get(a) == BodyOpen(true)))
@@ -346,6 +351,7 @@ module s3budget {
     InFlightMatchesPermits,
     InFlightBounded,
     ConnectionsBounded,
+    OpenBodiesHoldPermits,
     PermitsBelongToLiveAttempts,
     QueueConsistent,
     NoOvertaking,

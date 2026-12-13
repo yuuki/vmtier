@@ -142,6 +142,18 @@ class ManifestTest(unittest.TestCase):
                 outcomes = {c.expect for c in self.checks if c.spec == spec.name}
                 self.assertEqual(outcomes, {"pass", "violation", "reachable"})
 
+    def test_direct_checks_and_both_retirement_orders_run_in_tlc(self):
+        cases = {(c.main, c.properties, c.expect) for c in self.checks if "tlc" in c.backends}
+        for main, prop, expect in [
+            ("s3budget_release_on_return", "OpenBodiesHoldPermits", "violation"),
+            ("coldread_no_finish_deadline", "SuccessBeforeDeadline", "violation"),
+            ("coldread_impl", "NeverSuccessAfterRetirement", "reachable"),
+            ("coldread_retire_only_after_success", "NeverSuccessAfterRetirement", "pass"),
+            ("coldread_retire_only_after_success", "NeverRetiredInCompletedPlan", "reachable"),
+        ]:
+            with self.subTest(main=main, prop=prop):
+                self.assertIn((main, (prop,), expect), cases)
+
     def test_every_instance_module_is_checked(self):
         for spec in sorted(p for p in SPECS.glob("*.qnt") if not p.name.startswith(".")):
             modules = re.findall(r"(?m)^module (\w+) \{", spec.read_text())

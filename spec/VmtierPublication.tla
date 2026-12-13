@@ -62,6 +62,8 @@ CONSTANTS
     FreshKeys,        \* TRUE as in uploadPack: every attempt gets a new key
     ReadBack,         \* TRUE as in uploadPack: compare the stored bytes
     FencePublication, \* TRUE as in publishWindow/compactWindows: validate the lease
+    CheckExpiry,      \* validate the lease deadline as well as owner and token
+    CheckDigest,      \* compare the digest before acknowledging a publication replay
     Ledger,           \* TRUE as in uploadPack: record each key before its PUT
     CheckPending,     \* TRUE as in publishWindow/compactWindows: consume a pending record
     Collect,          \* TRUE when garbage collection runs
@@ -78,6 +80,7 @@ CONSTANTS
 ASSUME NumWindows \in Nat \ {0} /\ MaxAttempts \in Nat /\ MaxTokens \in Nat
 ASSUME TTL \in Nat \ {0} /\ MaxTime \in Nat /\ MaxLostReplies \in Nat
 ASSUME {FreshKeys, ReadBack, FencePublication, Ledger, CheckPending, Collect, Retain, RecordRetired, Compact, Backfill, Multipart, RecordUpload} \subseteq BOOLEAN
+ASSUME {CheckExpiry, CheckDigest} \subseteq BOOLEAN
 ASSUME Retain => Ledger
 ASSUME Compact => (Ledger /\ FreshKeys)
 \* A backfill commits through the compaction transaction.
@@ -472,9 +475,11 @@ Abandon(p) ==
 \* publishWindow: one transaction under the catalog_state row lock.
 Publish(p) ==
     LET st       == stage[p]
-        leaseOK  == ~FencePublication \/ LeaseValid(p)
+        leaseOK  == ~FencePublication \/
+                    (lease.owner = p /\ lease.token = held[p] /\ (~CheckExpiry \/ Live))
         existing == {x \in windows : x.stream = st.stream /\ x.idx <= st.idx /\ st.idx < x.end}
-        replay   == existing # {} /\ \A x \in existing : x.idx = st.idx /\ x.end = st.end /\ x.key = st.key
+        replay   == existing # {} /\ \A x \in existing :
+                       x.idx = st.idx /\ x.end = st.end /\ (~CheckDigest \/ x.key = st.key)
         keyUsed  == \E x \in windows : x.key = st.key
         pending  == ~CheckPending \/ ledger[st.key] = "pending"
         commit   == /\ leaseOK
@@ -521,7 +526,8 @@ Publish(p) ==
 \* transaction with one source window and the bounds of that window.
 CompactCommit(p) ==
     LET st       == stage[p]
-        leaseOK  == ~FencePublication \/ LeaseValid(p)
+        leaseOK  == ~FencePublication \/
+                    (lease.owner = p /\ lease.token = held[p] /\ (~CheckExpiry \/ Live))
         existing == {x \in windows : x.stream = st.stream /\ x.idx >= st.idx /\ x.idx < st.end}
         replay   == Cardinality(existing) = 1
                     /\ \A x \in existing : x.idx = st.idx /\ x.end = st.end /\ x.key = st.key
@@ -671,6 +677,30 @@ GenerationCounts ==
 \* references not.
 ReferencedObjectsVerified ==
     \A x \in windows : objects[x.key] = <<x.stream, x.idx, x.end>>
+
+\* StartAttempt stages the next local index. A successful Publish response
+\* advances local coverage, whereas LoadStatus only runs while idle and
+\* CompactCommit never changes local coverage. A replay leaves gen unchanged.
+ReplayAck(p) ==
+    /\ stage[p].phase = "verified"
+    /\ localCov'[p] # localCov[p]
+    /\ gen' = gen
+
+\* A new generation identifies a commit even if its reply was lost.
+PublicationAuthorized ==
+    [][/\ (gen' > gen =>
+              /\ Live
+              /\ \E x \in windows' : x.gen = gen' /\ x.token = lease.token)
+       /\ \A p \in Archivers : ReplayAck(p) => LeaseValid(p)]_vars
+
+ReplayMatchesDigest ==
+    [][\A p \in Archivers :
+        ReplayAck(p) =>
+            \E x \in windows :
+                /\ x.stream = stage[p].stream
+                /\ x.idx = stage[p].idx
+                /\ x.end = stage[p].end
+                /\ x.key = stage[p].key]_vars
 
 \* A publication or compaction never commits after one made with a newer
 \* fencing token: a stale lease holder cannot mutate once a successor has,
