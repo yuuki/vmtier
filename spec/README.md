@@ -84,9 +84,21 @@ replacement, not that the union keeps every stored sample (the Go tests of
 | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a late orphan: compaction, retirement and garbage collection leave nothing else behind. |
 | `MultipartUploadsAccounted` | Every incomplete multipart upload holding uploaded parts is durably recorded with its upload ID in the ledger, so garbage collection can abort it after a crash. |
 | `MonotoneFencing` | No publication or compaction commits after one made with a newer fencing token. |
+| `PublicationAuthorized` | Each generation advance uses the live lease's token, including commits with a lost reply. A replay acknowledgment also requires a valid lease. |
+| `ReplayMatchesDigest` | An acknowledged replay matches the stored stream, span bounds and key. |
 | `TokensUnique` | A fencing token is handed to one owner only. |
 | `WindowsAppendOnly` | Published spans leave only by atomic compaction replacement, by a backfill's atomic replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past them and never back. |
 | `ReferencedObjectsImmutable` | An object never changes once the catalog references it. |
+
+The maximum committed token survives retirement. The model observes a publication replay
+acknowledgment when a verified attempt advances its local coverage without
+advancing the generation. A status reload can change local coverage only
+while the archiver is idle. The action properties check these observations
+independently of the switches in `Publish`. Database time is sampled at the
+atomic publication step. The model abstracts the two Go lease checks into
+that step. `TestPostgresLeaseExpiresDuringPublication` exercises expiry
+between them and `TestPostgresPublicationReplayAndRestart` checks the digest
+comparison with a changed pack checksum.
 
 ## Configurations
 
@@ -114,6 +126,8 @@ the model does not pass vacuously.
 | `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | Uploading parts without recording `upload_id` in the ledger leaves an uncollectable multipart upload with stored parts after a crash. |
 | `VmtierPublication_NoPendingCheck.cfg` | `ReferencedObjectsVerified` violated | A publication that consumes the record without checking that it is still pending publishes a key that garbage collection claimed; the collector then deletes its object. |
 | `VmtierPublication_RetireUnrecorded.cfg` | `StoredObjectsAccounted` violated | Retirement that does not record the retired key leaves the object behind for good. |
+| `VmtierPublication_NoExpiry.cfg` | `PublicationAuthorized` violated | Owner and token still match, but the lease has expired before publication. |
+| `VmtierPublication_NoDigest.cfg` | `ReplayMatchesDigest` violated | After a lost reply a different key for the same window gets a success acknowledgment. |
 | `VmtierPublication_NoFencingCatalog.cfg` | pass | Without the lease check in `publishWindow`, the catalog still stays consistent. |
 | `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | Without the lease check, a stale holder publishes after its successor. |
 | `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | Keys derived from the window, without the ledger: a retry overwrites a published object. |
@@ -126,11 +140,10 @@ Two consequences for the design:
   transaction, together with fresh keys and read-back outside it. The lease
   adds exclusivity: one archiver at a time, and no publication by a holder
   whose successor already published.
-- Safety does not depend on clocks. The database clock decides only when a
-  lease expires, that is, liveness. The same holds for garbage collection: the
-  minimum age of a claimed key is not modeled, and a claim may race any step of
-  an attempt; the pending check in the publication transaction keeps a claimed
-  key out of the catalog.
+- The database clock determines lease validity at publication. Catalog
+  consistency survives even without fencing in the checked instances.
+  Garbage collection may claim a key at any time. The pending check in the
+  publication transaction keeps a claimed key out of the catalog.
 
 ## Not modeled
 
@@ -172,13 +185,17 @@ and `archive.RetentionBoundary`.
 | `requiredEnd_le` | Once `now ≥ H`, the gateway never requires a window `validateTime` would refuse as too young. |
 | `timeValid_iff`, `archivable_interval_nonempty` | A window can be archived exactly while `start + w + H ≤ now < start + R - s`, an interval of `R - H - s - w > 0` milliseconds. |
 | `export_complete` | With `validateTime` checked at the export's start and before publication, every sample ingress accepts for the window was searchable in Hot before the export, and Hot retained it throughout: the window is complete. |
-| `query_complete` | A query the gateway accepts misses no accepted sample: each lies below the coverage end (Cold) or is younger than `R` (Hot). |
-
+| `query_no_gap` | For `R ≥ H + w`, every requested timestamp in an accepted range falls below the coverage end or within Hot retention. |
+| `query_complete` | For a sample searchable by query time, the Hot alternative includes both visibility and retention. The Cold alternative gives the upper bound only. |
 | `retentionBoundary_le` | A Cold retention pass that runs (its boundary passed the origin) never retires a window younger than `cold_retention` plus one window. |
-| `retention_complete` | With retirement, an accepted query still misses no accepted sample younger than `cold_retention` and at or after the stream's origin (the coverage origin, or a later one for a stream added with `catalog-add-streams`), provided the catalog's clock at the retirement was at most one window ahead of the gateway's: each lies in Cold's retained range or in Hot. An `example` shows that a larger skew loses data. |
+| `retention_complete` | For a sample searchable by query time, at or after its stream origin and younger than `cold_retention`, the sample falls in the retained Cold interval or is visible and within Hot retention. The catalog clock at retirement may lead the query clock by at most one window. |
 
-An `example` shows that `query_complete` needs `R > H + s + w`: with
-`R = H + w`, the gateway accepts a query that Hot can no longer answer.
+The archive policy requires `R > H + s + w` to leave a nonempty export
+interval. The query bound alone allows equality at `R = H + w`. Lean checks
+a counterexample one millisecond below this bound. It also checks that
+ingress can accept a write at 104 that first becomes searchable at 109,
+after a query at 105, even with the full policy. The visibility premise
+uses the query's clock. See [ADR 0010](../docs/adr/0010-lateness-until-searchable.md).
 
 The proofs assume what the code cannot check: Hot retains samples younger
 than `R`, ingress enforces `L` (measured until Hot serves the sample, on the

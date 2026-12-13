@@ -110,13 +110,13 @@ No publication or compaction commits after one that was made with a newer fencin
 Every publication and compaction commits while the lease row is live and names the committing process and the token of its pass.
 
 - Status: **checked**
-- Formal statement: `CommitsUnderLease` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint)
+- Formal statement: `CommitsUnderLease` in [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) (quint); `PublicationAuthorized` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
 - Code: `validateLease` (`internal/catalog/postgres_lease.go`), `publishWindow` (`internal/catalog/postgres.go`), `compactWindowsTx` (`internal/catalog/postgres_compact.go`)
 - Checked by: `model-checking`, `mbt`, `dst`, `trace-validation`, `mutation`
 - Tests: `TestLifecycleTraces`, `TestLifecycleSimulationLease`
 - Code mutants that a suite must detect through it: `publish-without-lease-check` (mbt), `publish-without-lease-check` (pg), `compact-without-lease-check` (mbt), `lease-ignores-expiry` (mbt), `lease-ignores-expiry` (pg)
 - Assumes: A-CAT-1
-- Note: As S-LEASE-1. This is the check of the transaction itself; S-LEASE-1 is its consequence for the order of commits. The model keeps a history variable that reads the row at each commit and does not use the definition of the lease check. The Go tests read the row after each commit of a publication or a compaction; no call runs between the commit and that read. In the model and in the tests a process has no pass under an older token of its own when it acquires again (it drains first), so a commit with the right owner and a wrong token does not occur: a check that compared the owner and the expiry only would pass both. The TLA+ model has no statement of this property.
+- Note: As S-LEASE-1. This is the check of the transaction itself; S-LEASE-1 is its consequence for the order of commits. The model keeps a history variable that reads the row at each commit and does not use the definition of the lease check. The Go tests read the row after each commit of a publication or a compaction; no call runs between the commit and that read. In the model and in the tests a process has no pass under an older token of its own when it acquires again (it drains first), so a commit with the right owner and a wrong token does not occur: a check that compared the owner and the expiry only would pass both. PublicationAuthorized checks the live token on new TLA+ generations and the lease on acknowledged publication replays.
 
 ### S-LEASE-4 LeaseExclusive
 
@@ -131,15 +131,27 @@ A live lease ends only by its owner's release or by its expiry, and a lease that
 - Assumes: A-CAT-1
 - Note: As S-LEASE-1. The catalog properties do not depend on this one: the lease check refuses the earlier holder also when another process takes a live lease (the variant lifecycle_lease_steals violates only this property). It is what keeps two processes from working at the same time. The model and the Go tests compare the lease row before and after every acquisition, renewal and release. The TLA+ model has no statement of this property.
 
+### S-REPLAY-1 ReplayMatchesDigest
+
+An acknowledged publication replay matches the stored stream, span bounds and publication digest.
+
+- Status: **checked**
+- Formal statement: `ReplayMatchesDigest` in [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) (tla)
+- Code: `publishWindow` (`internal/catalog/postgres.go`)
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestPostgresPublicationReplayAndRestart`
+- Assumes: A-CAT-1, A-KEY-1
+- Note: The TLA+ model uses the attempt key as the digest of a single-pack publication. The PostgreSQL test changes a pack checksum.
+
 ### S-READ-1 SuccessMatchesPlan
 
 A successful query returned the verified content of every window in its plan and nothing else: missing, corrupt or timed-out Cold data is an error, never an empty or shorter result.
 
 - Status: **checked**
-- Formal statement: `SuccessMatchesPlan` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
+- Formal statement: `SuccessMatchesPlan` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint); `SuccessBeforeDeadline` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Search` (`internal/cold/reader.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestReaderCorruptionAndAbsentObjectsFailClosed`
+- Tests: `TestReaderCorruptionAndAbsentObjectsFailClosed`, `TestReaderCanceledAfterEmptyPlan`
 - Assumes: A-STORE-1, A-CAT-1
 
 ### S-READ-2 PlanComplete
@@ -232,14 +244,14 @@ A window is exported only while Hot still holds every sample of it and no later 
 
 ### T-TIME-2 QueryComplete
 
-A query that the gateway's coverage check lets pass to Cold alone is answered completely by Cold; otherwise Hot is still required.
+For an accepted query, R ≥ H + w prevents a retention gap at the coverage end. A sample on the Hot side must also be searchable by query time.
 
 - Status: **checked**
-- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
-- Code: `search` (`internal/gateway/gateway.go`)
+- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
+- Code: `search` (`internal/gateway/gateway.go`), `Search` (`internal/cold/reader.go`), `RequiredEnd` (`internal/cold/reader.go`)
 - Checked by: `proof`, `unit-test`
 - Tests: `TestFailClosed`
-- Assumes: A-CLOCK-2
+- Assumes: A-CLOCK-2, A-HOT-1
 
 ### T-TIME-3 RetentionComplete
 
@@ -378,11 +390,11 @@ The query memory pool counts exactly the reservations held and never exceeds its
 
 ### S-BUD-1 BudgetCountsPermits
 
-The S3 budget's in-flight counter counts exactly the permits held, within the bound, each released once; requests in flight plus open response bodies never exceed the bound.
+The S3 budget's in-flight counter counts exactly the permits held, within the bound, each released once; requests in flight plus open response bodies never exceed the bound. Each open response body holds a permit until close.
 
 - Status: **checked**
-- Formal statement: `InFlightMatchesPermits` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `InFlightBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ReleaseOnce` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ConnectionsBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `QueueConsistent` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `PermitsBelongToLiveAttempts` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
-- Code: `acquire` (`internal/objectstore/budget.go`)
+- Formal statement: `InFlightMatchesPermits` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `InFlightBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ReleaseOnce` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ConnectionsBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `QueueConsistent` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `PermitsBelongToLiveAttempts` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `OpenBodiesHoldPermits` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
+- Code: `acquire` (`internal/objectstore/budget.go`), `RoundTrip` (`internal/objectstore/budget.go`)
 - Checked by: `model-checking`, `unit-test`
 - Tests: `TestBudgetTransportHoldsPermitUntilBodyClose`
 - Assumes: A-SDK-1, A-GO-1

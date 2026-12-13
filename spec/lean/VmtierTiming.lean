@@ -7,10 +7,10 @@ lateness `L`, Hot retention `R`, safety margin `s` and window width `w` with
     H > L ≥ 0,  s > 0,  R > H + s + w,
     eligible_end(now) = floor((now - H) / w) * w
 
-and claims that a query vmtier answers never misses an accepted sample:
-Cold serves the windows below its coverage end, Hot what it still retains,
-and a gap between them is an error. This file proves that claim for the
-arithmetic the code performs, over all integers:
+This file proves the absence of a retention gap over integer timestamps.
+A sample can be accepted before it becomes searchable. Returning it from
+Hot also requires that it was searchable by the query time (ADR 0010).
+All query times and searchability bounds must use the same clock.
 
 * `requiredEnd` is `cold.Reader.RequiredEnd` (and the archiver's
   `eligibleEnd`). Go's `/` truncates toward zero, so it is `Int.tdiv`, not
@@ -31,9 +31,9 @@ All quantities are UTC milliseconds.
 
 namespace VmtierTiming
 
-/-- The configuration `archive.Config.validateConfig` and `passConfig`
-accept. -/
-structure Contract where
+/-- Separate the basic timing parameters from the stronger archive policy
+so the query bound can be checked independently. -/
+structure Timing where
   H : Int
   L : Int
   R : Int
@@ -43,28 +43,31 @@ structure Contract where
   lateness_lt_age : L < H
   safety_pos : 0 < s
   window_pos : 0 < w
+
+/-- The full policy enforced by the archiver. -/
+structure Contract extends Timing where
   retention_headroom : H + s + w < R
 
 /-- `cold.Reader.RequiredEnd(now)`: `(now - H) / w * w` with Go's
 truncating division. The archiver's `eligibleEnd` is the same expression. -/
-def requiredEnd (c : Contract) (now : Int) : Int :=
+def requiredEnd (c : Timing) (now : Int) : Int :=
   Int.tdiv (now - c.H) c.w * c.w
 
 /-- `archive.Config.validateTime(start, end, now)`: the window holds no
 sample younger than `H`, and its start is not expired or inside the safety
 margin of Hot retention. -/
-def timeValid (c : Contract) (start stop now : Int) : Prop :=
+def timeValid (c : Timing) (start stop now : Int) : Prop :=
   stop ≤ now - c.H ∧ ¬ start ≤ now - c.R + c.s
 
 /-- The coverage check of `cold.Reader.Search` for `[lo, hi]` at `now`, with
 committed coverage ending at `cov`: the query fails when it needs an
 interval below the required end that Cold has not archived. -/
-def gatewayAccepts (c : Contract) (cov lo hi now : Int) : Prop :=
+def gatewayAccepts (c : Timing) (cov lo hi now : Int) : Prop :=
   ¬ (cov < requiredEnd c now ∧ cov ≤ hi ∧ lo < requiredEnd c now)
 
 /-- Truncating division never rounds down by a whole divisor: the required
 end trails `now - H` by less than one window, whatever the sign. -/
-theorem requiredEnd_gt (c : Contract) (now : Int) :
+theorem requiredEnd_gt (c : Timing) (now : Int) :
     now - c.H - c.w < requiredEnd c now := by
   unfold requiredEnd
   have hdecomp := Int.tdiv_mul_add_tmod (now - c.H) c.w
@@ -74,7 +77,7 @@ theorem requiredEnd_gt (c : Contract) (now : Int) :
 
 /-- Once `now ≥ H`, the required end is at most `now - H`: the gateway never
 requires a window that `validateTime` would still refuse as too young. -/
-theorem requiredEnd_le (c : Contract) (now : Int) (h : c.H ≤ now) :
+theorem requiredEnd_le (c : Timing) (now : Int) (h : c.H ≤ now) :
     requiredEnd c now ≤ now - c.H := by
   unfold requiredEnd
   have hdecomp := Int.tdiv_mul_add_tmod (now - c.H) c.w
@@ -84,7 +87,7 @@ theorem requiredEnd_le (c : Contract) (now : Int) (h : c.H ≤ now) :
 
 /-- A window `[start, start + w)` can be archived exactly while
 `start + w + H ≤ now < start + R - s`. -/
-theorem timeValid_iff (c : Contract) (start now : Int) :
+theorem timeValid_iff (c : Timing) (start now : Int) :
     timeValid c start (start + c.w) now ↔
       start + c.w + c.H ≤ now ∧ now < start + c.R - c.s := by
   unfold timeValid
@@ -93,7 +96,7 @@ theorem timeValid_iff (c : Contract) (start now : Int) :
 /-- That interval is never empty: every window has
 `R - H - s - w > 0` milliseconds in which it can be archived. -/
 theorem archivable_interval_nonempty (c : Contract) (start : Int) :
-    ∃ now, timeValid c start (start + c.w) now := by
+    ∃ now, timeValid c.toTiming start (start + c.w) now := by
   refine ⟨start + c.w + c.H, ?_⟩
   rw [timeValid_iff]
   have := c.retention_headroom
@@ -104,7 +107,7 @@ again at `x2 ≥ x1` before publication. Then every sample of the window that
 ingress ever accepts (Hot serves it from a time `a ≤ t + L`) was served
 before the export began, and Hot still retained it at every instant of the
 export: the published window is complete. -/
-theorem export_complete (c : Contract) (start x1 x2 t a : Int)
+theorem export_complete (c : Timing) (start x1 x2 t a : Int)
     (h1 : timeValid c start (start + c.w) x1)
     (h2 : timeValid c start (start + c.w) x2)
     (ht : start ≤ t ∧ t < start + c.w)
@@ -115,19 +118,28 @@ theorem export_complete (c : Contract) (start x1 x2 t a : Int)
   have := c.safety_pos
   refine ⟨by omega, fun x _ _ => by omega⟩
 
-/-- A query at `now` for `[lo, hi]` that the gateway accepts misses no
-accepted sample at or after the coverage start: each one lies below the
-coverage end, where Cold serves it, or is younger than `R`, where Hot still
-holds it. -/
-theorem query_complete (c : Contract) (cov lo hi now t : Int)
+/-- An accepted range contains no timestamp between the Cold coverage end
+and the start of Hot retention. Equality R = H + w suffices because the
+rounding error is strictly less than w. -/
+theorem query_no_gap (c : Timing) (cov lo hi now t : Int)
+    (hroom : c.H + c.w ≤ c.R)
     (hacc : gatewayAccepts c cov lo hi now)
     (ht : lo ≤ t ∧ t ≤ hi) :
     t < cov ∨ now - c.R < t := by
   unfold gatewayAccepts at hacc
   have hreq := requiredEnd_gt c now
-  have := c.retention_headroom
-  have := c.safety_pos
   generalize requiredEnd c now = req at *
+  omega
+
+/-- For a sample searchable from time a, the Hot alternative requires
+both visibility and retention. The Cold alternative still needs a lower
+bound on the retained range, supplied by retention_complete. -/
+theorem query_complete (c : Timing) (cov lo hi now t a : Int)
+    (hroom : c.H + c.w ≤ c.R)
+    (hacc : gatewayAccepts c cov lo hi now)
+    (ht : lo ≤ t ∧ t ≤ hi) (hvisible : a ≤ now) :
+    t < cov ∨ (a ≤ now ∧ now - c.R < t) := by
+  have := query_no_gap c cov lo hi now t hroom hacc ht
   omega
 
 /-- `catalog.RetentionBoundary(now, C, w)`: `(now - C) / w * w - w` with Go's
@@ -167,18 +179,22 @@ one for a stream added with `catalog-add-streams`), or, after a retirement at
 catalog time `r`, at most at that retirement's boundary. The gateway checks
 coverage with its own clock `now`; the catalog's clock at the retirement may
 run ahead of it by at most one window (`r ≤ now + w`), the margin that
-`retentionBoundary` subtracts. Then every accepted sample at or after the
-origin and younger than `C` that an accepted query asks for lies in Cold's
-retained range `[start, cov)` or is younger than `R`. Samples older than `C`,
-like those before the origin, are outside the guarantee. -/
-theorem retention_complete (c : Contract) (C origin start r cov lo hi now t : Int)
+`retentionBoundary` subtracts. Consider a sample in an accepted query at or
+after the origin, younger than `C` and already searchable by `now`. It lies
+in Cold's retained range `[start, cov)` or is visible within Hot retention. -/
+theorem retention_complete (c : Contract) (C origin start r cov lo hi now t a : Int)
     (horigin : 0 ≤ origin)
     (hstart : start = origin ∨
       (origin < retentionBoundary C c.w r ∧ start ≤ retentionBoundary C c.w r ∧ r ≤ now + c.w))
-    (hacc : gatewayAccepts c cov lo hi now)
-    (ht : lo ≤ t ∧ t ≤ hi) (hold : origin ≤ t) (hyoung : now - C < t) :
-    (start ≤ t ∧ t < cov) ∨ now - c.R < t := by
-  have hq := query_complete c cov lo hi now t hacc ht
+    (hacc : gatewayAccepts c.toTiming cov lo hi now)
+    (ht : lo ≤ t ∧ t ≤ hi) (hold : origin ≤ t) (hyoung : now - C < t)
+    (hvisible : a ≤ now) :
+    (start ≤ t ∧ t < cov) ∨ (a ≤ now ∧ now - c.R < t) := by
+  have hroom : c.H + c.w ≤ c.R := by
+    have := c.retention_headroom
+    have := c.safety_pos
+    omega
+  have hq := query_complete c.toTiming cov lo hi now t a hroom hacc ht hvisible
   rcases hstart with h | ⟨hpast, hle, hr⟩
   · omega
   · have := retentionBoundary_le C c.w r origin c.window_pos horigin hpast
@@ -196,15 +212,36 @@ example :
     ¬ (r ≤ now + w) ∧ now - C < t ∧ ¬ (start ≤ t) ∧ ¬ (now - R < t) := by
   decide
 
-/-- The headroom condition is needed: with `R = H + w` (so `R > H + s + w`
-fails), a query at `now = 25` with coverage ending at the required end
-`10` passes the gateway, yet a sample at `10` is neither below the coverage
-end nor younger than `R`: Hot has already dropped it. -/
+/-- Dropping the visibility premise would let an accepted write at t = 104
+stand in for a sample first searchable at 109. This obeys the full policy
+and lateness bound, yet the query at 105 cannot see it. -/
 example :
-    let H := 10; let w := 10; let R := 15
-    let now := 25; let cov := Int.tdiv (now - H) w * w; let t := 10
-    ¬ (cov < Int.tdiv (now - H) w * w ∧ cov ≤ t ∧ t < Int.tdiv (now - H) w * w) ∧
-      ¬ (t < cov ∨ now - R < t) := by
+    let c : Contract := ⟨⟨10, 5, 30, 1, 10, by decide, by decide, by decide, by decide⟩, by decide⟩
+    let t := 104; let a := 109; let now := 105; let cov := 90
+    t ≤ now ∧ a ≤ t + c.L ∧ gatewayAccepts c.toTiming cov t t now ∧
+      now - c.R < t ∧ ¬ (t < cov ∨ (a ≤ now ∧ now - c.R < t)) := by
+  unfold gatewayAccepts
+  decide
+
+/-- At equality the query bound holds even though there is no time to
+archive a window. Keep both claims linked to the same parameters. -/
+example (c : Timing) (heq : c.R = c.H + c.w) (start cov lo hi now t : Int)
+    (hacc : gatewayAccepts c cov lo hi now) (ht : lo ≤ t ∧ t ≤ hi) :
+    (t < cov ∨ now - c.R < t) ∧ ¬ ∃ x, timeValid c start (start + c.w) x := by
+  refine ⟨query_no_gap c cov lo hi now t (by omega) hacc ht, ?_⟩
+  rintro ⟨x, hx⟩
+  rw [timeValid_iff] at hx
+  have := c.safety_pos
+  omega
+
+/-- One millisecond below the query bound (R = H + w - 1), the coverage
+check accepts t = 10 at now = 29, just as Hot drops it. -/
+example :
+    let c : Timing := ⟨10, 5, 19, 1, 10, by decide, by decide, by decide, by decide⟩
+    let t := 10; let now := 29; let cov := 10
+    c.R = c.H + c.w - 1 ∧ gatewayAccepts c cov t t now ∧
+      ¬ (t < cov ∨ now - c.R < t) := by
+  unfold gatewayAccepts
   decide
 
 end VmtierTiming

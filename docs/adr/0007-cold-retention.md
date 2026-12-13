@@ -74,9 +74,10 @@ Deleting published data raises questions that orphan collection did not:
   every retired object stays recorded for deletion; readers and the minimum age
   remain outside the model. `spec/lean` proves that the boundary of a
   retirement that runs is never younger than `cold_retention` plus a window,
-  and that an accepted query misses no accepted sample younger than
-  `cold_retention` as long as the catalog's clock is at most one window ahead
-  of the gateway's: each lies in Cold's retained range or in Hot.
+  and that a sample in an accepted query at or after its stream origin,
+  already searchable by query time and younger than `cold_retention`, lies in
+  Cold's retained range or within Hot retention. This assumes the catalog's
+  clock is at most one window ahead of the gateway's.
 
 ## Alternatives
 

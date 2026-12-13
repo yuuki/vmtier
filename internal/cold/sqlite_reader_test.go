@@ -200,3 +200,26 @@ func TestReadinessConsidersConfiguredStreams(t *testing.T) {
 		t.Fatalf("unconfigured lagging source made the gateway unready: %v %v", coverage, err)
 	}
 }
+
+type cancelAfterSelection struct {
+	catalog.Repository
+	cancel context.CancelFunc
+}
+
+func (r cancelAfterSelection) Select(ctx context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := r.Repository.Select(ctx, sel)
+	r.cancel()
+	return plan, err
+}
+
+// Replay coldread_no_finish_deadline. With no objects to read, the last
+// context check is the only one between selecting the plan and success.
+func TestReaderCanceledAfterEmptyPlan(t *testing.T) {
+	f := unpublishedFixture(t, longAge)
+	req, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.reader.Repository = cancelAfterSelection{f.db, cancel}
+	if _, err := f.reader.Search(req, query()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled query with an empty plan returned %v", err)
+	}
+}

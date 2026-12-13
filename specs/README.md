@@ -25,8 +25,8 @@ runs of the code are checked against it.
 The TLA+ model lists "Readers" among the things it does not model, and ADR 0007
 argues their safety in prose. The rules in `AGENTS.md` about the cache, the S3
 budget, query work and errors for missing data had no formal model. These are
-the gaps the Quint models close. Nothing in `spec/` changes: its invariants stay
-as they are and `make test-tla` still checks them.
+the gaps the Quint models address. The publication checks run separately
+with `make test-tla`.
 
 ## The models
 
@@ -180,6 +180,7 @@ future edit of the model, not of the code.
 
 | Model | Property | Meaning |
 |---|---|---|
+| coldread | `SuccessBeforeDeadline` | The time recorded at success is at or after the query began and strictly before its deadline. Later ticks leave that time unchanged. |
 | coldread | `SuccessMatchesPlan` | A successful query returned the verified content of every window in its plan and nothing else. |
 | coldread | `PlanComplete` | A plan holds every window of its range between the start and the coverage end it reports. |
 | coldread | `SuccessFresh` | A successful query includes every window of its range that was published when it began and is still published. |
@@ -203,6 +204,7 @@ future edit of the model, not of the code.
 | lifecycle | `MonotoneFencing`, `TokensUnique` | No publication or compaction commits after one made with a newer fencing token; a token is handed to one owner only. |
 | lifecycle | `MultipartUploadsAccounted`, `CollectedUploadsLeaveNothing` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it; once the collector forgot the key of an upload, no object is stored under it. |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
+| s3budget | `OpenBodiesHoldPermits` | Every open response body has a permit in the budget's holdings map, even with no other attempts in flight. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
 | s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
 | s3budget | `NoLostWakeup` | The queue head is never blocked on the current `b.changed` without a timer while a permit is free. |
@@ -227,6 +229,13 @@ stream, a plan taken while its window was being retired, a settled key, a
 retired object deleted, a success after its window was retired, and every kind
 of query error.
 
+The `NeverSuccessAfterRetirement` witness observes a plan missing a window
+from the catalog **at the success step**. The control instance
+`coldread_retire_only_after_success` forbids that transition. TLC must then
+find no violation of the witness, while still reaching a completed query
+whose plan later loses a window (`NeverRetiredInCompletedPlan`). This
+distinguishes the two event orders even when their final catalogs agree.
+
 ## Checks
 
 [`checks.json`](checks.json) lists every check with its expected outcome:
@@ -240,8 +249,9 @@ more backends, and the results mean different things:
 | `apalache` | `quint verify` | No execution of up to the given number of steps violates the property (bounded model checking). |
 | `tlc` | `quint verify --backend tlc` | No reachable state of the finite instance violates the property (exhaustive model checking of that instance). |
 
-Results at the time of writing (four cores; simulation: 2,000 random
-executions of 40 steps each):
+Historical results for commit `a05a5a3` (four cores, 2,000 random executions
+of 40 steps each). They predate the direct deadline and permit checks and the
+retirement order control. See the CI logs for the current state counts.
 
 | Check | Expected | Simulation | Apalache (bounded) | TLC (exhaustive) |
 |---|---|---|---|---|
@@ -280,9 +290,6 @@ order matters. Each implementation configuration uses the same sizes as its
 variants, or larger.
 
 ## Counterexamples
-
-**In the implementation configurations: none.** No check of an implementation
-configuration found a violation on any backend.
 
 **Defects found in the code, now fixed.** The first version of these models
 missed two steps of the code; an adversarial review of the models found them,
@@ -348,6 +355,7 @@ reuse.
 |---|---|---|---|---|
 | `s3budget_no_notify_on_cancel` | `NoLostWakeup` | A paced head waiter is canceled and leaves without waking the waiter behind it, which then sits on the current `b.changed` with a free permit. | `notifyLocked` in the cancellation path of `requestBudget.acquire` | `TestBudgetTraceCanceledHeadWakesNextWaiter` |
 | `s3budget_no_notify_on_admit` | `NoLostWakeup` | A paced head is admitted from the queue; the next waiter becomes the head with a free permit but is never woken. | `notifyLocked` after a queued admission | `TestBudgetTraceQueuedAdmissionWakesNextWaiter` |
+| `s3budget_release_on_return` | `OpenBodiesHoldPermits` | The first response body is open without a permit. | `budgetBody` releases only on `Close` | `TestBudgetTransportHoldsPermitUntilBodyClose` |
 | `s3budget_release_on_return` | `ConnectionsBounded` | Permits released when `RoundTrip` returns let three bodies be open with two permits. | `budgetBody` holds the permit until `Close` | `TestBudgetTransportHoldsPermitUntilBodyClose` |
 | `s3budget_fast_path_ignores_queue` | `NoOvertaking` | One attempt waits for its pacing timer at the head of the queue; the timer fires, and before the head runs, a new attempt is admitted by the fast path. | `len(b.queue) == 0` in the fast path | none: forcing a new attempt into that window needs a scheduling hook |
 | `s3budget_release_every_close` | `InFlightMatchesPermits` | A second `Close` releases again and the counter drops below the permits held. | `sync.Once` in `admitLocked` | `TestRequestBudgetCancellationAndQueueOverflow` (`release()` twice) |
@@ -359,6 +367,7 @@ reuse.
 | `admission_check_then_add` | `UsedWithinLimit` | Two requests read the same `used` and both add. | The CompareAndSwap loop in `queryMemory.reserve` | `TestAdmissionTraceConcurrentReservationsStayWithinLimit`: a stress test that catches it in every run with the race detector (`make race`, `make check`, CI) and in about 2 of 10 runs without |
 | `admission_leak_on_error` | `FinishedReleased` | A failed backend search keeps its reservation. | The deferred `reserved.close()` in `API.search` | `TestAdmissionErrorAndCancellationRelease` |
 | `admission_close_drops_error` | `NoTruncatedSuccess` | The deadline fires after the backend returned; the `AfterFunc` drops the blocks without an error and the server reports a shorter result as success. | `iterator.close` records `lease.ctx.Err()` | `TestAdmissionIteratorDeadlineReleasesAbandonedResults` |
+| `coldread_no_finish_deadline` | `SuccessBeforeDeadline` | A query selects an empty plan, reaches its deadline and returns success. | The final `ctx.Err()` in `Reader.Search` | `TestReaderCanceledAfterEmptyPlan` ends the context just after selection. |
 | `coldread_no_catalog_floor` | `PlanObjectsReadable` | A collector configured with a short `orphan_gc_min_age` (a replica without `cold_retention`) deletes a retired object while a query still reads it. | `retiredAge` in `ClaimUnpublishedObjects` | `TestRetireWindows` |
 | `coldread_record_before_commit` | `PlanObjectsReadable` | See above. | Unsettled retired keys, settled after the commit (`RetireWindows`, `ClaimUnpublishedObjects`) | `TestPostgresRetirementSettlesKeysAfterItsCommit`, `TestRetiredKeysAgeFromAfterTheCommit` |
 | `coldread_cap_exceeds_age` | `PlanObjectsReadable` | A request cap longer than the retired minimum age. | `MaxRequestDuration` is not configurable (30 s); `MinRetiredObjectAge` is 10 minutes | none (constants) |
@@ -419,8 +428,11 @@ Assumptions the models rely on:
   every body, and each SDK retry is a new `RoundTrip`.
 - The vmselect client fails a request it canceled, also when the server ended
   the response with its end marker.
-- Mutex critical sections are atomic; `sync.Once` and `context` behave as
-  documented.
+- Mutex critical sections are atomic. `sync.Once` and `context` behave as
+  documented. In coldread the clock reaching the deadline represents
+  cancellation becoming observable to `ctx.Err()`. The success step models
+  the final context check. Timer delivery lag and the time from that check
+  to delivery of the response are outside this model.
 
 Not verified:
 

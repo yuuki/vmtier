@@ -88,6 +88,10 @@ module coldread {
   const SNAPSHOT_SELECT: bool
   // Every query plans from the catalog; it fails when the catalog is unavailable.
   const PLAN_EVERY_QUERY: bool
+  // Search checks its context once more after reading the last object.
+  const CHECK_FINISH_DEADLINE: bool
+  // A successful read can finish with a plan selected before retirement.
+  const ALLOW_RETIRED_FINISH: bool
   // A missing object fails the query.
   const MISSING_IS_ERROR: bool
   // Reads compare checksums before using or caching bytes.
@@ -114,6 +118,7 @@ module coldread {
     hi: int,
     begin: int,
     deadline: int,
+    finishedAt: int,         // ghost: clock at success, fixed until reset
     plan: Set[Ref],
     planCov: str -> int,
     planStart: str -> int,
@@ -164,7 +169,7 @@ module coldread {
   def inRange(qr: Query, r: Ref): bool = qr.lo < r.end and r.idx <= qr.hi
 
   def emptyQuery(runs: int): Query = {
-    phase: QIdle, lo: 0, hi: 0, begin: 0, deadline: 0, plan: Set(),
+    phase: QIdle, lo: 0, hi: 0, begin: 0, deadline: 0, finishedAt: -1, plan: Set(),
     planCov: SOURCES.mapBy(_ => 0), planStart: SOURCES.mapBy(_ => 0), got: Set(),
     covAtBegin: SOURCES.mapBy(_ => 0), fromCatalog: false, runs: runs,
   }
@@ -532,10 +537,17 @@ module coldread {
     val qr = s.q.get(i)
     all {
       qr.phase == Reading,
-      live(s, i),
+      not(CHECK_FINISH_DEADLINE) or live(s, i),
       qr.plan.forall(r => fetchedKeys(qr).contains(r.key)),
-      s' = setQuery(s, i, { ...qr, phase: QOk }),
-      lastStep' = "success",
+      // Only retirement advances the stream start. Compaction and backfill
+      // also remove the old key, but keep its range covered. Check at finish
+      // so a later retirement cannot turn an earlier success into a witness.
+      val retired = qr.plan.exists(r => r.end <= s.start.get(r.src))
+      all {
+        ALLOW_RETIRED_FINISH or not(retired),
+        s' = setQuery(s, i, { ...qr, phase: QOk, finishedAt: s.now }),
+        lastStep' = if (retired) "success-after-retirement" else "success",
+      },
     }
   }
 
@@ -636,7 +648,16 @@ module coldread {
   val PublishedObjectsExist =
     s.windows.forall(r => s.faulted.contains(r.key) or s.objects.get(r.key) == r.key)
 
+  // The clock may advance after the response. Compare the saved timestamp
+  // directly with the deadline, independently of the finish guard.
+  val SuccessBeforeDeadline =
+    QUERIES.forall(i => {
+      val qr = s.q.get(i)
+      qr.phase == QOk implies (qr.begin <= qr.finishedAt and qr.finishedAt < qr.deadline)
+    })
+
   val Safety = and {
+    SuccessBeforeDeadline,
     CatalogContiguous,
     SuccessMatchesPlan,
     PlanComplete,
@@ -661,7 +682,11 @@ module coldread {
   // Witnesses: each claims a situation never happens; a counterexample shows
   // that it is reachable.
 
-  val NeverSuccessAfterRetirement =
+  val NeverSuccessAfterRetirement = lastStep != "success-after-retirement"
+
+  // In the restricted variant, a missing window here can only have retired
+  // AFTER success. Exercise that order as a control for the witness above.
+  val NeverRetiredInCompletedPlan =
     QUERIES.forall(i => s.q.get(i).phase == QOk implies s.q.get(i).plan.forall(r => s.windows.contains(r)))
   val NeverRetiredObjectDeleted = lastStep != "gc-delete"
   val NeverCatalogError = lastStep != "catalog-error"
@@ -698,6 +723,7 @@ module coldread {
 // object may be lost or corrupted outside vmtier. No clock jumps.
 module coldread_impl {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"),
     NUM_WINDOWS = 2,
     QUERIES = Set(0),
@@ -723,6 +749,7 @@ module coldread_impl {
 // coverage differs. One query, no storage faults.
 module coldread_impl_streams {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1", "s2"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
@@ -734,6 +761,7 @@ module coldread_impl_streams {
 // superseded keys settled after compaction commits (ADR 0014 / ADR 0015).
 module coldread_compact_impl {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
@@ -746,6 +774,7 @@ module coldread_compact_impl {
 // commits (ADR 0014 / ADR 0023).
 module coldread_backfill_impl {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
@@ -758,6 +787,7 @@ module coldread_backfill_impl {
 // within its cap.
 module coldread_backfill_record_before_commit {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
@@ -769,10 +799,34 @@ module coldread_backfill_record_before_commit {
 // GC delete an object while a pre-compaction reader is still within its cap.
 module coldread_compact_record_before_commit {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+  ).*
+}
+
+// Remove only the final deadline check. All fetches must still be live.
+module coldread_no_finish_deadline {
+  import coldread(
+    CHECK_FINISH_DEADLINE = false, ALLOW_RETIRED_FINISH = true,
+    SOURCES = Set("s1"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 2, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+  ).*
+}
+
+// Negative control: forbid success with retired windows, but let a window
+// retire after success. Only the latter order must remain reachable.
+module coldread_retire_only_after_success {
+  import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = false,
+    SOURCES = Set("s1"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 2, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
 
@@ -781,6 +835,7 @@ module coldread_compact_record_before_commit {
 // missing object comes from garbage collection.
 module coldread_clock_jump {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 2,
@@ -793,6 +848,7 @@ module coldread_clock_jump {
 // the code's units): still safe.
 module coldread_clock_jump_within_margin {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_STORAGE_FAULTS = 0,
     MAX_CLOCK_JUMP = 1,
@@ -804,6 +860,7 @@ module coldread_clock_jump_within_margin {
 // A request cap longer than the retired minimum age.
 module coldread_cap_exceeds_age {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     REQUEST_CAP = 4,
@@ -815,6 +872,7 @@ module coldread_cap_exceeds_age {
 // The catalog trusts the collector's configured age for retired keys.
 module coldread_no_catalog_floor {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     CATALOG_FLOOR = false,
@@ -828,6 +886,7 @@ module coldread_no_catalog_floor {
 // commit.
 module coldread_record_before_commit {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     AGE_FROM_COMMIT = false,
@@ -840,6 +899,7 @@ module coldread_record_before_commit {
 // reverse of the code's order).
 module coldread_windows_before_coverage {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = false,
@@ -852,6 +912,7 @@ module coldread_windows_before_coverage {
 // plan still holds every window below the coverage it reports.
 module coldread_no_snapshot_code_order {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = true,
@@ -863,6 +924,7 @@ module coldread_no_snapshot_code_order {
 // A query that reuses the last plan while the catalog is unavailable.
 module coldread_stale_plan {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     PLAN_EVERY_QUERY = false,
@@ -874,6 +936,7 @@ module coldread_stale_plan {
 // A missing object skipped as if it held no data.
 module coldread_missing_as_empty {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     MISSING_IS_ERROR = false,
@@ -885,6 +948,7 @@ module coldread_missing_as_empty {
 // Bytes used and cached without a checksum comparison.
 module coldread_no_checksum {
   import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
     SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 1,
     VERIFY_CHECKSUMS = false,

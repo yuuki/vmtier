@@ -564,6 +564,11 @@
      "spec": "specs/lifecycle.qnt",
      "name": "CommitsUnderLease",
      "instance": "lifecycle_lease"
+    },
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "PublicationAuthorized"
     }
    ],
    "code": [
@@ -586,7 +591,7 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "As S-LEASE-1. This is the check of the transaction itself; S-LEASE-1 is its consequence for the order of commits. The model keeps a history variable that reads the row at each commit and does not use the definition of the lease check. The Go tests read the row after each commit of a publication or a compaction; no call runs between the commit and that read. In the model and in the tests a process has no pass under an older token of its own when it acquires again (it drains first), so a commit with the right owner and a wrong token does not occur: a check that compared the owner and the expiry only would pass both. The TLA+ model has no statement of this property."
+   "note": "As S-LEASE-1. This is the check of the transaction itself; S-LEASE-1 is its consequence for the order of commits. The model keeps a history variable that reads the row at each commit and does not use the definition of the lease check. The Go tests read the row after each commit of a publication or a compaction; no call runs between the commit and that read. In the model and in the tests a process has no pass under an older token of its own when it acquires again (it drains first), so a commit with the right owner and a wrong token does not occur: a check that compared the owner and the expiry only would pass both. PublicationAuthorized checks the live token on new TLA+ generations and the lease on acknowledged publication replays."
   },
   {
    "id": "S-LEASE-4",
@@ -669,6 +674,35 @@
    "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. The archiver lease runs on the PostgreSQL catalog with the directory store, without the collector and Cold retention. It is not a proof of refinement, and it does not cover the collector, Cold retention, backfill or multipart uploads on PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates. For the lease the Go test does more: after each lease call that met no injected fault it compares the error and the lease row with what the model's step gives, and the time to live with the time asked (a granted or renewed lease lives for it; the retry of a live owner does not extend it). The model has no time to live; that part is a check of the code against the documented contract of the calls."
   },
   {
+   "id": "S-REPLAY-1",
+   "name": "ReplayMatchesDigest",
+   "class": "safety",
+   "statement": "An acknowledged publication replay matches the stored stream, span bounds and publication digest.",
+   "formal": [
+    {
+     "tool": "tla",
+     "spec": "spec/VmtierPublication.tla",
+     "name": "ReplayMatchesDigest"
+    }
+   ],
+   "code": [
+    "internal/catalog/postgres.go:publishWindow"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/catalog:TestPostgresPublicationReplayAndRestart"
+   ],
+   "assumes": [
+    "A-CAT-1",
+    "A-KEY-1"
+   ],
+   "status": "checked",
+   "note": "The TLA+ model uses the attempt key as the digest of a single-pack publication. The PostgreSQL test changes a pack checksum."
+  },
+  {
    "id": "S-READ-1",
    "name": "SuccessMatchesPlan",
    "class": "safety",
@@ -678,6 +712,11 @@
      "tool": "quint",
      "spec": "specs/coldread.qnt",
      "name": "SuccessMatchesPlan"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "SuccessBeforeDeadline"
     }
    ],
    "code": [
@@ -688,7 +727,8 @@
     "unit-test"
    ],
    "tests": [
-    "internal/cold:TestReaderCorruptionAndAbsentObjectsFailClosed"
+    "internal/cold:TestReaderCorruptionAndAbsentObjectsFailClosed",
+    "internal/cold:TestReaderCanceledAfterEmptyPlan"
    ],
    "assumes": [
     "A-STORE-1",
@@ -994,7 +1034,7 @@
    "id": "S-BUD-1",
    "name": "BudgetCountsPermits",
    "class": "invariant",
-   "statement": "The S3 budget's in-flight counter counts exactly the permits held, within the bound, each released once; requests in flight plus open response bodies never exceed the bound.",
+   "statement": "The S3 budget's in-flight counter counts exactly the permits held, within the bound, each released once; requests in flight plus open response bodies never exceed the bound. Each open response body holds a permit until close.",
    "formal": [
     {
      "tool": "quint",
@@ -1025,10 +1065,16 @@
      "tool": "quint",
      "spec": "specs/s3budget.qnt",
      "name": "PermitsBelongToLiveAttempts"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "OpenBodiesHoldPermits"
     }
    ],
    "code": [
-    "internal/objectstore/budget.go:acquire"
+    "internal/objectstore/budget.go:acquire",
+    "internal/objectstore/budget.go:RoundTrip"
    ],
    "methods": [
     "model-checking",
@@ -1125,7 +1171,7 @@
    "id": "T-TIME-2",
    "name": "QueryComplete",
    "class": "safety",
-   "statement": "A query that the gateway's coverage check lets pass to Cold alone is answered completely by Cold; otherwise Hot is still required.",
+   "statement": "For an accepted query, R ≥ H + w prevents a retention gap at the coverage end. A sample on the Hot side must also be searchable by query time.",
    "formal": [
     {
      "tool": "lean",
@@ -1141,10 +1187,17 @@
      "tool": "lean",
      "spec": "spec/lean/VmtierTiming.lean",
      "name": "requiredEnd_le"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "query_no_gap"
     }
    ],
    "code": [
-    "internal/gateway/gateway.go:search"
+    "internal/gateway/gateway.go:search",
+    "internal/cold/reader.go:Search",
+    "internal/cold/reader.go:RequiredEnd"
    ],
    "methods": [
     "proof",
@@ -1154,7 +1207,8 @@
     "internal/gateway:TestFailClosed"
    ],
    "assumes": [
-    "A-CLOCK-2"
+    "A-CLOCK-2",
+    "A-HOT-1"
    ],
    "status": "checked"
   },
