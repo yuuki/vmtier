@@ -1,9 +1,9 @@
 {
   "repository": "yuuki/vmtier/complexity",
   "ref": "refs/heads/main",
-  "commit": "f6a00f79f4268aa09a572e52dcceb7a41c14bf99",
+  "commit": "94667bcebbcced8ea692caede2ce7bc069d16ae7",
   "base_ref": "refs/heads/main",
-  "timestamp": "2026-12-13T13:52:42.763969414Z",
+  "timestamp": "2026-12-13T14:30:05.044171545Z",
   "custom_metrics": [
     {
       "key": "code_complexity",
