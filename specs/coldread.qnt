@@ -539,9 +539,10 @@ module coldread {
       qr.phase == Reading,
       not(CHECK_FINISH_DEADLINE) or live(s, i),
       qr.plan.forall(r => fetchedKeys(qr).contains(r.key)),
-      // Record the order at the instant of success. Later retirements
-      // cannot turn an earlier success into a witness.
-      val retired = qr.plan.exists(r => not(s.windows.contains(r)))
+      // Only retirement advances the stream start. Compaction and backfill
+      // also remove the old key, but keep its range covered. Check at finish
+      // so a later retirement cannot turn an earlier success into a witness.
+      val retired = qr.plan.exists(r => r.end <= s.start.get(r.src))
       all {
         ALLOW_RETIRED_FINISH or not(retired),
         s' = setQuery(s, i, { ...qr, phase: QOk, finishedAt: s.now }),
