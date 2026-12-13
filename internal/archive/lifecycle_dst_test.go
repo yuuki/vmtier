@@ -543,12 +543,14 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 		}))
 	}
 
-	record := func(step simtest.TraceStep) {
+	record := func(step simtest.TraceStep) lifecycleState {
 		t.Helper()
-		if v := w.checkInvariants(); v != nil {
+		snapshot := w.snapshot()
+		if v := w.checkSnapshot(snapshot); v != nil {
 			fail(step, v)
 		}
-		observed, err := json.Marshal(w.observe())
+		state := w.observeSnapshot(snapshot)
+		observed, err := json.Marshal(state)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -556,19 +558,29 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 		w.steps[len(w.steps)-1].State = observed
 		trace.Steps = append(trace.Steps, step)
 		fmt.Fprintf(digest, "%s %s\n", step, observed)
+		return state
 	}
+	// Between recording a step and choosing the next one only the database
+	// clock can change the observed state (by expiring a PostgreSQL lease).
+	var state lifecycleState
 	for i := range steps {
-		state := w.observe()
+		if i == 0 || w.pg != nil {
+			state = w.observe()
+		}
 		if rng.IntN(100) < timeoutRate {
 			timedOut, v := w.timeOut()
 			if v != nil {
 				fail(simtest.TraceStep{Name: "timeout"}, v)
 			}
+			if len(timedOut) == 0 {
+				// Time advanced without a step to record.
+				state = w.observe()
+			}
 			// Each failed call is one step; only the last has the state
 			// that the code shows now.
 			for j, step := range timedOut {
 				if j == len(timedOut)-1 {
-					record(step)
+					state = record(step)
 				} else {
 					trace.Steps = append(trace.Steps, step)
 				}
@@ -610,7 +622,7 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 			step.Outcome = string(simtest.OK)
 			w.steps[len(w.steps)-1].Outcome = step.Outcome
 		}
-		record(step)
+		state = record(step)
 	}
 	replacedUnderFaults := len(w.replaced)
 	underFaults := w.multipartStats()
