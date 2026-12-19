@@ -84,37 +84,45 @@ func runHistory(args []string) error {
 
 func readHistory(c *config.Config, path, id string) (historyJob, error) {
 	var job historyJob
+	p, digest, err := loadHistoryPlan(c, path)
+	if err != nil {
+		return job, err
+	}
+	job.digest = digest
+	err = p.validate(c, id, &job, true)
+	return job, err
+}
+
+func loadHistoryPlan(c *config.Config, path string) (historyPlan, string, error) {
+	var p historyPlan
 	if (c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres") || c.ColdRetentionPeriod() != 0 {
-		return job, errors.New("import-history requires SQLite or PostgreSQL with cold_retention unset")
+		return p, "", errors.New("import-history requires SQLite or PostgreSQL with cold_retention unset")
 	}
 	f, err := os.Open(path) // #nosec G304 -- operator-supplied local plan
 	if err != nil {
-		return job, err
+		return p, "", err
 	}
 	defer f.Close()
 	const limit = 16 << 20
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return job, err
+		return p, "", err
 	}
 	if len(b) > limit {
-		return job, errors.New("history plan exceeds 16 MiB")
+		return p, "", errors.New("history plan exceeds 16 MiB")
 	}
-	var p historyPlan
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err = d.Decode(&p); err != nil {
-		return job, err
+		return p, "", err
 	}
 	if d.Decode(new(any)) != io.EOF {
-		return job, errors.New("trailing history plan data")
+		return p, "", errors.New("trailing history plan data")
 	}
-	job.digest = pack.Sum(b)
-	err = p.validate(c, id, &job)
-	return job, err
+	return p, pack.Sum(b), nil
 }
 
-func (p historyPlan) validate(c *config.Config, id string, j *historyJob) error {
+func (p historyPlan) validate(c *config.Config, id string, j *historyJob, requireVerified bool) error {
 	if p.CatalogID != c.Catalog.ID || p.VMVersion != pack.VMVersion {
 		return errors.New("history catalog ID or VM version mismatch")
 	}
@@ -122,7 +130,7 @@ func (p historyPlan) validate(c *config.Config, id string, j *historyJob) error 
 	next := c.CoverageStart
 	now := time.Now()
 	for _, g := range p.Generations {
-		if g.ID == "" || seen[g.ID] || !g.Verified || g.Inventory == "" || g.Start != next {
+		if g.ID == "" || seen[g.ID] || (requireVerified && !g.Verified) || g.Inventory == "" || g.Start != next {
 			return fmt.Errorf("generation %q requires unique ID, verified inventory and contiguous range starting at %d", g.ID, next)
 		}
 		seen[g.ID] = true

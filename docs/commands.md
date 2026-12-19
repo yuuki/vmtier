@@ -17,6 +17,7 @@ The configuration names the catalog: every command except
 | `serve -config FILE` | SQLite or PostgreSQL: scheduler, read RPC, health and metrics | [SQLite](serve.md), [PostgreSQL](postgres-catalog.md) |
 | `compact -config FILE` | SQLite (offline) or PostgreSQL (fenced lease): compact aligned published windows into wider spans | [Compaction](serve.md#window-compaction) |
 | `backfill -config FILE -start MS -end MS` | SQLite (offline) or PostgreSQL (fenced lease): add samples written to Hot after publication to published windows; optional `-tenant T -source S -dry-run` | [Manual backfill](operations.md#manual-backfill) |
+| `history-overlap -config FILE -plan FILE -generation ID -tenant T -source S -start MS -end MS -closed (-save FILE \| -compare FILE)` | Compare adjacent restores or the final restore and live Hot before import | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md#compare-before-confirming-the-plan) |
 | `import-history -config FILE -plan FILE -generation ID [-check]` | Offline import into a new SQLite or PostgreSQL catalog | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md) |
 | `preflight -config FILE -start MS -end MS` | SQLite/PostgreSQL candidate policy: verify one source window without publication | [Preflight](preflight.md) |
 | `status -config FILE` | Catalog status (SQLite offline, PostgreSQL online) | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |

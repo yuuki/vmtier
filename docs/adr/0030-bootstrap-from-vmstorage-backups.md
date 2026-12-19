@@ -61,7 +61,7 @@ Reject gaps, split windows and unknown coverage before writing anything.
 
 Check the overlap at each transition using labels, timestamps, values and
 stale markers after 1 ms deduplication. Keep the first copy's comparison
-data for the next restore. Stop on disagreement before publishing the next
+data for the next restore. Stop on disagreement before publishing any
 generation. Reject unexpected empty results. An explicitly confirmed empty
 window still needs normal verification. A missing node can also leave a
 plausible **nonempty** result.
@@ -97,17 +97,6 @@ and Cold PUTs and read-backs. Include other clients sharing provider limits.
 
 ### 3. Publish offline, oldest first
 
-Initialize SQLite on persistent disk or use a dedicated PostgreSQL schema and S3. Keep the working
-catalog outside the running service. Bind the immutable plan digest to the new
-catalog ID before the first write and refuse a missing or changed plan on
-resume. SQLite holds the directory lock. PostgreSQL uses the existing renewable
-command lease and fenced publisher. Binding the plan and finishing the import
-each lock catalog_state and check the lease in their transaction. A lost
-lease stops the command. Wait for release or expiry before resuming.
-The PostgreSQL role needs permission to create and drop the guard table in
-the catalog schema. Stop all service processes before starting. No scheduler, Cold retention or
-gateway runs against the working catalog during import.
-
 Prepare [history.json](../../examples/history.json) and the final service configuration
 ([SQLite](../../examples/serve-sakura.json) or [PostgreSQL](../../examples/serve-postgres.json)). The example dates and
 inventory references are placeholders. Use a common assignment for all
@@ -118,6 +107,60 @@ end for each subsequent start. Each timestamp must be divisible by the
 window size. The last end determines `T`. Each `restore_retention` must reflect the effective restored
 VM retention in Go duration syntax. Keep `cold_retention` unset.
 
+#### Compare before confirming the plan
+
+Run a read-only pass **before** initializing Cold or confirming the draft.
+Keep `completeness_verified` false. For every tenant and logical source,
+select an explicit nonempty overlap around each transition, including
+the last one to live Hot. Both sides must guarantee the entire interval
+is retained and closed to late writes. Only then supply `-closed`.
+Use UTC epoch milliseconds with `start < boundary < end`. The exclusive
+end must already be at least the archive age old. The start must remain
+inside the safe retention of each source while reading it.
+
+Adapt [the example](../../examples/history-overlap.sh) to your boundaries
+and run each step from the same protected evidence directory.
+
+```sh
+# With A online, save A's overlap at its end.
+sh history-overlap.sh A
+# Stop A and restore B. Compare B with A, then save B's final overlap.
+sh history-overlap.sh B
+# Stop B and compare its evidence with the configured live Hot.
+sh history-overlap.sh live
+```
+
+Both invocations for a pair name the **earlier** generation. The command
+selects its successor from the draft, or live Hot for the final transition.
+Check which inventory is mounted each time, especially when reusing a URL.
+Verify the running VM pin externally. The command checks the plan's version,
+but cannot attest a server or tell which snapshot sits behind an endpoint.
+
+The v1 evidence file contains a JSON header binding the exact draft SHA-256,
+inventories or live source configuration digest, VM version, stream and
+interval. Sorted canonical label sets precede their ordered millisecond and
+round-trip value pairs (including explicit `stale` markers), followed by a
+sample count and a SHA-256 digest of all preceding lines. This catches
+accidental corruption. It cannot authenticate an untrusted capture. Successful
+output includes that digest and sets `Matched` to true only for a comparison.
+Protect the file and diagnostics as source data. The reader
+compares records sequentially after the archive's native export, 1 ms
+deduplication, raw and count checks. Each invocation holds one bounded
+interval (at most five million physical samples plus archive byte and
+pack limits). Choose a smaller guaranteed overlap if limits are exceeded.
+
+Stop on any error, including missing evidence, empty or partial results,
+or a difference. Discard failed captures and use fresh evidence paths.
+Investigate the first differing series or sample and the node inventories.
+If necessary obtain a bridging backup and repeat the checks with a new
+draft. Matching overlap cannot prove completeness elsewhere or detect
+identical omissions. Retain the draft, evidence and successful output.
+Change only the confirmation flags before freezing the plan. Restore the
+same inventories again for import. Neither the offline `-check` nor import
+runs the comparison automatically.
+
+#### Confirm and import
+
 Set `completeness_verified` only after external inventory, coverage and
 overlap checks. The command cannot verify the inventory reference, node
 membership, binary provenance, previous deletions or capture consistency.
@@ -125,6 +168,17 @@ For a known empty window add an entry like
 `{"tenant":"1:2","source":"hot","start_ms":1738627200000}` to that
 generation's `empty_windows`. Use canonical tenant IDs. Either direction
 of disagreement with the verified in-window sample count stops the import.
+
+Initialize SQLite on persistent disk or use a dedicated PostgreSQL schema and S3. Keep the working
+catalog outside the running service. Bind the immutable plan digest to the new
+catalog ID before the first write and refuse a missing or changed plan on
+resume. SQLite holds the directory lock. PostgreSQL uses the existing renewable
+command lease and fenced publisher. Binding the plan and finishing the import
+each lock catalog_state and check the lease in their transaction. A lost
+lease stops the command. Wait for release or expiry before resuming.
+The PostgreSQL role needs permission to create and drop the guard table in
+the catalog schema. Stop all service processes before starting. No scheduler, Cold retention or
+gateway runs against the working catalog during import.
 
 The command processes one restored generation per invocation.
 Run from a stable working directory. The first command checks the plan
