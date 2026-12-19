@@ -20,6 +20,7 @@ import (
 
 // SQLite owns one local catalog for its lifetime.
 type SQLite struct {
+	history  bool
 	db       *sql.DB
 	dir      string
 	id       string
@@ -245,17 +246,9 @@ func openCheckedSQLite(ctx context.Context, dir, id string, importing bool) (_ *
 			_ = s.Close()
 		}
 	}()
+	s.history = importing
 	if _, err = s.Status(ctx); err != nil {
 		return nil, err
-	}
-	if !importing {
-		active, e := s.historyActive(ctx)
-		if e != nil {
-			return nil, e
-		}
-		if active {
-			return nil, errors.New("unfinished import-history: resume with the original plan")
-		}
 	}
 	if err = s.quickCheck(ctx); err != nil {
 		return nil, err
@@ -370,6 +363,12 @@ func readSQLiteStatus(ctx context.Context, q sqliteQueryer, expectedID string) (
 
 // readSQLiteStatusVersion reads the catalog state of an exact schema version.
 func readSQLiteStatusVersion(ctx context.Context, q sqliteQueryer, expectedID string, version int) (SQLiteStatus, error) {
+	return readSQLiteStatusMode(ctx, q, expectedID, version, false)
+}
+func (s *SQLite) readStatus(ctx context.Context, q sqliteQueryer) (SQLiteStatus, error) {
+	return readSQLiteStatusMode(ctx, q, s.id, SQLiteSchemaVersion, s.history)
+}
+func readSQLiteStatusMode(ctx context.Context, q sqliteQueryer, expectedID string, version int, importing bool) (SQLiteStatus, error) {
 	var out SQLiteStatus
 	var generation, retired int64
 	var cb, bb []byte
@@ -384,14 +383,14 @@ func readSQLiteStatusVersion(ctx context.Context, q sqliteQueryer, expectedID st
 	if err := q.QueryRowContext(ctx, `SELECT schema_version FROM catalog_state WHERE singleton=1`).Scan(&stored); err != nil {
 		return out, fmt.Errorf("read initialized SQLite catalog: %w", err)
 	}
-	if stored != version {
-		return out, schemaVersionError(stored, version)
+	if err := checkHistoryVersion(stored, version, importing); err != nil {
+		return out, err
 	}
 	err := q.QueryRowContext(ctx, `SELECT schema_version,catalog_id,vm_version,generation,contract_json,blob_json,`+retiredColumn+` FROM catalog_state WHERE singleton=1 AND length(contract_json)<=1048576 AND length(blob_json)<=16384`).Scan(&out.SchemaVersion, &out.ID, &out.VMVersion, &generation, &cb, &bb, &retired)
 	if err != nil {
 		return out, fmt.Errorf("read initialized SQLite catalog: %w", err)
 	}
-	if err = populateStatusMetadata(&out, expectedID, version, generation, retired, cb, bb, "explicit offline catalog upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, expectedID, stored, generation, retired, cb, bb, "explicit offline catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT tenant,source_id,end_ms,`+startColumn+` FROM coverage ORDER BY tenant,source_id`)
@@ -409,7 +408,7 @@ func (s *SQLite) Status(ctx context.Context) (SQLiteStatus, error) {
 		return SQLiteStatus{}, err
 	}
 	defer tx.Rollback()
-	out, err := readSQLiteStatus(ctx, tx, s.id)
+	out, err := s.readStatus(ctx, tx)
 	if err != nil {
 		return out, err
 	}
@@ -430,7 +429,7 @@ func (s *SQLite) PublishWindow(ctx context.Context, expected uint64, p Publicati
 		return 0, err
 	}
 	defer tx.Rollback()
-	state, err := readSQLiteStatus(ctx, tx, s.id)
+	state, err := s.readStatus(ctx, tx)
 	if err != nil {
 		return 0, err
 	}

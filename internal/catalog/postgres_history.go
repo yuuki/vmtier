@@ -17,22 +17,14 @@ func OpenPostgresHistory(ctx context.Context, dsn, id string) (*Postgres, error)
 	return p, nil
 }
 
-// Use the transaction's snapshot, including for a reader whose snapshot
-// predates completion. Writers check after locking catalog_state.
-func (p *Postgres) historyActive(ctx context.Context, tx *sql.Tx) (bool, error) {
-	var active bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='vmtier_history_import')`, p.schemaName).Scan(&active)
-	return active, err
-}
-
 // BindHistory pins the plan under the state lock. An online stream addition
 // between the CLI's initial check and this transaction must not be missed.
 func (p *Postgres) BindHistory(ctx context.Context, lease Lease, digest string, contract Contract) error {
-	return p.historyChange(ctx, lease, func(tx *sql.Tx, state Status, active bool) error {
+	return p.historyChange(ctx, lease, func(tx *sql.Tx, state Status) error {
 		if !EqualContract(state.Contract, contract) {
 			return errors.New("history requires the exact catalog contract")
 		}
-		if active {
+		if state.SchemaVersion < 0 {
 			var stored string
 			if err := tx.QueryRowContext(ctx, "SELECT digest FROM "+p.table("vmtier_history_import")).Scan(&stored); err != nil {
 				return err
@@ -49,24 +41,32 @@ func (p *Postgres) BindHistory(ctx context.Context, lease Lease, digest string, 
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO "+p.table("vmtier_history_import")+" VALUES ($1)", digest)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE "+p.table("catalog_state")+" SET schema_version=-schema_version WHERE singleton=1")
 		return err
 	})
 }
 
 func (p *Postgres) FinishHistory(ctx context.Context, lease Lease, end int64) error {
-	return p.historyChange(ctx, lease, func(tx *sql.Tx, state Status, active bool) error {
-		if !active {
+	return p.historyChange(ctx, lease, func(tx *sql.Tx, state Status) error {
+		if state.SchemaVersion >= 0 {
 			return errors.New("missing history plan")
 		}
 		if err := completeHistory(state, end); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "DROP TABLE "+p.table("vmtier_history_import"))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE "+p.table("catalog_state")+" SET schema_version=-schema_version WHERE singleton=1")
 		return err
 	})
 }
 
-func (p *Postgres) historyChange(ctx context.Context, lease Lease, change func(*sql.Tx, Status, bool) error) error {
+func (p *Postgres) historyChange(ctx context.Context, lease Lease, change func(*sql.Tx, Status) error) error {
 	if !p.history {
 		return errors.New("history command handle required")
 	}
@@ -79,11 +79,7 @@ func (p *Postgres) historyChange(ctx context.Context, lease Lease, change func(*
 	if err != nil {
 		return err
 	}
-	active, err := p.historyActive(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err = change(tx, state, active); err != nil {
+	if err = change(tx, state); err != nil {
 		return err
 	}
 	if err = p.validateLease(ctx, tx, lease); err != nil {

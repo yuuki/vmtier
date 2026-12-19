@@ -2,7 +2,6 @@
 """Build a fresh archive from two stopped vmstorage directory backups."""
 import argparse
 import json
-import with_postgres
 import os
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import with_postgres
 from e2e_common import ROOT, Cluster, Processes, api, compare, free_port, remote_write, start_select, test_s3_request
 
 
@@ -66,6 +66,17 @@ def exercise(work, procs, dsn):
     def write(cluster, samples):
         remote_write(cluster.insert, tenant, [({'__name__': 'history_test'}, samples)])
         cluster.flush()
+        # A successful write can precede visibility to the archive selector.
+        deadline = time.monotonic() + 60
+        expected = [[t / 1000, str(v)] for t, v in samples]
+        while True:
+            params = {'query': '{__name__!=""}[7h]', 'time': end / 1000}
+            found = api(cluster.select, tenant, 'query', params)['result']
+            if len(found) == 1 and found[0]['values'] == expected:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(f'{cluster.name} did not serve all samples: {found}')
+            time.sleep(0.5)
 
     for name, start, stop in ranges:
         restored.start('original'+name)

@@ -8,9 +8,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -154,6 +160,30 @@ func (j historyJob) checkHot(c *config.Config) error {
 	return nil
 }
 
+// Compare effective base URLs without trusting DNS to identify a cluster.
+func historyEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+		port = strconv.FormatUint(n, 10)
+	}
+	return net.JoinHostPort(host, port) + path.Clean("/"+u.Path)
+}
+
 func (g historyGeneration) validate(c *config.Config, now time.Time) (archive.Config, map[archive.HistoryWindow]bool, error) {
 	cfg := c.Archive(g.Start, g.End)
 	var err error
@@ -161,8 +191,21 @@ func (g historyGeneration) validate(c *config.Config, now time.Time) (archive.Co
 	if err != nil || len(g.Sources) != len(c.Sources) {
 		return cfg, nil, errors.New("require restore_retention and all source endpoints")
 	}
+	live := map[string]bool{}
+	for _, s := range c.Sources {
+		live[historyEndpoint(s.URL)] = true
+	}
 	urls := map[string]string{}
+	seen := map[string]bool{}
 	for _, source := range g.Sources {
+		key := historyEndpoint(source.URL)
+		if live[key] {
+			return cfg, nil, errors.New("restore endpoint matches a live Hot source")
+		}
+		if seen[key] {
+			return cfg, nil, errors.New("duplicate restore endpoint")
+		}
+		seen[key] = true
 		urls[source.ID] = source.URL
 	}
 	for i, s := range cfg.Sources {

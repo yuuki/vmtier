@@ -268,15 +268,6 @@ func (p *Postgres) beginWriteTx(ctx context.Context) (*sql.Tx, error) {
 
 func (p *Postgres) readStatus(ctx context.Context, tx *sql.Tx, lock bool) (Status, error) {
 	out, err := p.readStatusVersion(ctx, tx, lock, PostgreSQLSchemaVersion)
-	if err == nil && !p.history {
-		active, e := p.historyActive(ctx, tx)
-		if e != nil {
-			return out, e
-		}
-		if active {
-			return out, errors.New("unfinished import-history: resume with the original plan")
-		}
-	}
 	if err == nil {
 		_, _, err = p.readLease(ctx, tx)
 	}
@@ -304,8 +295,8 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err := tx.QueryRowContext(ctx, `SELECT schema_version FROM `+p.table("catalog_state")+` WHERE singleton=1`).Scan(&stored); err != nil {
 		return out, postgresStateError(err)
 	}
-	if stored != version {
-		return out, schemaVersionError(stored, version)
+	if err := checkHistoryVersion(stored, version, p.history && version == PostgreSQLSchemaVersion); err != nil {
+		return out, err
 	}
 	query := `SELECT schema_version,catalog_id,vm_version,generation,contract_json,blob_json,` + retiredColumn + ` FROM ` + p.table("catalog_state") + ` WHERE singleton=1 AND octet_length(contract_json)<=1048576 AND octet_length(blob_json)<=16384`
 	if lock {
@@ -315,7 +306,7 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err != nil {
 		return out, postgresStateError(err)
 	}
-	if err = populateStatusMetadata(&out, p.id, version, generation, retired, cb, bb, "explicit catalog upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, p.id, stored, generation, retired, cb, bb, "explicit catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	out.Coverage, err = p.readCoverage(ctx, tx, out.Contract, version)

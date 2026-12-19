@@ -8,7 +8,7 @@ import (
 
 func TestPostgresHistoryGuardAndTakeover(t *testing.T) {
 	c := contract()
-	ctx, dsn, _, ordinary := postgresTestStore(t, c)
+	ctx, dsn, db, ordinary := postgresTestStore(t, c)
 	pg, err := OpenPostgresHistory(ctx, dsn, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -20,6 +20,10 @@ func TestPostgresHistoryGuardAndTakeover(t *testing.T) {
 	}
 	if err = pg.BindHistory(ctx, a, "plan", c); err != nil {
 		t.Fatal(err)
+	}
+	var version int
+	if err = db.QueryRowContext(ctx, "SELECT schema_version FROM "+pg.table("catalog_state")).Scan(&version); err != nil || version != -PostgreSQLSchemaVersion {
+		t.Fatalf("legacy guard version=%d: %v", version, err)
 	}
 	if _, err = ordinary.Status(ctx); err == nil {
 		t.Fatal("already open gateway read unfinished history")

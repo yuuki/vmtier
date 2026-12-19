@@ -25,7 +25,7 @@ func (s *SQLite) RecordPendingObjects(ctx context.Context, tenant string, object
 		return err
 	}
 	defer tx.Rollback()
-	state, err := readSQLiteStatus(ctx, tx, s.id)
+	state, err := s.readStatus(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func (s *SQLite) RecordMultipartUpload(ctx context.Context, key, uploadID string
 		return err
 	}
 	defer tx.Rollback()
-	state, err := readSQLiteStatus(ctx, tx, s.id)
+	state, err := s.readStatus(ctx, tx)
 	if err != nil {
 		return err
 	}

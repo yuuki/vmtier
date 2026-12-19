@@ -82,6 +82,8 @@ through the expected end of the run plus a safety margin. VM can
 already lost at capture. Block ingestion and deletes. Use one dedicated stock
 vmselect per logical source covering all its nodes, with partial responses
 and result caching disabled, no replica skipping and 1 ms deduplication.
+The plan rejects restore URLs matching a configured live Hot endpoint.
+Check DNS aliases, proxies and actual node membership separately.
 Never include the Cold gateway. Check the [VM pin](../compatibility.md)
 (`v1.156.0-cluster`) and qualify an upgrade on disposable copies first if
 the backup is older. Stop if the data cannot be served faithfully at the pin.
@@ -143,7 +145,10 @@ vmtier verify -config serve.json
 Keep the exact plan bytes (up to 16 MiB). The first invocation creates an
 auxiliary catalog table holding the SHA-256 digest. Until the last generation
 finishes, ordinary opens including service startup, inspection, backup and
-migration fail. Keep older binaries away from this catalog. Resume by
+migration fail. The same transaction that creates the table negates the
+catalog schema version so older releases also refuse to open it. Only the
+importer accepts this temporary version. Completion restores the positive
+version atomically with dropping the table. Do not upgrade during import. Resume by
 repeating the interrupted command with the same restored generation and
 plan. If the plan is wrong, start over with a new catalog and prefix. A
 completed final invocation removes the table and closes the import to

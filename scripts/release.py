@@ -1001,7 +1001,8 @@ def smoke(args):
             'catalog_id': 'release-smoke', 'vm_version': status['vm_version'],
             'generations': [{'id': 'A', 'inventory': 'smoke', 'completeness_verified': True,
                              'start_ms': end_ms - 3600000, 'end_ms': end_ms,
-                             'restore_retention': '240h', 'sources': config['sources']}]})
+                             'restore_retention': '240h',
+                             'sources': [{'id': 'hot', 'url': 'http://127.0.0.1:2'}]}]})
         checked = json.loads(run([binary, 'import-history', '-check', '-config', tmp / 'history-config.json',
                                   '-plan', tmp / 'history.json', '-generation', 'A'], capture=True))
         if checked.get('handoff_ms') != end_ms:
