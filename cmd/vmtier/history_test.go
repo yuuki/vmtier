@@ -86,7 +86,7 @@ func TestImportHistory(t *testing.T) {
 	p.Generations[1].Sources = nil
 	invoke("A", "source endpoints")
 	p.Generations[1] = gen("B", 2, 3)
-	if err := run([]string{"catalog-init", "-backend", "sqlite", "-config", cfg, "-path", c.Catalog.Path, "-id", "new"}); err != nil {
+	if err := run([]string{"catalog", "init", "-config", cfg}); err != nil {
 		t.Fatal(err)
 	}
 	invoke("B", "out of order")
