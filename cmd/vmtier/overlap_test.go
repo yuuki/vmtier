@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,7 +34,7 @@ func overlapServer(t *testing.T, boundary int64, mode string) *httptest.Server {
 			names = names[:1]
 		case "empty":
 			names = nil
-		case "changed":
+		case "changed", "corrupt":
 			values[0] = 9
 		case "stale":
 			values[1] = 8
@@ -90,6 +91,12 @@ func overlapServer(t *testing.T, boundary int64, mode string) *httptest.Server {
 		if strings.HasPrefix(q.Get("query"), "{") {
 			kind = "matrix"
 		}
+		if kind == "vector" && mode == "hidden-partial" {
+			fmt.Fprint(w, `{"isPartial":true,"isPartial":false,"status":"success","data":`)
+			json.NewEncoder(w).Encode(map[string]any{"resultType": kind, "result": result})
+			fmt.Fprint(w, "}")
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"status": "success", "isPartial": mode == "partial", "data": map[string]any{"resultType": kind, "result": result}})
 	}))
 }
@@ -97,7 +104,7 @@ func overlapServer(t *testing.T, boundary int64, mode string) *httptest.Server {
 func TestHistoryOverlap(t *testing.T) {
 	const hour = int64(3600000)
 	boundary := (time.Now().UnixMilli()/hour - 5) * hour
-	for _, mode := range []string{"match", "missing", "changed", "stale", "partial", "empty", "truncated", "identity", "absent"} {
+	for _, mode := range []string{"match", "missing", "changed", "stale", "partial", "empty", "truncated", "identity", "absent", "hidden-partial", "corrupt"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			first := overlapServer(t, boundary, "first")
@@ -129,6 +136,17 @@ func TestHistoryOverlap(t *testing.T) {
 			}
 			if mode == "truncated" {
 				if err := os.Truncate(evidence, 20); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "corrupt" {
+				// A damaged capture now agrees with the changed successor.
+				b, err := os.ReadFile(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = bytes.ReplaceAll(b, []byte(" 7\n"), []byte(" 9\n"))
+				if err = os.WriteFile(evidence, b, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

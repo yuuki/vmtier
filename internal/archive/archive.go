@@ -408,11 +408,22 @@ func verifyCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start,
 	return nil
 }
 
+// Reject a partial count immediately. Decoding into a bool would let a
+// later occurrence of isPartial (including a case alias) mask an earlier true.
+type completeCount struct{}
+
+func (*completeCount) UnmarshalJSON(data []byte) error {
+	if string(data) != "false" {
+		return errors.New("partial or invalid count verification response")
+	}
+	return nil
+}
+
 // countResponse is the instant vector returned by a verification count query.
 type countResponse struct {
-	Status    string   `json:"status"`
-	IsPartial bool     `json:"isPartial"`
-	Warnings  []string `json:"warnings"`
+	Status    string        `json:"status"`
+	IsPartial completeCount `json:"isPartial"`
+	Warnings  []string      `json:"warnings"`
 	Data      struct {
 		ResultType string        `json:"resultType"`
 		Result     []countSeries `json:"result"`
@@ -445,7 +456,7 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, 
 	if e = json.Unmarshal(b, &v); e != nil {
 		return nil, fmt.Errorf("incomplete verification JSON: %w", e)
 	}
-	if v.Status != "success" || v.IsPartial || len(v.Warnings) > 0 || v.Data.ResultType != "vector" {
+	if v.Status != "success" || len(v.Warnings) > 0 || v.Data.ResultType != "vector" {
 		return nil, errors.New("verification query did not return complete success vector")
 	}
 	got := map[string]int{}

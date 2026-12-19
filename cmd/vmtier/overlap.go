@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -57,11 +58,19 @@ func runOverlap(args []string) error {
 	if err != nil {
 		return err
 	}
-	generate := func(record func(string) error) error {
+	hash := sha256.New()
+	generate := func(emit func(string) error) error {
+		record := func(line string) error {
+			fmt.Fprintln(hash, line)
+			return emit(line)
+		}
 		if err := record(string(header)); err != nil {
 			return fmt.Errorf("overlap identity: %w", err)
 		}
-		return cfg.ReadOverlap(ctx, h.Tenant, h.Source, h.StartMS, h.EndMS, record)
+		if err := cfg.ReadOverlap(ctx, h.Tenant, h.Source, h.StartMS, h.EndMS, record); err != nil {
+			return err
+		}
+		return emit(fmt.Sprintf("sha256 %x", hash.Sum(nil)))
 	}
 	if *save != "" {
 		err = saveOverlap(*save, generate)
@@ -71,8 +80,11 @@ func runOverlap(args []string) error {
 	if err != nil {
 		return fmt.Errorf("generation %q tenant %q source %q [%d,%d): %w", h.Generation, h.Tenant, h.Source, h.StartMS, h.EndMS, err)
 	}
-	fmt.Println(string(header))
-	return nil
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		overlapHeader
+		Matched bool
+		SHA256  string
+	}{h, *compare != "", fmt.Sprintf("%x", hash.Sum(nil))})
 }
 
 func (h *overlapHeader) selectSource(c *config.Config, path string, second bool) (archive.Config, error) {

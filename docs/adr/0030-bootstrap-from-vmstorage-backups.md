@@ -97,17 +97,6 @@ and Cold PUTs and read-backs. Include other clients sharing provider limits.
 
 ### 3. Publish offline, oldest first
 
-Initialize SQLite on persistent disk or use a dedicated PostgreSQL schema and S3. Keep the working
-catalog outside the running service. Bind the immutable plan digest to the new
-catalog ID before the first write and refuse a missing or changed plan on
-resume. SQLite holds the directory lock. PostgreSQL uses the existing renewable
-command lease and fenced publisher. Binding the plan and finishing the import
-each lock catalog_state and check the lease in their transaction. A lost
-lease stops the command. Wait for release or expiry before resuming.
-The PostgreSQL role needs permission to create and drop the guard table in
-the catalog schema. Stop all service processes before starting. No scheduler, Cold retention or
-gateway runs against the working catalog during import.
-
 Prepare [history.json](../../examples/history.json) and the final service configuration
 ([SQLite](../../examples/serve-sakura.json) or [PostgreSQL](../../examples/serve-postgres.json)). The example dates and
 inventory references are placeholders. Use a common assignment for all
@@ -151,7 +140,10 @@ The v1 evidence file contains a JSON header binding the exact draft SHA-256,
 inventories or live source configuration digest, VM version, stream and
 interval. Sorted canonical label sets precede their ordered millisecond and
 round-trip value pairs (including explicit `stale` markers), followed by a
-sample count. Protect the file and diagnostics as source data. The reader
+sample count and a SHA-256 digest of all preceding lines. This catches
+accidental corruption. It cannot authenticate an untrusted capture. Successful
+output includes that digest and sets `Matched` to true only for a comparison.
+Protect the file and diagnostics as source data. The reader
 compares records sequentially after the archive's native export, 1 ms
 deduplication, raw and count checks. Each invocation holds one bounded
 interval (at most five million physical samples plus archive byte and
@@ -176,6 +168,17 @@ For a known empty window add an entry like
 `{"tenant":"1:2","source":"hot","start_ms":1738627200000}` to that
 generation's `empty_windows`. Use canonical tenant IDs. Either direction
 of disagreement with the verified in-window sample count stops the import.
+
+Initialize SQLite on persistent disk or use a dedicated PostgreSQL schema and S3. Keep the working
+catalog outside the running service. Bind the immutable plan digest to the new
+catalog ID before the first write and refuse a missing or changed plan on
+resume. SQLite holds the directory lock. PostgreSQL uses the existing renewable
+command lease and fenced publisher. Binding the plan and finishing the import
+each lock catalog_state and check the lease in their transaction. A lost
+lease stops the command. Wait for release or expiry before resuming.
+The PostgreSQL role needs permission to create and drop the guard table in
+the catalog schema. Stop all service processes before starting. No scheduler, Cold retention or
+gateway runs against the working catalog during import.
 
 The command processes one restored generation per invocation.
 Run from a stable working directory. The first command checks the plan
