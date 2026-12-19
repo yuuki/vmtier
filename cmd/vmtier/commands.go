@@ -31,6 +31,7 @@ func init() {
 		{"serve", "-config FILE [-listen ADDR] [-http ADDR]", "run the archive scheduler and the read RPC", prefixed(runServeCommand)},
 		{"compact", "-config FILE [-window D] [-min-age D] [-max-spans N]", "compact published windows into wider spans", prefixed(runCompactCommand)},
 		{"backfill", "-config FILE -start MS -end MS [-tenant T] [-source S] [-dry-run]", "add samples written to Hot after publication to published windows", prefixed(runBackfillCommand)},
+		{"import-history", "-config FILE -plan FILE -generation ID [-check]", "bootstrap a new Cold archive from restored VM history", prefixed(runHistory)},
 		{"preflight", "-config FILE -start MS -end MS [-tenant T] [-source S]", "verify one source window without publication", prefixed(runPreflightCommand)},
 		{"status", "-config FILE", "print the catalog status", runStatus},
 		{"plan", "-config FILE -tenant T -start MS -end MS [-max-windows N] [-max-packs N]", "print a bounded query plan", runPlan},

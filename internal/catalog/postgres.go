@@ -20,9 +20,10 @@ const PostgreSQLSchemaVersion = 6
 // lock, not by process-local ownership. Publications additionally require a
 // live database lease and fencing token; readers do not acquire ownership.
 type Postgres struct {
-	db     *sql.DB
-	id     string
-	schema string // quoted identifier, fixed when the repository is opened
+	history bool
+	db      *sql.DB
+	id      string
+	schema  string // quoted identifier, fixed when the repository is opened
 	// schemaName is the unquoted schema, for catalog functions.
 	schemaName string
 }
@@ -294,8 +295,8 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err := tx.QueryRowContext(ctx, `SELECT schema_version FROM `+p.table("catalog_state")+` WHERE singleton=1`).Scan(&stored); err != nil {
 		return out, postgresStateError(err)
 	}
-	if stored != version {
-		return out, schemaVersionError(stored, version)
+	if err := checkHistoryVersion(stored, version, p.history && version == PostgreSQLSchemaVersion); err != nil {
+		return out, err
 	}
 	query := `SELECT schema_version,catalog_id,vm_version,generation,contract_json,blob_json,` + retiredColumn + ` FROM ` + p.table("catalog_state") + ` WHERE singleton=1 AND octet_length(contract_json)<=1048576 AND octet_length(blob_json)<=16384`
 	if lock {
@@ -305,7 +306,7 @@ func (p *Postgres) readStatusVersion(ctx context.Context, tx *sql.Tx, lock bool,
 	if err != nil {
 		return out, postgresStateError(err)
 	}
-	if err = populateStatusMetadata(&out, p.id, version, generation, retired, cb, bb, "explicit catalog upgrade or migration required"); err != nil {
+	if err = populateStatusMetadata(&out, p.id, stored, generation, retired, cb, bb, "explicit catalog upgrade or migration required"); err != nil {
 		return out, err
 	}
 	out.Coverage, err = p.readCoverage(ctx, tx, out.Contract, version)

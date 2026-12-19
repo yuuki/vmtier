@@ -994,6 +994,19 @@ def smoke(args):
         status = json.loads(run([binary, 'status', '-config', tmp / 'config.json'], capture=True))
         if status.get('id') != 'release-smoke' or status.get('generation') != 0:
             raise ReleaseError(f'unexpected SQLite catalog status {status}')
+        # Validate a bounded import without contacting the configured endpoint.
+        end_ms = (int(datetime.now(timezone.utc).timestamp()) // 3600 - 4) * 3600000
+        write_json(tmp / 'history-config.json', {**config, 'coverage_start_ms': end_ms - 3600000})
+        write_json(tmp / 'history.json', {
+            'catalog_id': 'release-smoke', 'vm_version': status['vm_version'],
+            'generations': [{'id': 'A', 'inventory': 'smoke', 'completeness_verified': True,
+                             'start_ms': end_ms - 3600000, 'end_ms': end_ms,
+                             'restore_retention': '240h',
+                             'sources': [{'id': 'hot', 'url': 'http://127.0.0.1:2'}]}]})
+        checked = json.loads(run([binary, 'import-history', '-check', '-config', tmp / 'history-config.json',
+                                  '-plan', tmp / 'history.json', '-generation', 'A'], capture=True))
+        if checked.get('handoff_ms') != end_ms:
+            raise ReleaseError(f'unexpected history handoff {checked}')
         # A current catalog upgrades as a no-op that verifies and prints its state.
         upgraded = json.loads(run([binary, 'catalog', 'upgrade', '-config', tmp / 'config.json'], capture=True))
         if upgraded != status:
