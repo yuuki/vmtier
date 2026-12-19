@@ -1007,6 +1007,12 @@ def smoke(args):
                                   '-plan', tmp / 'history.json', '-generation', 'A'], capture=True))
         if checked.get('handoff_ms') != end_ms:
             raise ReleaseError(f'unexpected history handoff {checked}')
+        missing = subprocess.run([binary, 'history-overlap', '-config', tmp / 'history-config.json',
+                                  '-plan', tmp / 'history.json', '-generation', 'A', '-tenant', '1:2',
+                                  '-source', 'hot', '-closed', '-start', str(end_ms-1), '-end', str(end_ms+1),
+                                  '-compare', tmp / 'missing.evidence'], capture_output=True, text=True)
+        if not missing.returncode or 'missing.evidence' not in missing.stderr:
+            raise ReleaseError(f'expected missing overlap evidence error: {missing.stderr}')
         # A current catalog upgrades as a no-op that verifies and prints its state.
         upgraded = json.loads(run([binary, 'catalog', 'upgrade', '-config', tmp / 'config.json'], capture=True))
         if upgraded != status:

@@ -7,6 +7,11 @@ results using an earlier VM pin do not validate the current dependency set; see
 [testing](testing.md) to produce new results and preserve their provenance.
 Raw artifacts remain under [`results/`](results/) at their existing paths.
 
+For a repeatable [history handoff check](adr/0030-bootstrap-from-vmstorage-backups.md#compare-before-confirming-the-plan),
+run `make build stock` and `python3 scripts/e2e_history.py`. The fixture compares
+the milliseconds on either side of both transitions before importing. It cannot
+establish that an operator's backups contain all nodes.
+
 | Report | Scope |
 | --- | --- |
 | [results/vm-upgrade-2026-11-19](results/vm-upgrade-2026-11-19/README.md) | Upgrade to the v1.156.0-cluster pin: all CI E2E suites, the previous pin against stock v1.156.0, native-format identity, matcher semantics, and query cancellation across gateway and vmselect versions |

@@ -61,7 +61,7 @@ Reject gaps, split windows and unknown coverage before writing anything.
 
 Check the overlap at each transition using labels, timestamps, values and
 stale markers after 1 ms deduplication. Keep the first copy's comparison
-data for the next restore. Stop on disagreement before publishing the next
+data for the next restore. Stop on disagreement before publishing any
 generation. Reject unexpected empty results. An explicitly confirmed empty
 window still needs normal verification. A missing node can also leave a
 plausible **nonempty** result.
@@ -117,6 +117,57 @@ at `coverage_start_ms`, list generations in order, and use the previous
 end for each subsequent start. Each timestamp must be divisible by the
 window size. The last end determines `T`. Each `restore_retention` must reflect the effective restored
 VM retention in Go duration syntax. Keep `cold_retention` unset.
+
+#### Compare before confirming the plan
+
+Run a read-only pass **before** initializing Cold or confirming the draft.
+Keep `completeness_verified` false. For every tenant and logical source,
+select an explicit nonempty overlap around each transition, including
+the last one to live Hot. Both sides must guarantee the entire interval
+is retained and closed to late writes. Only then supply `-closed`.
+Use UTC epoch milliseconds with `start < boundary < end`. The exclusive
+end must already be at least the archive age old. The start must remain
+inside the safe retention of each source while reading it.
+
+Adapt [the example](../../examples/history-overlap.sh) to your boundaries
+and run each step from the same protected evidence directory.
+
+```sh
+# With A online, save A's overlap at its end.
+sh history-overlap.sh A
+# Stop A and restore B. Compare B with A, then save B's final overlap.
+sh history-overlap.sh B
+# Stop B and compare its evidence with the configured live Hot.
+sh history-overlap.sh live
+```
+
+Both invocations for a pair name the **earlier** generation. The command
+selects its successor from the draft, or live Hot for the final transition.
+Check which inventory is mounted each time, especially when reusing a URL.
+Verify the running VM pin externally. The command checks the plan's version,
+but cannot attest a server or tell which snapshot sits behind an endpoint.
+
+The v1 evidence file contains a JSON header binding the exact draft SHA-256,
+inventories or live source configuration digest, VM version, stream and
+interval. Sorted canonical label sets precede their ordered millisecond and
+round-trip value pairs (including explicit `stale` markers), followed by a
+sample count. Protect the file and diagnostics as source data. The reader
+compares records sequentially after the archive's native export, 1 ms
+deduplication, raw and count checks. Each invocation holds one bounded
+interval (at most five million physical samples plus archive byte and
+pack limits). Choose a smaller guaranteed overlap if limits are exceeded.
+
+Stop on any error, including missing evidence, empty or partial results,
+or a difference. Discard failed captures and use fresh evidence paths.
+Investigate the first differing series or sample and the node inventories.
+If necessary obtain a bridging backup and repeat the checks with a new
+draft. Matching overlap cannot prove completeness elsewhere or detect
+identical omissions. Retain the draft, evidence and successful output.
+Change only the confirmation flags before freezing the plan. Restore the
+same inventories again for import. Neither the offline `-check` nor import
+runs the comparison automatically.
+
+#### Confirm and import
 
 Set `completeness_verified` only after external inventory, coverage and
 overlap checks. The command cannot verify the inventory reference, node

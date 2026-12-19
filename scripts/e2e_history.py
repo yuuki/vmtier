@@ -51,14 +51,18 @@ def exercise(work, procs, dsn):
         safety_margin='15m', lateness='30m', coverage_start_ms=origin, lateness_enforced=True)))
     ranges = [('A', origin, split), ('B', split, handoff)]
     plan.write_text(json.dumps(dict(catalog_id='new', vm_version='v1.156.0-cluster', generations=[
-        dict(id=name, inventory='copy-'+name, completeness_verified=True, start_ms=start,
+        dict(id=name, inventory='copy-'+name, completeness_verified=False, start_ms=start,
              end_ms=stop, restore_retention='720h', sources=sources(restored))
         for name, start, stop in ranges])))
 
     def run(cmd, *args):
         return subprocess.check_output([binary, cmd, *args, '-config', cfg], env=env, timeout=60)
 
-    run('catalog', 'init')
+    def overlap(name, boundary, mode):
+        run('history-overlap', '-plan', plan, '-generation', name, '-tenant', tenant,
+            '-source', 'hot', '-closed', '-start', str(boundary-1), '-end', str(boundary+1),
+            mode, work / (name + '.evidence'))
+
     rows = [(t, i) for i, t in enumerate(range(origin, end, hour // 2))]
     rows.extend([(split-1, 30), (handoff-1, 40)])
     rows.sort()
@@ -80,17 +84,29 @@ def exercise(work, procs, dsn):
 
     for name, start, stop in ranges:
         restored.start('original'+name)
-        write(restored, [(t, v) for t, v in rows if start <= t <= stop])
+        write(restored, [(t, v) for t, v in rows if start-1 <= t <= stop])
         restored.stop()
         for i in range(restored.replicas):
             shutil.copytree(work / f'restore-storage-{i}-original{name}', work / f'restore-storage-{i}-{name}')
+        restored.start(name)
+        if name == 'B':
+            overlap('A', split, '-compare')
+        overlap(name, stop, '-save')
+        restored.stop()
+    live.start('current')
+    write(live, [(t, v) for t, v in rows if t >= handoff-1])
+    overlap('B', handoff, '-compare')
+    confirmed = json.loads(plan.read_text())
+    for generation in confirmed['generations']:
+        generation['completeness_verified'] = True
+    plan.write_text(json.dumps(confirmed))
+    run('catalog', 'init')
+    for name, start, stop in ranges:
         restored.start(name)
         status = json.loads(run('import-history', '-plan', plan, '-generation', name))
         assert status['coverage'][0]['end_ms'] == stop, status
         restored.stop()
     run('verify')
-    live.start('current')
-    write(live, [(t, v) for t, v in rows if t >= handoff])
     rpc, http, cold = free_port(), free_port(), free_port()
     procs.start('service', [binary, 'serve', '-config', cfg, '-listen', f'127.0.0.1:{rpc}',
                             '-http', f'127.0.0.1:{http}'], f'http://127.0.0.1:{http}/ready', env)
