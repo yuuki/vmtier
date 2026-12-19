@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build a fresh archive from two stopped vmstorage directory backups."""
+import argparse
 import json
+import with_postgres
 import os
 import shutil
 import subprocess
@@ -8,10 +10,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from e2e import ROOT, Cluster, Processes, api, compare, free_port, remote_write, start_select, test_s3_request
+from e2e_common import ROOT, Cluster, Processes, api, compare, free_port, remote_write, start_select, test_s3_request
 
 
-def exercise(work, procs):
+def exercise(work, procs, dsn):
     binary = ROOT / '.bin/vmtier'
     hour = 3600000
     end = (int(time.time() * 1000) // hour - 2) * hour
@@ -33,8 +35,17 @@ def exercise(work, procs):
         procs.start('s3', [moto, '-H', '127.0.0.1', '-p', port], endpoint, env)
         test_s3_request(endpoint + '/history-test', 'PUT', b'')
         store = dict(type='s3', endpoint=endpoint, bucket='history-test', prefix='new')
+    target = dict(type='sqlite', path=str(catalog), id='new')
+    service = {}
+    if dsn:
+        if not moto:
+            raise ValueError('--postgres requires MOTO_SERVER')
+        target = dict(type='postgres', id='new', dsn_env='HISTORY_DSN')
+        env['HISTORY_DSN'] = dsn
+        service = dict(max_replicas=2, archive_lease_ttl='3s')
+        store.update(requests_per_second=80, max_concurrent_requests=8, max_queued_requests=64)
     cfg.write_text(json.dumps(dict(
-        catalog=dict(type='sqlite', path=str(catalog), id='new'),
+        catalog=target, service=service,
         store=store, tenants=[tenant],
         sources=sources(live), archive_age='2h', hot_retention='6h', window='1h',
         safety_margin='15m', lateness='30m', coverage_start_ms=origin, lateness_enforced=True)))
@@ -45,7 +56,7 @@ def exercise(work, procs):
         for name, start, stop in ranges])))
 
     def run(cmd, *args):
-        return subprocess.check_output([binary, cmd, '-config', cfg, *args], env=env, timeout=60)
+        return subprocess.check_output([binary, cmd, *args, '-config', cfg], env=env, timeout=60)
 
     run('catalog', 'init')
     rows = [(t, i) for i, t in enumerate(range(origin, end, hour // 2))]
@@ -89,9 +100,15 @@ def exercise(work, procs):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--postgres', action='store_true')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         processes = Processes(Path(directory))
+        dsn, stop = with_postgres.start() if args.postgres else (None, None)
         try:
-            exercise(Path(directory), processes)
+            exercise(Path(directory), processes, dsn)
         finally:
             processes.close()
+            if stop:
+                stop()

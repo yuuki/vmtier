@@ -1,8 +1,8 @@
-# ADR 0015: Build a new Cold archive from vmstorage backups
+# ADR 0030: Build a new Cold archive from vmstorage backups
 
 ## Status
 
-Implemented for a fresh SQLite catalog with local or S3 objects. The
+Implemented for a fresh SQLite (local or S3) or PostgreSQL (S3) catalog. The
 operator restores each generation and verifies its completeness. The
 command archives the assigned windows from restored stock vmselect
 endpoints. The pack format, query gateway and live scheduler are unchanged.
@@ -21,8 +21,7 @@ data. An old snapshot usually ends much earlier. The scheduler keeps trying
 windows up to the current archive-age boundary. Past the snapshot's end,
 native export, raw samples and counts can **all agree on an empty result**.
 Publishing it permanently skips that history. Stopping the service by hand
-at the right moment is unsafe. The range flags on `archive` belong to the
-legacy JSON v2 writer.
+at the right moment is unsafe. The [backfill command](0023-manual-backfill.md) requires already published windows.
 
 ## Procedure
 
@@ -96,14 +95,19 @@ and Cold PUTs and read-backs. Include other clients sharing provider limits.
 
 ### 3. Publish offline, oldest first
 
-Start with SQLite on persistent disk and S3 for the packs. Keep the working
+Initialize SQLite on persistent disk or use a dedicated PostgreSQL schema and S3. Keep the working
 catalog outside the running service. Bind the immutable plan digest to the new
 catalog ID before the first write and refuse a missing or changed plan on
-resume. Hold the SQLite directory lock. No scheduler, Cold retention or
+resume. SQLite holds the directory lock. PostgreSQL uses the existing renewable
+command lease and fenced publisher. Binding the plan and finishing the import
+each lock catalog_state and check the lease in their transaction. A lost
+lease stops the command. Wait for release or expiry before resuming.
+The PostgreSQL role needs permission to create and drop the guard table in
+the catalog schema. Stop all service processes before starting. No scheduler, Cold retention or
 gateway runs against the working catalog during import.
 
-Prepare [history.json](../../examples/history.json) and the final
-[serve.json](../../examples/serve-sakura.json). The example dates and
+Prepare [history.json](../../examples/history.json) and the final service configuration
+([SQLite](../../examples/serve-sakura.json) or [PostgreSQL](../../examples/serve-postgres.json)). The example dates and
 inventory references are placeholders. Use a common assignment for all
 configured tenants and sources. Each generation must name every source ID
 exactly once. Use UTC epoch milliseconds for `[start_ms,end_ms)`. Start
@@ -127,23 +131,23 @@ catalog path and ID from the service configuration.
 
 ```sh
 vmtier import-history -config serve.json -plan history.json -generation A -check
-vmtier catalog-init -backend sqlite -config serve.json -path .state/catalog-sqlite -id sakura-serve-001
+vmtier catalog init -config serve.json
 # With A restored and validated
 vmtier import-history -config serve.json -plan history.json -generation A
 # After switching the isolated cluster to B and validating it
 vmtier import-history -config serve.json -plan history.json -generation B
-vmtier inspect -config serve.json
+vmtier status -config serve.json
 vmtier verify -config serve.json
 ```
 
 Keep the exact plan bytes (up to 16 MiB). The first invocation creates an
-auxiliary SQLite table holding the SHA-256 digest. Until the last generation
+auxiliary catalog table holding the SHA-256 digest. Until the last generation
 finishes, ordinary opens including service startup, inspection, backup and
-migration fail. Keep older binaries away from this directory. Resume by
+migration fail. Keep older binaries away from this catalog. Resume by
 repeating the interrupted command with the same restored generation and
 plan. If the plan is wrong, start over with a new catalog and prefix. A
 completed final invocation removes the table and closes the import to
-further writes from this command. If its response is lost, check `inspect`
+further writes from this command. If its response is lost, check `status`
 for the final coverage before retrying.
 
 The plan identifies the target catalog, the generation inventories, restore
@@ -175,8 +179,7 @@ progress. A completed invocation reports the committed ends and exits.
 ### 4. Hand off to the live archive scheduler
 
 Check that every stream covers the full planned prefix through `T`. Run
-`inspect` and `verify` offline. For PostgreSQL, use the existing
-[stopped SQLite migration](../postgres-migration.md) with another new ID.
+`status` and `verify` offline. PostgreSQL imports directly into the configured schema.
 Allow time for verification, migration and catch-up when choosing `T`.
 The [timing contract](../design.md#data-and-time-contract) gives two bounds
 for the final backup window and the first live window.
@@ -217,15 +220,15 @@ Run `make build stock` and `python3 scripts/e2e_history.py` for the
 two-generation copy, restore, verification and Cold-only sample comparison
 after live catch-up. The test also compares series metadata and rates across
 both transitions with a full-history cluster. Set `MOTO_SERVER` to the moto_server executable to
-exercise S3 instead of local objects. The fixture uses stopped copies and
+exercise S3 instead of local objects. Add `--postgres` with Moto and local PostgreSQL binaries on PATH to run with a disposable PostgreSQL cluster. The fixture uses stopped copies and
 synthetic data. Validate real workloads and provider behavior on the
 target deployment as well.
 
 ## Scope
 
-An existing catalog can only append at each stream's end. Extending history
+New coverage can only append at each stream’s end. Extending history
 backwards would require a new catalog with a [complete rebuild](../operations.md#late-writes-backfill-and-deletion)
-or a separate verified migration of the retained windows. This proposal
+or a separate verified migration of the retained windows. This command
 does not prepend, overwrite or resurrect retired windows. Disconnected
 historical islands need a separate coverage and query design.
 

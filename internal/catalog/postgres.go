@@ -20,9 +20,10 @@ const PostgreSQLSchemaVersion = 6
 // lock, not by process-local ownership. Publications additionally require a
 // live database lease and fencing token; readers do not acquire ownership.
 type Postgres struct {
-	db     *sql.DB
-	id     string
-	schema string // quoted identifier, fixed when the repository is opened
+	history bool
+	db      *sql.DB
+	id      string
+	schema  string // quoted identifier, fixed when the repository is opened
 	// schemaName is the unquoted schema, for catalog functions.
 	schemaName string
 }
@@ -267,6 +268,15 @@ func (p *Postgres) beginWriteTx(ctx context.Context) (*sql.Tx, error) {
 
 func (p *Postgres) readStatus(ctx context.Context, tx *sql.Tx, lock bool) (Status, error) {
 	out, err := p.readStatusVersion(ctx, tx, lock, PostgreSQLSchemaVersion)
+	if err == nil && !p.history {
+		active, e := p.historyActive(ctx, tx)
+		if e != nil {
+			return out, e
+		}
+		if active {
+			return out, errors.New("unfinished import-history: resume with the original plan")
+		}
+	}
 	if err == nil {
 		_, _, err = p.readLease(ctx, tx)
 	}

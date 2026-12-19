@@ -47,7 +47,7 @@ type historyJob struct {
 
 func runHistory(args []string) error {
 	fs := flag.NewFlagSet("import-history", flag.ContinueOnError)
-	file := fs.String("config", "", "final SQLite service configuration")
+	file := fs.String("config", "", "final SQLite or PostgreSQL service configuration")
 	plan := fs.String("plan", "", "immutable history plan JSON")
 	gen := fs.String("generation", "", "restored generation ID")
 	check := fs.Bool("check", false, "validate plan only, without opening catalog or source")
@@ -78,8 +78,8 @@ func runHistory(args []string) error {
 
 func readHistory(c *config.Config, path, id string) (historyJob, error) {
 	var job historyJob
-	if c.Catalog.Type != "sqlite" || c.ColdRetentionPeriod() != 0 {
-		return job, errors.New("import-history requires SQLite with cold_retention unset")
+	if (c.Catalog.Type != "sqlite" && c.Catalog.Type != "postgres") || c.ColdRetentionPeriod() != 0 {
+		return job, errors.New("import-history requires SQLite or PostgreSQL with cold_retention unset")
 	}
 	f, err := os.Open(path) // #nosec G304 -- operator-supplied local plan
 	if err != nil {
@@ -182,17 +182,47 @@ func (g historyGeneration) validate(c *config.Config, now time.Time) (archive.Co
 }
 
 func (j historyJob) execute(ctx context.Context, c *config.Config) error {
+	if c.Catalog.Type == "postgres" {
+		dsn, err := c.PostgresDSN()
+		if err != nil {
+			return err
+		}
+		pg, err := catalog.OpenPostgresHistory(ctx, dsn, c.Catalog.ID)
+		if err != nil {
+			return err
+		}
+		defer pg.Close()
+		if err = j.checkCatalog(ctx, c, pg); err != nil {
+			return err
+		}
+		lease, runCtx, release, err := acquireCommandLease(ctx, pg, "history", c.ArchiveLeaseTTL())
+		if err != nil {
+			return err
+		}
+		defer release()
+		return j.publish(runCtx, c, pg.Fenced(lease), func() error { return pg.BindHistory(runCtx, lease, j.digest, c.ArchiveContract()) }, func() error { return pg.FinishHistory(runCtx, lease, j.handoff) })
+	}
 	db, err := catalog.OpenHistory(ctx, c.Catalog.Path, c.Catalog.ID)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err = validateConfiguredRepository(ctx, c, db); err != nil {
+	if err = j.checkCatalog(ctx, c, db); err != nil {
 		return err
 	}
+	return j.publish(ctx, c, db, func() error { return db.BindHistory(ctx, j.digest) }, func() error { return db.FinishHistory(ctx, j.handoff) })
+}
+
+func (j historyJob) checkCatalog(ctx context.Context, c *config.Config, db catalog.Repository) error {
 	state, err := db.Status(ctx)
 	if err != nil {
 		return err
+	}
+	if err = validateConfiguredStatus(c, state); err != nil {
+		return err
+	}
+	if !catalog.EqualContract(state.Contract, c.ArchiveContract()) {
+		return errors.New("history requires the exact catalog contract")
 	}
 	if state.Generation == 0 {
 		if err = j.checkExpiry(); err != nil {
@@ -204,6 +234,9 @@ func (j historyJob) execute(ctx context.Context, c *config.Config) error {
 			return errors.New("generation out of order")
 		}
 	}
+	return nil
+}
+func (j historyJob) publish(ctx context.Context, c *config.Config, db catalog.Repository, bind, finish func() error) error {
 	store, err := c.OpenBlobs()
 	if err != nil {
 		return err
@@ -211,7 +244,7 @@ func (j historyJob) execute(ctx context.Context, c *config.Config) error {
 	if closer, ok := store.(io.Closer); ok {
 		defer closer.Close()
 	}
-	if err = db.BindHistory(ctx, j.digest); err != nil {
+	if err = bind(); err != nil {
 		return err
 	}
 	a := archive.Archiver{Catalog: db, Store: store, Config: c.Archive(0, 0), WindowTimeout: c.ArchiveTimeout()}
@@ -222,7 +255,7 @@ func (j historyJob) execute(ctx context.Context, c *config.Config) error {
 		if err = j.checkHot(c); err != nil {
 			return err
 		}
-		if err = db.FinishHistory(ctx, j.handoff); err != nil {
+		if err = finish(); err != nil {
 			return err
 		}
 	}

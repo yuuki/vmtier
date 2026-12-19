@@ -38,13 +38,8 @@ func (s *SQLite) BindHistory(ctx context.Context, digest string) error {
 	if err != nil {
 		return err
 	}
-	if state.Generation != 0 {
-		return errors.New("import-history requires a new catalog")
-	}
-	for _, st := range state.Coverage {
-		if st.Start != state.Contract.CoverageStart || st.End != st.Start {
-			return errors.New("history requires all streams at the catalog origin")
-		}
+	if err := freshHistory(state); err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -66,11 +61,30 @@ func (s *SQLite) FinishHistory(ctx context.Context, end int64) error {
 	if err != nil {
 		return err
 	}
+	if err := completeHistory(state, end); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "DROP TABLE history_import")
+	return err
+}
+
+func freshHistory(state Status) error {
+	if state.Generation != 0 {
+		return errors.New("import-history requires a new catalog")
+	}
+	for _, st := range state.Coverage {
+		if st.Start != state.Contract.CoverageStart || st.End != st.Start {
+			return errors.New("history requires all streams at the catalog origin")
+		}
+	}
+	return nil
+}
+
+func completeHistory(state Status, end int64) error {
 	for _, st := range state.Coverage {
 		if st.End != end {
 			return errors.New("incomplete history coverage")
 		}
 	}
-	_, err = s.db.ExecContext(ctx, "DROP TABLE history_import")
-	return err
+	return nil
 }
