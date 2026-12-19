@@ -52,3 +52,5 @@ with `{"type":"local","path":".state/objects"}`. Remove S3 request-budget fields
 they are invalid for local storage. Keep `catalog.type` as `sqlite` and use a
 catalog directory distinct from the blob directory. Local blobs do not provide
 an S3 durability guarantee.
+
+See [Cold archive bootstrap from vmstorage backups](../docs/adr/0030-bootstrap-from-vmstorage-backups.md) and the [history plan](history.json).

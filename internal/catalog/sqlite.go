@@ -232,6 +232,10 @@ func (s *SQLite) initSchema(ctx context.Context, id string, c Contract, blob Blo
 // OpenSQLite opens an existing, explicitly initialized authority. The database
 // connection uses mode=rw, never SQLite's implicit create-on-open behavior.
 func OpenSQLite(ctx context.Context, dir, id string) (_ *SQLite, err error) {
+	return openCheckedSQLite(ctx, dir, id, false)
+}
+
+func openCheckedSQLite(ctx context.Context, dir, id string, importing bool) (_ *SQLite, err error) {
 	s, err := openSQLiteFile(ctx, dir, id)
 	if err != nil {
 		return nil, err
@@ -243,6 +247,15 @@ func OpenSQLite(ctx context.Context, dir, id string) (_ *SQLite, err error) {
 	}()
 	if _, err = s.Status(ctx); err != nil {
 		return nil, err
+	}
+	if !importing {
+		active, e := s.historyActive(ctx)
+		if e != nil {
+			return nil, e
+		}
+		if active {
+			return nil, errors.New("unfinished import-history: resume with the original plan")
+		}
 	}
 	if err = s.quickCheck(ctx); err != nil {
 		return nil, err

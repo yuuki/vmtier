@@ -80,3 +80,5 @@ tests; older VM revisions do not qualify the current dependency set.
   runtime.
 - [All-S3 v1 archive](results/legacy-v1/README.md): superseded architecture;
   these results do not qualify either current service backend.
+
+See [Cold archive bootstrap from vmstorage backups](adr/0030-bootstrap-from-vmstorage-backups.md) and the [history plan](../examples/history.json).

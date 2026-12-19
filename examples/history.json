@@ -1,0 +1,25 @@
+{
+  "catalog_id": "sakura-serve-001",
+  "vm_version": "v1.156.0-cluster",
+  "generations": [
+    {
+      "id": "A",
+      "inventory": "replace-with-immutable-inventory-id-A",
+      "completeness_verified": false,
+      "start_ms": 1735689600000,
+      "end_ms": 1738627200000,
+      "restore_retention": "26280h",
+      "sources": [{"id": "hot", "url": "http://127.0.0.1:18481"}]
+    },
+    {
+      "id": "B",
+      "inventory": "replace-with-immutable-inventory-id-B",
+      "completeness_verified": false,
+      "start_ms": 1738627200000,
+      "end_ms": 1741478400000,
+      "restore_retention": "26280h",
+      "sources": [{"id": "hot", "url": "http://127.0.0.1:18481"}],
+      "empty_windows": []
+    }
+  ]
+}

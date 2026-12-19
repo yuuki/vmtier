@@ -136,7 +136,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	// A timeout belongs to one stream, so a stalled source cannot repeatedly
 	// cancel the pass before unrelated streams get a chance to progress.
 	windowCtx, cancel := context.WithTimeout(ctx, p.windowTimeout)
-	next, result, err := p.archiver.publishStream(windowCtx, p.cfg, source, stream, p.generation, p.clock)
+	next, result, err := p.archiver.publishStream(windowCtx, p.cfg, source, stream, p.generation, p.clock, nil)
 	cancel()
 	p.out.NormalizationFallbacks += result.NormalizationFallbacks
 	if result.CommittedWindows > 0 {
@@ -211,7 +211,7 @@ func oldestStreamsFirst(coverage []catalog.StreamCoverage) []catalog.StreamCover
 	return streams
 }
 
-func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source, stream catalog.StreamCoverage, generation uint64, clock func() time.Time) (uint64, *Result, error) {
+func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source, stream catalog.StreamCoverage, generation uint64, clock func() time.Time, expectedEmpty *bool) (uint64, *Result, error) {
 	out := &Result{}
 	start, end := stream.End, stream.End+cfg.Window.Milliseconds()
 	if err := cfg.validateTime(start, end, clock()); err != nil {
@@ -227,6 +227,9 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 	}
 	if err != nil {
 		return generation, out, err
+	}
+	if expectedEmpty != nil && *expectedEmpty != (build.samples == 0) {
+		return generation, out, errors.New("verified window emptiness differs from import plan")
 	}
 	publication := catalog.Publication{Tenant: stream.Tenant, SourceID: stream.SourceID, Start: start, End: end, Packs: refs}
 	var uploaded int64
