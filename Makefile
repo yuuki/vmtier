@@ -41,6 +41,23 @@ QUINT_JOBS ?= 2
 # command with VMTIER_TEST_POSTGRES_DSN, and starts a temporary server when
 # the variable is not set.
 WITH_POSTGRES = $(PYTHON) scripts/with_postgres.py --
+# Specular (docs/specular.md): the pinned release on PyPI, checked by the
+# SHA-256 digest of its wheel (tag v1.7.1, commit c13474a3c2bc). The
+# installation and the work files of the targets without AI stay under
+# SPECULAR_HOME. Specular refuses to keep its runs inside the checkout: they
+# and the persistent baseline of `make specular-baseline` go to SPECULAR_STATE.
+SPECULAR_VERSION ?= 1.7.1
+SPECULAR_SHA256 ?= 391d246391417bd9e387ef87a2765bcb2ed050ddeef1eff10f1964db558707f5
+SPECULAR_HOME ?= $(CURDIR)/.cache/specular
+SPECULAR_STATE ?= $(abspath $(CURDIR)/../vmtier-specular)
+# Seeds of the simulation that `make specular-traces` records.
+SPECULAR_SEEDS ?= 3
+SPECULAR = $(PYTHON) scripts/specular.py --home "$(SPECULAR_HOME)" --state "$(SPECULAR_STATE)" \
+	--version $(SPECULAR_VERSION) --sha256 $(SPECULAR_SHA256) --java $(JAVA) --jar $(TLA_JAR) \
+	--tla-version $(TLA_VERSION) --tla-sha256 $(TLA_SHA256)
+# The commands that start coding agents run only with SPECULAR_AI=1;
+# SPECULAR_DRY_RUN=1 shows Specular's plan and starts none.
+SPECULAR_AI_FLAGS = $(if $(SPECULAR_AI),--ai) $(if $(SPECULAR_DRY_RUN),--dry-run)
 # An absolute path: go test runs in the package directory.
 VERIFY_ARTIFACTS ?= $(CURDIR)/.cache/verify
 override VERIFY_ARTIFACTS := $(abspath $(VERIFY_ARTIFACTS))
@@ -55,6 +72,8 @@ ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),
 export GOMAXPROCS GOCACHE
 .PHONY: bootstrap build ingress-gate test race vet stock vulncheck release-snapshot
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
+.PHONY: specular-doctor specular-install specular-model specular-traces specular-byom specular-run specular-baseline specular-diff specular-results
+.PHONY: test-specular test-specular-traces test-specular-mutants
 .PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-veil verify verify-traces verify-deep
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
@@ -199,6 +218,63 @@ verify-deep:
 	$(MAKE) test-dst DST_SEEDS=5000 DST_STEPS=120
 	$(MAKE) test-trace-validation TV_SEEDS=20
 	$(MAKE) test-mutation
+# Specular and the trace validation against the TLA+ model
+# (docs/specular.md). None of the targets down to specular-byom uses an AI
+# or costs anything.
+# What is installed, and what each kind of command needs.
+specular-doctor:
+	$(SPECULAR) doctor
+# The pinned Specular release, into SPECULAR_HOME. SPECULAR_TOOLS=1 also
+# prepares Specular's own tools (Maven, network); no agent is contacted.
+specular-install:
+	$(SPECULAR) install $(if $(SPECULAR_TOOLS),--tools)
+# TLC over the derived module spec/specular/VmtierPublicationImpl.tla: every
+# configuration must end as its first line expects. Needs Java 11 or later.
+specular-model:
+	$(SPECULAR) model
+# The check that needs Java only: the derived module, then every kept trace
+# of testdata against spec/VmtierPublication.tla (each must be accepted),
+# then the same traces with a defect written into them (each must be
+# rejected).
+test-specular: specular-model
+	$(SPECULAR) check internal/archive/testdata/lifecycle --report "$(VERIFY_ARTIFACTS)/specular-kept.json"
+	$(SPECULAR) controls internal/archive/testdata/lifecycle
+# Record SPECULAR_SEEDS seeds of the simulated runs of the code, as
+# `make test-trace-validation` does (Go, and PostgreSQL for the lease).
+specular-traces:
+	rm -rf "$(VERIFY_ARTIFACTS)/specular-traces"
+	VMTIER_DST_SEEDS=$(SPECULAR_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) \
+		VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/specular-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
+		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart|Lease)?$$' ./internal/archive
+# Trace validation against the TLA+ model: record runs of the code and ask
+# TLC whether spec/VmtierPublication.tla has a behavior for each.
+test-specular-traces: specular-traces
+	$(SPECULAR) check "$(VERIFY_ARTIFACTS)/specular-traces" --report "$(VERIFY_ARTIFACTS)/specular-traces.json"
+# The same check on the failing run of every deliberate defect of
+# specs/mutants.json: each must get the verdict of spec/specular/mutants.json.
+# MUTATION_SHARD=I/N selects every Nth mutant.
+test-specular-mutants:
+	$(WITH_POSTGRES) $(SPECULAR) mutants --go $(GO) --report "$(VERIFY_ARTIFACTS)/specular-mutants.json" \
+		$(if $(MUTATION_SHARD),--shard $(MUTATION_SHARD))
+# The directory that a Specular run takes as --byom: the canonical model,
+# the derived modules, and the recorded runs of `make specular-traces` when
+# there are any.
+specular-byom:
+	$(SPECULAR) byom $(wildcard $(VERIFY_ARTIFACTS)/specular-traces) internal/archive/testdata/lifecycle
+# The targets below start coding agents (Specular with Claude Code): they
+# need an agent login, can take hours and are billed. Each refuses to start
+# without SPECULAR_AI=1. One run, a persistent baseline, and the check of
+# the changes since the baseline.
+specular-run: specular-byom
+	$(SPECULAR) run $(SPECULAR_AI_FLAGS)
+specular-baseline: specular-byom
+	$(SPECULAR) baseline $(SPECULAR_AI_FLAGS)
+specular-diff:
+	$(SPECULAR) diff $(SPECULAR_AI_FLAGS)
+# The reports of the last Specular run, and whether its copy of the model
+# is weaker than the canonical one. No AI.
+specular-results:
+	$(SPECULAR) results
 # Lean proofs of the timing contract in spec/lean. Needs elan on PATH, which
 # installs the toolchain that spec/lean/lean-toolchain pins.
 test-lean:
