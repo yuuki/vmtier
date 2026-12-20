@@ -7,10 +7,10 @@ The repository's existing Apache-2.0 `LICENSE` is preserved. vmtier is an indepe
 | Module | Pinned version | License / notice source |
 | --- | --- | --- |
 | `github.com/VictoriaMetrics/VictoriaMetrics` | `v1.156.0-cluster`, commit `02bcbd7e56a1d341b31dfb74d96d631e8df323f7` | [Apache-2.0 LICENSE](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/LICENSE), including Copyright 2019-2026 VictoriaMetrics, Inc. No root NOTICE file was present in the inspected archive. |
-| `github.com/aws/aws-sdk-go-v2` | `v1.48.0` | Generated `vendor/github.com/aws/aws-sdk-go-v2/LICENSE.txt` and `NOTICE.txt`, Apache-2.0; `internal/sync/singleflight/LICENSE`, BSD-3-Clause. |
-| `github.com/aws/aws-sdk-go-v2/credentials` | `v1.21.0` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |
-| `github.com/aws/aws-sdk-go-v2/service/s3` | `v1.114.10` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |
-| `github.com/aws/smithy-go` | `v1.28.9` | Generated `vendor/github.com/aws/smithy-go/LICENSE` and `NOTICE`, Apache-2.0; nested Go-derived `LICENSE` files, BSD-3-Clause. |
+| `github.com/aws/aws-sdk-go-v2` | `v1.49.1` | Generated `vendor/github.com/aws/aws-sdk-go-v2/LICENSE.txt` and `NOTICE.txt`, Apache-2.0; `internal/sync/singleflight/LICENSE`, BSD-3-Clause. |
+| `github.com/aws/aws-sdk-go-v2/credentials` | `v1.21.11` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |
+| `github.com/aws/aws-sdk-go-v2/service/s3` | `v1.118.1` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |
+| `github.com/aws/smithy-go` | `v1.29.0` | Generated `vendor/github.com/aws/smithy-go/LICENSE` and `NOTICE`, Apache-2.0; nested Go-derived `LICENSE` files, BSD-3-Clause. |
 | `github.com/klauspost/compress` | `v1.20.4` | Generated `vendor/github.com/klauspost/compress/LICENSE`, BSD-style three-clause terms; copyright notices include The Go Authors and Klaus Post. Subdirectories may contain additional licenses/notices, which are retained. |
 | `github.com/lib/pq` | `v1.12.3` | Generated `vendor/github.com/lib/pq/LICENSE`, MIT, Copyright (c) 2011-2013, 'pq' Contributors; Portions Copyright (c) 2011 Blake Mizerany. |
 | `github.com/mattn/go-sqlite3` | `v1.14.53` | Generated `vendor/github.com/mattn/go-sqlite3/LICENSE`, MIT, Copyright (c) 2014 Yasuhiro Matsumoto. The bundled SQLite 3.54.1 amalgamation retains its upstream copyright-disclaimer/blessing notices in `sqlite3-binding.c` and related headers; see [SQLite's copyright statement](https://www.sqlite.org/copyright.html). |
