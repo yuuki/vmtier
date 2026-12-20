@@ -57,6 +57,7 @@ archive objects.
 | Deterministic simulation (`make test-dst`) | code only | On each seed, the code kept the safety properties after every step, under the faults and crashes of that seed | That it keeps them on other schedules |
 | Trace validation (`make test-trace-validation`) | code to model | Each recorded run of the code is an execution of the model, state by state | That unrecorded runs are |
 | Crash test with a real process (`go test -run TestLifecycleProcessCrash`) | code only | After SIGKILL at each listed point, the catalog and the store open, the properties hold and recovery completes | Durability across a power loss |
+| Trace validation against TLA+ (`make test-specular`, `make test-specular-traces`) | code to model | Each recorded run of the code is a behavior of `spec/VmtierPublication.tla`, as far as the projection observes it ([specular.md](specular.md)) | That unrecorded runs are; anything about what the projection does not show |
 | Mutation testing (`make test-mutation`) | the checks themselves | Each listed defect makes a suite fail and name the expected property | That unlisted defects are detected |
 
 "Verified" in this repository means rows 1, 2, 4 and 5: a tool checked a
@@ -295,6 +296,9 @@ regression test.
 | `make test-quint QUINT_SPEC=lifecycle.qnt` | The model's checks | Node.js 20+, Java 17+ |
 | `make test-veil` | The inductive invariant | elan |
 | `make verify` | `test-properties`, `test-mbt`, `test-trace-validation`, `test-mutation` | all of the above but Java and elan |
+| `make test-specular` | The derived TLA+ module, the kept traces checked against `spec/VmtierPublication.tla`, and kept traces with a defect written into them, which must be rejected ([specular.md](specular.md)) | Java 11+ |
+| `make test-specular-traces` | The simulated runs of `SPECULAR_SEEDS` seeds, checked against `spec/VmtierPublication.tla` | Go, PostgreSQL, Java 11+ |
+| `make test-specular-mutants` | The failing run of every mutant, checked against `spec/VmtierPublication.tla`; each must get the verdict of `spec/specular/mutants.json` | Go, PostgreSQL, Java 11+ |
 | `make verify-deep` | The same with 1,000 traces per instance (333 for the two with multipart uploads), 5,000 seeds of 120 steps, 250 seeds on the S3 endpoint and 1,250 with the lease, and the runs of 20 seeds validated (46 runs: 40 on SQLite, 1 on the S3 endpoint, 5 with the lease) | the same |
 
 "PostgreSQL" in the last column: a database in `VMTIER_TEST_POSTGRES_DSN`, or
@@ -499,6 +503,23 @@ publication that always fails, and each half of the read back on its own. The
 test code was corrected and these are now mutants. The same review found
 defect classes that the path still cannot see; they are under
 [Limits](#limits).
+
+## The TLA+ model against the code
+
+`spec/VmtierPublication.tla` was compared with no execution of the code: the
+code runs against `specs/lifecycle.qnt`. Since
+[ADR 0031](adr/0031-specular-and-tla-trace-validation.md) the runs that the
+simulation records, and the kept traces, are also checked against the TLA+
+model: `scripts/specular_trace.py` projects each observed state onto the
+model's variables, and TLC searches for a behavior of the canonical `Next`
+that passes through them
+([`spec/specular`](../spec/specular/README.md)). The first runs found two
+steps of the code that the TLA+ model lacks (a collector that forgets a
+batch, and a replacement recorded after its sources were retired); they are
+in a derived module, with the canonical model unchanged. [specular.md](specular.md)
+has the commands, the results, the limits, and how a run of
+[Specular](https://github.com/specular-org/Specular) with coding agents
+starts from the same files.
 
 ## TLA+ configurations and their Quint counterparts
 
