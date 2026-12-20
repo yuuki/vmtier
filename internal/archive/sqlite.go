@@ -85,9 +85,14 @@ type archivePass struct {
 	tenants       map[string]bool
 	eligibleEnd   int64
 	generation    uint64
-	clock         func() time.Time
-	out           *Result
-	failures      []error
+	// stale is set by a failed attempt. Its publication may have committed
+	// although the reply was lost, and another process of the owner may have
+	// changed the generation, so the pass reads the generation again before
+	// its next attempt (AGENTS.md: after an ambiguous commit, reload first).
+	stale    bool
+	clock    func() time.Time
+	out      *Result
+	failures []error
 }
 
 func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int64, clock func() time.Time, out *Result) *archivePass {
@@ -133,6 +138,13 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	if end < start {
 		return false, errors.New("archive window overflows timestamp range")
 	}
+	if p.stale {
+		state, err := p.archiver.Catalog.Status(ctx)
+		if err != nil {
+			return false, errors.Join(append(p.failures, fmt.Errorf("reload catalog status after a failed attempt: %w", err))...)
+		}
+		p.generation, p.stale = state.Generation, false
+	}
 	// A timeout belongs to one stream, so a stalled source cannot repeatedly
 	// cancel the pass before unrelated streams get a chance to progress.
 	windowCtx, cancel := context.WithTimeout(ctx, p.windowTimeout)
@@ -152,6 +164,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 		slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", p.generation)
 	}
 	if err != nil {
+		p.stale = true
 		p.recordFailure(stream, key, start, end, err)
 		return errors.Is(err, catalog.ErrLeaseLost), nil
 	}
