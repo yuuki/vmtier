@@ -23,7 +23,7 @@
     },
     "github.com/aws/aws-sdk-go-v2": {
       "license": "Apache-2.0 AND BSD-3-Clause",
-      "notices_sha256": "8768678c7f57b48c8453be37989baf22581c32307ca72e8e870445327982d058"
+      "notices_sha256": "9673163c7fde42a8e59c5d5fe7aa4bf6496421d5a94f8b6e16bdc992f77212ed"
     },
     "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream": {
       "license": "Apache-2.0",
@@ -67,7 +67,7 @@
     },
     "github.com/aws/smithy-go": {
       "license": "Apache-2.0 AND BSD-3-Clause",
-      "notices_sha256": "a4171d1c1e12fe5807613890d4a549e287bfa3d94f5a8e12f46a73f328f4d9ef"
+      "notices_sha256": "3e6d32a45311d67306cd5342b3b8f683af42f45ab15538c6dbc79c6d4ec8f09a"
     },
     "github.com/cespare/xxhash/v2": {
       "license": "MIT",
