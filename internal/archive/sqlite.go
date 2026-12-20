@@ -67,7 +67,7 @@ func (a *Archiver) RunPass(ctx context.Context, now time.Time) (*Result, error) 
 		}
 		stop, err := pass.runStream(ctx, stream)
 		if err != nil {
-			return out, err
+			return out, errors.Join(append(pass.failures, err)...)
 		}
 		if stop {
 			break
@@ -85,6 +85,8 @@ type archivePass struct {
 	tenants       map[string]bool
 	eligibleEnd   int64
 	generation    uint64
+	reloadNeeded  bool
+	refreshed     map[string]catalog.StreamCoverage
 	clock         func() time.Time
 	out           *Result
 	failures      []error
@@ -117,9 +119,25 @@ func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int
 	}
 }
 
+// A failed publication may have committed. Refresh both the generation and
+// coverage before the next attempt, keeping the pass's original stream order.
+func (p *archivePass) reload(ctx context.Context) error {
+	state, err := p.archiver.Catalog.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("reload archive status: %w", err)
+	}
+	p.generation = state.Generation
+	p.refreshed = make(map[string]catalog.StreamCoverage, len(state.Coverage))
+	for _, stream := range state.Coverage {
+		p.refreshed[stream.Tenant+"\x00"+stream.SourceID] = stream
+	}
+	p.reloadNeeded = false
+	return nil
+}
+
 // runStream attempts one eligible stream. Per-stream failures are recorded in
 // p.failures; stop is true when the pass must stop (ErrLeaseLost), while a
-// non-nil fatalErr aborts the pass immediately without joining p.failures.
+// non-nil fatalErr aborts the pass immediately.
 func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCoverage) (stop bool, fatalErr error) {
 	source, known := p.sources[stream.SourceID]
 	if !known || !p.tenants[stream.Tenant] {
@@ -128,6 +146,21 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	key := stream.Tenant + "\x00" + stream.SourceID
 	if stream.End >= p.eligibleEnd || p.clock().Before(p.archiver.retryAfter[key]) {
 		return false, nil
+	}
+	if p.reloadNeeded {
+		if err := p.reload(ctx); err != nil {
+			return false, err
+		}
+	}
+	if p.refreshed != nil {
+		current, ok := p.refreshed[key]
+		if !ok {
+			return false, fmt.Errorf("missing coverage for tenant %s source %s after reload", stream.Tenant, stream.SourceID)
+		}
+		stream = current
+		if stream.End >= p.eligibleEnd {
+			return false, nil
+		}
 	}
 	start, end := stream.End, stream.End+p.cfg.Window.Milliseconds()
 	if end < start {
@@ -153,6 +186,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	}
 	if err != nil {
 		p.recordFailure(stream, key, start, end, err)
+		p.reloadNeeded = true
 		return errors.Is(err, catalog.ErrLeaseLost), nil
 	}
 	return false, nil
