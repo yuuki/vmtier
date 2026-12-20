@@ -70,6 +70,8 @@ For a run with agents, in addition:
 make specular-install                  # specular-cli 1.7.1 from PyPI, checked by SHA-256
 make specular-install SPECULAR_TOOLS=1 # Specular's own tools: Maven, GitHub, Maven Central
 claude                                 # log the agent in once (Claude Code is Specular's default agent)
+SPECULAR_HOME=../vmtier-specular/home .cache/specular/venv/bin/specular setup
+                                       # once, interactive: links Specular's skills and MCP servers into the agent's profile
 ```
 
 Versions are pinned in the `Makefile`:
@@ -320,13 +322,16 @@ counterpart in the TLA+ model, all without a known defect:
 
 ### Not done, and limits
 
-- **No Specular run with agents.** The pinned release was installed, and
-  `make specular-run`, `specular-baseline` and `specular-diff` were run with
-  `SPECULAR_DRY_RUN=1`: Specular accepted the BYOM directory, the guidance
-  and the target, and planned the phases with the analysis skipped. A real
-  run needs an agent login, runs agents without permission prompts and is
-  billed, so it is left to a person who starts it on purpose. Specular's
-  own tools (`specular setup --tools-only`) were not installed either.
+- **No Specular run with agents.** The pinned release and its own tools
+  were installed (`make specular-install SPECULAR_TOOLS=1` ended with
+  "Specular tools are ready"), and `make specular-run`, `specular-baseline`
+  and `specular-diff` were run with `SPECULAR_DRY_RUN=1`: Specular accepted
+  the BYOM directory, the guidance and the target, and planned the phases
+  with the analysis skipped. The agent integration (`specular setup`, which
+  links Specular's skills and MCP servers into the agent's profile) was not
+  made, and no agent was started. A real run needs an agent login, runs
+  agents without permission prompts and is billed, so it is left to a
+  person who starts it on purpose.
 - **The lease with the collector, retention, multipart uploads or backfill.**
   The simulation with the lease has none of them (the PostgreSQL ledger
   uses the database clock, which the tests do not control), so no recorded
