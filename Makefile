@@ -29,6 +29,11 @@ MBT_REPLACE_STEPS ?= 60
 # The instances with multipart uploads: every attempt of a replayed trace
 # uploads about 6 MB, so they are sampled a third as often.
 MBT_MULTIPART_TRACES ?= $(shell expr $(MBT_TRACES) / 3)
+# The heap of the Node.js process that samples the traces, in MB. Quint keeps
+# every sampled trace in memory until the run ends: with MBT_TRACES=1000,
+# lifecycle_replace needs about 5 GB, more than the default limit of Node.js
+# on a 16 GB machine (about 4 GB). The limit changes no trace.
+MBT_NODE_HEAP ?= 12288
 DST_SEEDS ?= 400
 DST_BASE ?= 1
 DST_STEPS ?= 60
@@ -157,19 +162,19 @@ properties:
 test-mbt:
 	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
 	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
-		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	@set -e; for main in lifecycle_compact lifecycle_backfill lifecycle_replace; do \
-		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	@set -e; for main in lifecycle_lease lifecycle_lease_compact; do \
-		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
+		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	@set -e; for main in lifecycle_multipart lifecycle_multipart_compact; do \
-		$(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) \
+		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) \
 			--samples $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
