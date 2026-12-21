@@ -20,6 +20,35 @@ const (
 // metricFamilies lists every metric that /metrics can write. A sample whose
 // name is missing here is written without metadata, and the tests fail.
 var metricFamilies = map[string]metricFamily{
+	// Optional persistent index cache (capacity_metrics.go).
+	"vmtier_disk_cache_stalled":                  {gauge, "Whether the current recovery attempt has made no batch progress for 30 seconds."},
+	"vmtier_disk_cache_frozen":                   {gauge, "Whether the disk cache has stopped writes to protect capacity accounting."},
+	"vmtier_disk_cache_active":                   {gauge, "Whether the disk cache is accepting normal requests."},
+	"vmtier_disk_cache_jobs":                     {gauge, "Disk cache reads and fills holding worker slots."},
+	"vmtier_disk_cache_fills":                    {gauge, "Disk cache fills holding worker slots."},
+	"vmtier_disk_cache_entries":                  {gauge, "Index files tracked by the disk cache."},
+	"vmtier_disk_cache_buffer_bytes":             {gauge, "Bytes reserved for disk cache worker buffers."},
+	"vmtier_disk_cache_used_bytes":               {gauge, "Space charged to tracked index files in bytes."},
+	"vmtier_disk_cache_reserved_bytes":           {gauge, "Space reserved for pending index files in bytes."},
+	"vmtier_disk_cache_limit_bytes":              {gauge, "Configured disk cache capacity in bytes."},
+	"vmtier_disk_cache_recovery_seconds":         {gauge, "Elapsed time of the current or most recent disk cache recovery attempt."},
+	"vmtier_disk_cache_recovery_batches_total":   {counter, "Directory batches processed during disk cache recovery."},
+	"vmtier_disk_cache_wait_seconds_total":       {counter, "Time spent waiting for disk index probes."},
+	"vmtier_disk_cache_hits_total":               {counter, "Verified disk indexes accepted by a query."},
+	"vmtier_disk_cache_misses_total":             {counter, "Disk index lookups that missed or finished without an accepted result."},
+	"vmtier_disk_cache_bypasses_total":           {counter, "Disk index probes skipped before admission."},
+	"vmtier_disk_cache_timeouts_total":           {counter, "Disk probes and trial fills that reached their time limit."},
+	"vmtier_disk_cache_budget_exhaustions_total": {counter, "Disk probes skipped or ended because a query exhausted its wait budget."},
+	"vmtier_disk_cache_dropped_fills_total":      {counter, "Disk cache fills skipped or reported unsuccessful."},
+	"vmtier_disk_cache_io_errors_total":          {counter, "Errors during disk cache initialization or I/O."},
+	"vmtier_disk_cache_corruptions_total":        {counter, "Corrupt disk index results observed by the cache manager."},
+	"vmtier_disk_cache_evictions_total":          {counter, "Index files evicted from the disk cache."},
+	"vmtier_disk_cache_read_bytes_total":         {counter, "Bytes supplied by accepted disk index hits."},
+	"vmtier_disk_cache_written_bytes_total":      {counter, "Bytes reported by successful disk index fills."},
+	"vmtier_disk_cache_trials_total":             {counter, "Disk cache trials admitted after cooldown."},
+	"vmtier_disk_cache_recoveries_total":         {counter, "Successful trials that restored disk cache admission."},
+	"vmtier_disk_cache_retries_total":            {counter, "Disk cache initialization retries."},
+
 	// Gateway queries (main.go).
 	"vmtier_query_requests_total":                 {counter, "Calls of all supported vmselect RPCs (search and metadata) that the gateway received."},
 	"vmtier_query_errors_total":                   {counter, "Calls of all supported vmselect RPCs that failed before the gateway returned their result."},

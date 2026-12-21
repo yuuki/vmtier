@@ -200,21 +200,21 @@ func writeDiskCacheMetrics(w io.Writer, reader *cold.Reader) {
 		name  string
 		value uint64
 	}{
-		{"hits", d.Hits},
-		{"misses", d.Misses},
-		{"bypasses", d.Bypasses},
-		{"timeouts", d.Timeouts},
-		{"budget_exhaustions", d.Exhausted},
-		{"dropped_fills", d.Dropped},
-		{"io_errors", d.Errors},
-		{"corruptions", d.Corruptions},
-		{"evictions", d.Evictions},
-		{"read_bytes", d.ReadBytes},
-		{"written_bytes", d.WrittenBytes},
-		{"trials", d.Trials},
-		{"recoveries", d.Recoveries},
-		{"retries", d.Retries},
+		{"vmtier_disk_cache_hits_total", d.Hits},
+		{"vmtier_disk_cache_misses_total", d.Misses},
+		{"vmtier_disk_cache_bypasses_total", d.Bypasses},
+		{"vmtier_disk_cache_timeouts_total", d.Timeouts},
+		{"vmtier_disk_cache_budget_exhaustions_total", d.Exhausted},
+		{"vmtier_disk_cache_dropped_fills_total", d.Dropped},
+		{"vmtier_disk_cache_io_errors_total", d.Errors},
+		{"vmtier_disk_cache_corruptions_total", d.Corruptions},
+		{"vmtier_disk_cache_evictions_total", d.Evictions},
+		{"vmtier_disk_cache_read_bytes_total", d.ReadBytes},
+		{"vmtier_disk_cache_written_bytes_total", d.WrittenBytes},
+		{"vmtier_disk_cache_trials_total", d.Trials},
+		{"vmtier_disk_cache_recoveries_total", d.Recoveries},
+		{"vmtier_disk_cache_retries_total", d.Retries},
 	} {
-		fmt.Fprintf(w, "vmtier_disk_cache_%s_total %d\n", c.name, c.value)
+		fmt.Fprintf(w, "%s %d\n", c.name, c.value)
 	}
 }

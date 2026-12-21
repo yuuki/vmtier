@@ -208,29 +208,9 @@ func (r *Reader) cachedBytes(ctx context.Context, key string, offset, length int
 				return data, nil
 			}
 		}
-		var data []byte
-		var err error
-		if length < 0 && maxBytes > 0 {
-			data, err = objectstore.GetAtMost(readCtx, r.Store, key, maxBytes)
-		} else if length < 0 {
-			data, err = r.Store.Get(readCtx, key)
-		} else {
-			data, err = r.Store.GetRange(readCtx, key, offset, length)
-		}
+		data, err := r.readVerifiedObject(readCtx, key, offset, length, sum, maxBytes)
 		if err != nil {
-			// The range and the bound come from recorded sizes, so an object
-			// of another size is corrupt; a read under the general object
-			// limit only is not.
-			if (length >= 0 || maxBytes > 0) && errors.Is(err, objectstore.ErrSizeMismatch) {
-				r.CorruptReads.Add(1)
-			}
 			return nil, err
-		}
-		if length >= 0 && int64(len(data)) != length {
-			return nil, r.corrupt("Range GET length differs from directory")
-		}
-		if pack.Sum(data) != sum {
-			return nil, r.corrupt("immutable object checksum mismatch")
 		}
 		if err := readCtx.Err(); err != nil {
 			return nil, err
@@ -244,6 +224,34 @@ func (r *Reader) cachedBytes(ctx context.Context, key string, offset, length int
 		r.cachePut(ck, data)
 		return data, nil
 	})
+}
+
+func (r *Reader) readVerifiedObject(readCtx context.Context, key string, offset, length int64, sum string, maxBytes int64) ([]byte, error) {
+	var data []byte
+	var err error
+	if length < 0 && maxBytes > 0 {
+		data, err = objectstore.GetAtMost(readCtx, r.Store, key, maxBytes)
+	} else if length < 0 {
+		data, err = r.Store.Get(readCtx, key)
+	} else {
+		data, err = r.Store.GetRange(readCtx, key, offset, length)
+	}
+	if err != nil {
+		// The range and the bound come from recorded sizes, so an object
+		// of another size is corrupt; a read under the general object
+		// limit only is not.
+		if (length >= 0 || maxBytes > 0) && errors.Is(err, objectstore.ErrSizeMismatch) {
+			r.CorruptReads.Add(1)
+		}
+		return nil, err
+	}
+	if length >= 0 && int64(len(data)) != length {
+		return nil, r.corrupt("Range GET length differs from directory")
+	}
+	if pack.Sum(data) != sum {
+		return nil, r.corrupt("immutable object checksum mismatch")
+	}
+	return data, nil
 }
 func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage.MetricBlock, error) {
 	a, p, e := gateway.Tenant(sq)

@@ -181,6 +181,7 @@ func checkActiveDiskCache(t *testing.T, client *http.Client, address string, d *
 			body, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if err == nil && resp.StatusCode == http.StatusOK && strings.Contains(string(body), "vmtier_disk_cache_active 1\n") {
+				checkExposition(t, string(body))
 				if second, err := indexdisk.Open(t.Context(), d.Dir, d.MaxBytes, d.MaxEntries); err == nil {
 					second.Close()
 					t.Fatal("service did not own disk cache")
@@ -243,6 +244,7 @@ func testServeShutdown(t *testing.T, d *indexdisk.Config) {
 	}
 	if d != nil {
 		checkActiveDiskCache(t, client, address, d)
+		client.CloseIdleConnections()
 	}
 	if second, err := catalog.OpenSQLite(context.Background(), c.Catalog.Path, c.Catalog.ID); err == nil {
 		second.Close()
