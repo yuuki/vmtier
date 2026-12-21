@@ -1,4 +1,4 @@
-# ADR 0032: Optional persistent Cold index cache
+# ADR 0034: Optional persistent Cold index cache
 
 ## Status
 

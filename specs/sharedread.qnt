@@ -442,7 +442,7 @@ module sharedread_ctx_checked_once {
   ).*
 }
 
-// ADR 0032. Refine one flight's complete step with a two-tick probe,
+// ADR 0034. Refine one flight's complete step with a two-tick probe,
 // one optional late waiter with no remaining budget and one disk slot.
 // Source handoff does not release a detached worker's slot. A trial
 // becomes eligible after cooldown. Time abstracts scheduler delays.

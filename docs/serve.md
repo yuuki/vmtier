@@ -562,4 +562,4 @@ cleaning its cache and restart after resolving the cause.
 Retired index files can retain sensitive labels indefinitely even though
 they are no longer selectable. Stop every replica before disposing of its
 dedicated cache. Leave caching disabled if deletion deadlines require a
-guaranteed physical purge. See [ADR 0032](adr/0032-persistent-cold-read-cache.md).
+guaranteed physical purge. See [ADR 0034](adr/0034-persistent-cold-read-cache.md).

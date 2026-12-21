@@ -957,7 +957,7 @@ module coldread_no_checksum {
   ).*
 }
 
-// ADR 0032. One persistent slot and two successive index identities.
+// ADR 0034. One persistent slot and two successive index identities.
 // The plan abstracts a successful catalog selection. A late fill can
 // publish the old key after replacement. 0 means absent, 3 is corruption.
 module diskindex_impl {
