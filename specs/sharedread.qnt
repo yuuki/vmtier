@@ -447,12 +447,12 @@ module sharedread_ctx_checked_once {
 // Source handoff does not release a detached worker's slot. A trial
 // becomes eligible after cooldown. Time abstracts scheduler delays.
 module indexprobe_impl {
-  var p: { phase: str, budget: int, follower: bool, worker: bool,
+  var p: { phase: str, budget: int, follower: bool, worker: bool, pending: bool,
            overrun: bool, reserved: bool, cooldown: bool, source: bool, hit: bool }
 
-  action init = p' = {phase:"probe", budget:2, follower:false, worker:true,
+  action init = p' = {phase:"probe", budget:2, follower:false, worker:true, pending:false,
                       overrun:false, reserved:true, cooldown:false, source:false, hit:false}
-  action transition(keepSlot: bool, respectBudget: bool, ignoreLate: bool): bool = any {
+  action transition(keepSlot: bool, respectBudget: bool, ignoreLate: bool, holdResult: bool, checkExpiry: bool): bool = any {
     all { p.phase == "probe", not(p.follower), p' = p.with("follower", true) },
     all { p.phase == "probe", p.follower, p' = p.with("follower", false) },
     all { p.phase == "probe", p.budget > 0, not(p.follower) or not(respectBudget),
@@ -461,13 +461,23 @@ module indexprobe_impl {
           p' = p.with("phase","fallback").with("source",true).with("reserved",keepSlot) },
     all { p.phase == "probe", p' = p.with("phase","fallback").with("source",true)
           .with("reserved",keepSlot).with("cooldown",true) },
-    all { p.worker, p' = p.with("worker",false).with("reserved",false)
-          .with("hit",not(p.source) or not(ignoreLate)).with("phase","done") },
-    all { p.cooldown, not(p.worker), p' = p.with("cooldown",false).with("phase","trial") },
+    // The send precedes the leader's decision. A waiter can join in between.
+    all { p.worker, p' = p.with("worker",false).with("pending",true)
+          .with("reserved",p.reserved and holdResult) },
+    all { p.pending,
+          val expired = p.budget == 0 or p.follower
+          val accepted = if (p.source) not(ignoreLate) else not(expired and checkExpiry)
+          p' = p.with("pending",false).with("reserved",false)
+                .with("hit",accepted).with("phase","done") },
+    all { p.cooldown, not(p.worker), not(p.pending), p' = p.with("cooldown",false).with("phase","trial") },
     p' = p,
   }
-  action step = transition(true,true,true)
-  val ProbeIsolation = not(p.overrun) and (p.worker implies p.reserved) and not(p.source and p.hit)
+  action step = transition(true,true,true,true,true)
+  val ProbeIsolation = and {
+    not(p.overrun),
+    (p.worker or p.pending) implies p.reserved,
+    p.hit implies (not(p.source) and p.budget > 0 and not(p.follower)),
+  }
   val NeverTrial = p.phase != "trial"
 }
 
@@ -475,18 +485,32 @@ module indexprobe_release_early {
   import indexprobe_impl.init
   import indexprobe_impl.transition
   import indexprobe_impl.ProbeIsolation
-  action step = transition(false,true,true)
+  action step = transition(false,true,true,true,true)
 }
 module indexprobe_accept_late {
   import indexprobe_impl.init
   import indexprobe_impl.transition
   import indexprobe_impl.ProbeIsolation
-  action step = transition(true,true,false)
+  action step = transition(true,true,false,true,true)
 }
 
 module indexprobe_wait_over_budget {
   import indexprobe_impl.init
   import indexprobe_impl.transition
   import indexprobe_impl.ProbeIsolation
-  action step = transition(true,false,true)
+  action step = transition(true,false,true,true,true)
+}
+
+module indexprobe_release_on_send {
+  import indexprobe_impl.init
+  import indexprobe_impl.transition
+  import indexprobe_impl.ProbeIsolation
+  action step = transition(true,true,true,false,true)
+}
+
+module indexprobe_expired_hit {
+  import indexprobe_impl.init
+  import indexprobe_impl.transition
+  import indexprobe_impl.ProbeIsolation
+  action step = transition(true,true,true,true,false)
 }

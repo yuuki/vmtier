@@ -916,7 +916,7 @@
    "id": "S-CACHE-3",
    "name": "ProbeIsolation",
    "class": "invariant",
-   "statement": "A zero-budget waiter permits no further disk wait. A detached probe retains its reservation and cannot supply a hit after source handoff.",
+   "statement": "A zero-budget waiter permits no further disk wait or hit. The worker and any pending result retain their reservation through handoff. A detached probe cannot supply a hit after source handoff.",
    "formal": [
     {
      "tool": "quint",

@@ -379,7 +379,7 @@ Even after restart, a disk hit supplies only verified bytes for an index selecte
 
 ### S-CACHE-3 ProbeIsolation
 
-A zero-budget waiter permits no further disk wait. A detached probe retains its reservation and cannot supply a hit after source handoff.
+A zero-budget waiter permits no further disk wait or hit. The worker and any pending result retain their reservation through handoff. A detached probe cannot supply a hit after source handoff.
 
 - Status: **checked**
 - Formal statement: `ProbeIsolation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)

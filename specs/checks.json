@@ -1,6 +1,8 @@
 {
   "defaults": { "backends": ["tlc"], "steps": 10, "simulateSteps": 40 },
   "checks": [
+    { "spec": "sharedread.qnt", "main": "indexprobe_release_on_send", "property": "ProbeIsolation", "expect": "violation" },
+    { "spec": "sharedread.qnt", "main": "indexprobe_expired_hit", "property": "ProbeIsolation", "expect": "violation" },
     { "spec": "sharedread.qnt", "main": "indexprobe_impl", "property": "ProbeIsolation", "expect": "pass" },
     { "spec": "sharedread.qnt", "main": "indexprobe_impl", "property": "NeverTrial", "expect": "reachable" },
     { "spec": "sharedread.qnt", "main": "indexprobe_accept_late", "property": "ProbeIsolation", "expect": "violation" },
