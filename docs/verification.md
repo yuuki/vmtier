@@ -680,17 +680,46 @@ The cost of a check decides where it runs. The measured times are under
 | --- | --- | --- |
 | Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `go-tests` |
 | | Static analysis | `lint`; the `security` workflow |
-| | Model checking of every Quint model and the TLA+ model; Lean proofs | `quint`, `tla`, `lean` |
+| | Lean proofs of the timing contract | `lean` |
+| | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs. The runner starts a temporary PostgreSQL server from its installation or a container | `verify` |
+| A pull request or push that changes their inputs | Model checking of the changed Quint models and of the TLA+ model | `quint`, `tla` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |
-| | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs, all mutants. Each runner starts a temporary PostgreSQL server from its installation or a container | `verify` and both `mutation` jobs |
-| Weekly, and on demand | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
+| | All mutants. Each runner starts a temporary PostgreSQL server from its installation or a container | both `mutation` jobs |
+| Weekly, and on demand | Every Quint model, the TLA+ model and the inductive invariant, whatever changed | `quint`, `tla`, `veil` |
+| | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
 
+A model check reads only its model, its runner and the pinned tools, so a
+change to other files gives the same result again. On a pull request or a
+push, the `changes` job runs `scripts/ci_changes.py` on the changed files and
+selects the jobs that they can affect
+([ADR 0032](adr/0032-ci-jobs-by-changed-inputs.md)):
+
+| Job | Runs when one of these changes |
+| --- | --- |
+| `tla` | `spec/*.tla`, `spec/*.cfg`, `scripts/tlc.py` |
+| `quint`, one model | that model's `specs/*.qnt`; for `lifecycle.qnt` also the kept traces in `internal/archive/testdata/lifecycle/` |
+| `quint`, every model | `specs/checks.json`, `specs/package.json`, `specs/package-lock.json`, `scripts/quint.py`, `scripts/shard.py`, `scripts/spectrace.py`, a `.qnt` file that the matrix does not name |
+| `veil` | `spec/veil/` |
+| `mutation` | any file except documentation (`docs/`, `*.md`), `spec/`, `specs/*.qnt` and `specs/checks.json` |
+| all of them | `.github/workflows/ci.yml`, `Makefile`, `scripts/ci_changes.py` |
+
+Every job is selected on the weekly run, on a run on demand, for a tag or a
+new branch, and when the changed files cannot be determined. A job that is
+not selected is skipped. `Model and mutant checks` gives one result for
+these jobs: it fails when the selection or a selected job did not pass. No
+job checks that a change to the code comes with the change to the model that
+`AGENTS.md` asks for; the model checks never did, because they do not read
+the code. `verify` and the kept traces in `go-tests` compare the life-cycle
+model with the code on every pull request. A failure that comes from
+outside the repository (a download of a pinned tool, a runner image) now
+shows on the weekly run or on the next change to a model.
+
 On pull requests and pushes, `make verify-traces` runs the registry, model
 traces and trace validation in parallel with two jobs running
-`make test-mutation`. Each mutation job checks the unchanged code first.
+`make test-mutation`. Each mutation job checks the unchanged code first, when the mutants are selected.
 The two reports are in `verification-mutation-1` and `verification-mutation-2`.
 The scheduled and manual runs keep the full mutation report in `verification`.
 
@@ -755,11 +784,13 @@ The checks only bind a change when the change cannot switch them off. These
 are repository settings, which this page can only recommend:
 
 - Protect `main`: require a pull request, and require the status checks
-  `lint`, `fuzz`, `tla`, `quint` (all models and shards), `lean`, `veil`, `verify`,
-  `mutation` (both shards), `Go and E2E checks`
-  and `release-check` to pass on the merge commit.
+  `lint`, `fuzz`, `lean`, `verify`, `Model and mutant checks`,
+  `Go and E2E checks` and `release-check` to pass on the merge commit.
+  `Model and mutant checks` stands for `tla`, `quint`, `veil` and
+  `mutation`: do not require those by name, because a job that is not
+  selected reports no result under the name of its matrix entry.
 - Require review by a code owner for `.github/workflows/`, `Makefile`,
-  `specs/`, `spec/`, `scripts/quint.py`, `scripts/tlc.py`,
+  `specs/`, `spec/`, `scripts/ci_changes.py`, `scripts/quint.py`, `scripts/tlc.py`,
   `scripts/spectrace.py`, `scripts/mutate.py`, `scripts/properties.py`,
   `internal/simtest/` and `internal/archive/lifecycle_*_test.go`
   (a `CODEOWNERS` file). A change that weakens a check then needs a person
