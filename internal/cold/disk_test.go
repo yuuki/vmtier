@@ -1,12 +1,14 @@
 package cold
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/pack"
 )
@@ -117,5 +119,69 @@ func TestBinaryDiskIndexOutage(t *testing.T) {
 	}
 	if f.reader.Disk.Stats().Hits != 2 {
 		t.Fatal(f.reader.Disk.Stats())
+	}
+}
+
+// Replace the selected window after the catalog transaction has ended but
+// before the reader can probe disk. No sleep or filesystem race is needed.
+type replaceAfterSelect struct {
+	*catalog.SQLite
+	replacement catalog.Backfill
+}
+
+func (r replaceAfterSelect) Select(ctx context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := r.SQLite.Select(ctx, sel)
+	if err == nil {
+		_, err = r.SQLite.BackfillWindow(ctx, r.replacement)
+	}
+	return plan, err
+}
+
+func TestDiskIndexInFlightBackfill(t *testing.T) {
+	for name, encoding := range map[string]pack.IndexEncoding{"binary": pack.IndexEncodingBinary, "json": pack.IndexEncodingJSON} {
+		t.Run(name, func(t *testing.T) {
+			f := unpublishedFixture(t, longAge)
+			r := f.reader
+			r.CacheBytes = 0
+			makeRef := func(ts ...int64) catalog.PackRef {
+				idx, data := buildPack(t, pack.Tenant{AccountID: 1, ProjectID: 2}, 0, []seriesFixture{{labels: map[string]string{"__name__": "cold"}, ts: ts}})
+				return putEncodedPack(t, f.blobs, "1:2", idx, data, encoding)
+			}
+			old := makeRef(10, 20)
+			publish(t, f.db, "1:2", "hot", 0, old)
+			_, start := diskFixture(t, f)
+			start()
+			search := func(want ...float64) {
+				t.Helper()
+				blocks, err := r.Search(t.Context(), query())
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertValues(t, blocks, want...)
+				waitDisk(t, r.Disk)
+			}
+			search(10, 20)
+			status, err := f.db.Status(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest, err := catalog.PublicationDigest(status.Contract, catalog.Publication{Tenant: "1:2", SourceID: "hot", Start: 0, End: 100, Packs: []catalog.PackRef{old}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := makeRef(10, 20, 99)
+			recordPending(t, f.db, "1:2", next)
+			r.Repository = replaceAfterSelect{f.db, catalog.Backfill{Tenant: "1:2", SourceID: "hot", Start: 0, End: 100, ExpectedDigest: digest, Packs: []catalog.PackRef{next}}}
+			search(10, 20)
+			if r.Disk.Stats().Hits != 1 {
+				t.Fatal("old plan did not hit the old index")
+			}
+			r.Repository = f.db
+			search(10, 20, 99)
+			search(10, 20, 99)
+			if s := r.Disk.Stats(); s.Hits != 2 || s.Entries != 2 {
+				t.Fatal(s)
+			}
+		})
 	}
 }

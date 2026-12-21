@@ -637,6 +637,32 @@ replaces the other.
 binary during an export and restart it; they need the stock VM build and run
 in the `e2e` CI matrix.
 
+### Persistent index differential tests
+
+After `make build stock`, run these additional SQLite cases with empty work
+directories. The S3 cases use the Moto version in `scripts/requirements-e2e.txt`.
+
+```sh
+python3 scripts/e2e_serve.py --disk-cache --backend local --workdir .cache/disk-local
+python3 scripts/e2e_serve.py --disk-cache --backend s3 --replicas 2 --pack-max-blocks 4 --workdir .cache/disk-binary
+python3 scripts/e2e_serve.py --disk-cache --backend s3 --replicas 2 --pack-max-blocks 4 --index-encoding json --workdir .cache/disk-json
+```
+
+The service report separates the first read after restart from the repeat.
+With RAM disabled, both must hit disk, issue no full GET and read cold blocks
+by range. The outage cases check a warm response, a selector answered by
+indexes alone, an unavailable block and a missing index. The fixture moves
+one file out of the disposable cache during the outage. It also tracks
+superseded indexes across compaction and backfill. The Go test
+`TestDiskIndexInFlightBackfill` replaces a selected window before the disk
+probe. `TestPersistentIndexReader` checks refusal after catalog closure.
+
+Count the three reported query phases separately from metadata measurements
+and the two full Cold exports after backfill. These are comparisons across
+configurations, including Hot queries. The stock recovery and normalization
+suites use their own configurations. These runs do not measure SSD performance
+or exercise natural retention expiry.
+
 ### What the simulation does not control
 
 - **Schedule points are the calls** on the catalog and the store. Code between

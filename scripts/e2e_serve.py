@@ -7,6 +7,7 @@ injection are local to --workdir; no production VM or real S3 service is used.
 import argparse
 import contextlib
 import datetime
+import hashlib
 import http.server
 import json
 import os
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 
 from blob_outage import assert_running_blob_failure, unavailable_blobs
 # expressions and provenance are also re-exported for sibling harnesses (e.g. qualify_workload.py).
@@ -56,6 +58,8 @@ from e2e_common import (
 from s3_compat_proxy import S3CompatibilityProxy
 
 RANGE_KEY = 'vmtier_object_range_requests_total'
+GET_KEY = 'vmtier_object_get_requests_total'
+HIT_KEY = 'vmtier_disk_cache_hits_total'
 BYTE_KEY = 'vmtier_object_download_bytes_total'
 
 
@@ -144,11 +148,14 @@ def pending_retired_keys(path):
         return {row[0] for row in db.execute("SELECT object_key FROM pending_objects WHERE state='retired'")}
 
 
-def assert_http_failure(fn, context, status=None):
+def assert_http_failure(fn, context, status=None, *, marker=None):
     try:
         fn()
     except urllib.error.HTTPError as error:
         assert error.code >= 400
+        if marker is not None:
+            body = error.read().decode()
+            assert (error.code == 422 or 500 <= error.code < 600) and marker in body, (context, body)
         if status is not None:
             assert error.code == status, f'{context}: expected HTTP {status}, got {error.code}'
     else:
@@ -191,6 +198,34 @@ def start_tiered_select(processes, name, port, nodes, labels_api_duration='30s')
     return start_select(processes, name, port, nodes, labels_api_duration=labels_api_duration)
 
 
+def raw_samples(port, tenant, start, end):
+    """Compare every sample in [start, end) independently of export chunking."""
+    params = urllib.parse.urlencode({'match[]': '{__name__!=""}', 'start': start / 1000, 'end': (end - 1) / 1000})
+    body = request(f'http://127.0.0.1:{port}/select/{tenant}/prometheus/api/v1/export?{params}')
+    rows = []
+    for line in body.splitlines():
+        item = json.loads(line)
+        labels = json.dumps(item['metric'], sort_keys=True)
+        assert len(item['timestamps']) == len(item['values'])
+        rows.extend((labels, t, json.dumps(v)) for t, v in zip(item['timestamps'], item['values']))
+    assert rows, f'empty export for {tenant}'
+    return sorted(rows)
+
+
+def disk_delta(before, after):
+    return {key: after[key] - before[key] for key in (HIT_KEY, GET_KEY, RANGE_KEY)}
+
+
+def check_disk_read(before, after):
+    delta = disk_delta(before, after)
+    assert delta[HIT_KEY] > 0 and delta[GET_KEY] == 0 and delta[RANGE_KEY] > 0, delta
+    return delta
+
+
+def cache_manifest(directory):
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.glob('idx-*')}
+
+
 class _ServeE2ERunner:
     def __init__(self, work, args):
         self.work = work.resolve()
@@ -221,9 +256,40 @@ class _ServeE2ERunner:
         process = self.procs.start(label, self.serve_command(), f'http://127.0.0.1:{self.http_port}/health', self.env)
         if ready:
             wait_ready(process, self.http_port, self.work)
+        if self.args.disk_cache:
+            self.stage = label
+            self.disk_stages[label] = {'initial_entries': self._settled_cache()['vmtier_disk_cache_entries']}
         return process
 
+    def _settled_cache(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            stats = metrics(self.http_port)
+            if stats['vmtier_disk_cache_active'] == 1 and stats['vmtier_disk_cache_jobs'] == 0:
+                return stats
+            time.sleep(.05)
+        raise AssertionError(f'disk cache did not settle in {self.stage}')
+
+    def _check_stale_indexes(self, previous, superseded):
+        # Superseded objects are gone. Keep their actual cache files across
+        # replacement so a stale hit cannot be hidden by an empty cache.
+        digests = {p['index_sha256'] for p in previous['packs'] if p['index_key'] in superseded}
+        before = cache_manifest(self.indexes)
+        stale = {name: digest for name, digest in before.items() if digest in digests}
+        assert stale, 'no superseded index in cache'
+        return stale
+
+    def _verify_updated_cache(self, stale):
+        stats = self._settled_cache()
+        after = cache_manifest(self.indexes)
+        assert stale.items() <= after.items(), 'superseded files disappeared'
+        assert stats[HIT_KEY] > 0, 'no disk hit after replacement'
+        self.disk_stages[self.stage]['stale_files'] = stale
+
     def stop_service(self, process):
+        if self.args.disk_cache:
+            self.disk_stages[self.stage].update({k: v for k, v in self._settled_cache().items()
+                                                 if k.startswith('vmtier_disk_cache_')})
         began = time.monotonic()
         self.procs.stop(process)
         elapsed = time.monotonic() - began
@@ -233,7 +299,12 @@ class _ServeE2ERunner:
 
     def _setup_environment_and_store(self):
         check_required_binaries()
-        self.report['provenance'] = provenance()
+        self.report['provenance'] = provenance(('e2e_serve.py', 'e2e_common.py', 's3_compat_proxy.py', 'blob_outage.py'))
+        if (ROOT / '.git').exists():
+            self.report['provenance']['commit'] = subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+            self.report['provenance']['dirty'] = bool(subprocess.check_output(
+                ['git', 'status', '--porcelain'], cwd=ROOT))
         self.report['environment'] = {
             'os': platform.freedesktop_os_release().get('PRETTY_NAME', platform.system()),
             'machine': platform.machine(), 'python': platform.python_version(),
@@ -304,6 +375,14 @@ class _ServeE2ERunner:
         if self.args.index_encoding:
             self.cfg['archive_index_encoding'] = self.args.index_encoding
         self.report['fixture']['archive_index_encoding'] = self.args.index_encoding or 'binary'
+        if self.args.disk_cache:
+            self.indexes = self.work / 'indexes'
+            self.indexes.mkdir(mode=0o700)
+            self.cfg['disk_cache'] = dict(dir=str(self.indexes), max_bytes=256 << 20, max_entries=4096,
+                                          max_io=8, max_fills=4, max_buffer_bytes=128 << 20,
+                                          read_timeout_ms=100, query_wait_ms=500, eviction='lru')
+            self.report['disk_cache'] = self.cfg['disk_cache']
+            self.disk_stages = self.report['disk_stages'] = {}
         self.config_path = self.work / 'config.json'
         self.config_path.write_text(json.dumps(self.cfg, indent=2))
         self.rpc_port, self.http_port = free_port(), free_port()
@@ -459,7 +538,7 @@ class _ServeE2ERunner:
         self.report['checks'].append('360 exact instant/range comparisons passed across Cold, Hot and the boundary')
         self.report['metadata_measurements'] = []
         check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start, self.end,
-                       'uncached', 0, self.report['metadata_measurements'])
+                       'disk_only' if self.args.disk_cache else 'uncached', 0, self.report['metadata_measurements'])
         self.report['checks'].append('Cold label names/values and series discovery match the reference for both tenants')
         self.report['final_metrics'] = metrics(self.http_port)
         if self.args.backend == 's3':
@@ -479,6 +558,8 @@ class _ServeE2ERunner:
         b = metrics(self.http_port)
         warm, warm_ms = timed(lambda: api(self.top_select, self.tenants[0], 'query', cache_params))
         c = metrics(self.http_port)
+        assert cold['result'] and cold['result'][0]['values'], 'empty cache probe'
+        self.report['probe_samples'] = sum(len(row['values']) for row in cold['result'])
         compare(cold, warm, 'immutable cache repeat')
         compare(api(self.ref.select, self.tenants[0], 'query', cache_params), cold, 'cache reference')
         assert b.get(RANGE_KEY, 0) > a.get(RANGE_KEY, 0)
@@ -499,6 +580,15 @@ class _ServeE2ERunner:
         assert reads[used] > 0 and reads[other] == 0, f'index reads by encoding: {reads}'
         self.report['cache_measurement']['index_reads'] = reads
         self.report['checks'].append(f'queries read {used} pack indexes')
+        if self.args.disk_cache:
+            # A warm block must remain readable with the entire store down.
+            with tempfile.TemporaryDirectory(dir=self.work) as tmp, unavailable_blobs(self.store, tmp, self.s3_proxy):
+                before = metrics(self.http_port)
+                compare(cold, api(self.top_select, self.tenants[0], 'query', cache_params), 'warm block outage')
+                after = metrics(self.http_port)
+                assert after[GET_KEY] == before[GET_KEY] and after[RANGE_KEY] == before[RANGE_KEY]
+                assert after['vmtier_cache_hits_total'] > before['vmtier_cache_hits_total']
+                self.report['warm_block_outage'] = disk_delta(before, after)
         if self.args.measure_warm_metadata:
             check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start, self.end,
                            'prime', self.cfg['cache_bytes'], self.report['metadata_measurements'])
@@ -510,13 +600,43 @@ class _ServeE2ERunner:
         self.cfg['cache_bytes'] = 0
         self.config_path.write_text(json.dumps(self.cfg, indent=2))
         self.process = self.start_service('serve-fault-tests')
+        if self.args.disk_cache:
+            before = self._settled_cache()
+            assert before['vmtier_disk_cache_entries'] > 0
         recovered, elapsed, retries = wait_query_reconnect(lambda: api(self.top_select, self.tenants[0], 'query', cache_params))
         compare(cold, recovered, 'restart restores previously warm query')
+        if self.args.disk_cache:
+            after = self._settled_cache()
+            self.report['disk_first_read'] = check_disk_read(before, after)
+            compare(cold, api(self.top_select, self.tenants[0], 'query', cache_params), 'disk repeat')
+            self.report['disk_repeat'] = check_disk_read(after, self._settled_cache())
         self.report['frontend_reconnect'] = {
             'seconds': elapsed, 'cached_dial_error_retries': retries,
             'cached_dial_error_retry_budget_seconds': 5,
         }
         self.report['checks'].append('service outage propagates as query failure; restart restores reads from persistent SQLite state')
+
+    def _disk_outage(self, query, marker, first_window):
+        # An absent selector needs only the disk indexes. The matching query
+        # needs a block, then (after simulated file loss) a full index GET.
+        tenant = self.tenants[0]
+        params = {'query': 'absent_from_all_packs', 'time': (self.start + 1800000) / 1000}
+        expected = api(self.ref.select, tenant, 'query', params)
+        assert not expected['result']
+        before = self._settled_cache()
+        compare(expected, api(self.cold_select, tenant, 'query', params), 'index-only outage')
+        after = self._settled_cache()
+        delta = disk_delta(before, after)
+        assert delta[HIT_KEY] > 0 and delta[GET_KEY] == delta[RANGE_KEY] == 0, delta
+        self.report['index_only_outage'] = delta
+        self.report['resident_outage'] = assert_running_blob_failure(
+            query, self.process, lambda: metrics(self.http_port), marker, range_read=True)
+        stats = self._settled_cache()
+        self.report['resident_outage'].update(check_disk_read(after, stats))
+        pack = next(p for p in self.stable['packs'] if p['window_id'] == first_window['id'] and p['ordinal'] == 0)
+        names = [name for name, digest in cache_manifest(self.indexes).items() if digest == pack['index_sha256']]
+        assert len(names) == 1, names
+        (self.indexes / names[0]).rename(self.work / 'missing-index')
 
     def _verify_faults_and_shutdown(self):
         first_window = next(w for w in self.stable['windows'] if w['tenant'] == self.tenants[0] and w['start_ms'] == self.start)
@@ -528,7 +648,10 @@ class _ServeE2ERunner:
                                ('checksum', bytes([original[0] ^ 1]) + original[1:])]:
             self.object_set(damaged_key, content)
             try:
-                assert_http_failure(lambda: api(self.top_select, self.tenants[0], 'query', fail_params), label)
+                markers = {'missing': 'object not found', 'checksum': 'immutable object checksum mismatch',
+                           'truncated': 'truncated S3 range' if self.s3_proxy else 'range exceeds object length'}
+                assert_http_failure(lambda: api(self.top_select, self.tenants[0], 'query', fail_params),
+                                    label, marker=markers[label])
             finally:
                 self.object_set(damaged_key, original)
             compare(api(self.ref.select, self.tenants[0], 'query', fail_params),
@@ -543,6 +666,9 @@ class _ServeE2ERunner:
         request(f'http://127.0.0.1:{self.http_port}/ready')
         before_proxy = self.s3_proxy.snapshot() if self.s3_proxy else None
         with unavailable_blobs(self.store, self.work, self.s3_proxy) as marker:
+            if self.args.disk_cache:
+                self._disk_outage(lambda: api(self.top_select, self.tenants[0], 'query', outage_params),
+                                  marker, first_window)
             evidence = assert_running_blob_failure(
                 lambda: api(self.top_select, self.tenants[0], 'query', outage_params),
                 self.process, lambda: metrics(self.http_port), marker)
@@ -604,6 +730,8 @@ class _ServeE2ERunner:
         assert all(row['index_key'].endswith(suffix) for row in compacted['packs']), 'compacted index has another encoding'
         self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
                                  self.work / 'verify-after-compact.log', self.env)
+        if self.args.disk_cache:
+            stale = self._check_stale_indexes(self.stable, superseded)
         self.process = self.start_service('serve-after-compaction')
         probe = {'query': 'cold_only', 'time': (self.boundary - 600000) / 1000}
         wait_query_reconnect(lambda: api(self.top_select, self.tenants[0], 'query', probe))
@@ -627,6 +755,8 @@ class _ServeE2ERunner:
         assert count == 360
         check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start, self.end,
                        'compacted', 0, self.report['metadata_measurements'])
+        if self.args.disk_cache:
+            self._verify_updated_cache(stale)
         self.stop_service(self.process)
         self.retired_before_backfill = pending_retired_keys(self.database)
         self.report['compaction'] = {
@@ -721,6 +851,8 @@ class _ServeE2ERunner:
             self.object_set(key, None)
         self.procs.command_stats([self.binary, 'verify', '-config', self.config_path],
                                  self.work / 'verify-after-backfill.log', self.env)
+        if self.args.disk_cache:
+            stale = self._check_stale_indexes(before, superseded)
         self.process = self.start_service('serve-after-backfill')
         probe = {'query': 'cold_only', 'time': (self.boundary - 600000) / 1000}
         wait_query_reconnect(lambda: api(self.cold_select, tenant, 'query', probe))
@@ -747,6 +879,24 @@ class _ServeE2ERunner:
                     compare(api(self.ref.select, t, 'query_range', params),
                             api(self.top_select, t, 'query_range', params), f'backfilled {t} {label} range {expr}')
                     checks += 1
+        # Hot still holds the late samples. Compare Cold alone through the
+        # last archived millisecond, including the tail outside the range grid.
+        raw_counts = {}
+        for t in self.tenants:
+            expected = raw_samples(self.ref.select, t, self.start, self.boundary)
+            compare(expected, raw_samples(self.cold_select, t, self.start, self.boundary), f'backfilled raw {t}')
+            raw_counts[t] = len(expected)
+            timestamps = [ts for labels, ts, _ in expected if json.loads(labels)['__name__'] == 'backfilled']
+            assert timestamps == (late_times if t == tenant else []), 'reference missing late samples'
+        # Stock metadata has day granularity. Restrict the Cold-only oracle
+        # to old series so recent-only labels cannot contaminate the reference.
+        check_metadata(self.ref.select, self.cold_select, self.http_port, self.tenants, self.start,
+                       self.boundary - 1, 'backfilled_cold', 0, self.report['metadata_measurements'],
+                       selector='{__name__=~"cold_only|backfilled"}')
+        check_metadata(self.ref.select, self.top_select, self.http_port, self.tenants, self.start,
+                       self.end, 'backfilled_tiered', 0, self.report['metadata_measurements'])
+        if self.args.disk_cache:
+            self._verify_updated_cache(stale)
         self.stop_service(self.process)
         # A second run finds nothing to add and writes nothing.
         stable = snapshot(self.database)
@@ -770,7 +920,7 @@ class _ServeE2ERunner:
         assert refused['replaced_windows'] == 0 and snapshot(self.database) == stable, refused
         assert 'only adds samples' in (self.work / 'backfill-conflict.log').read_text()
         self.report['backfill'] = {
-            'added_samples': count, 'replaced_windows': result['replaced_windows'],
+            'raw_samples_by_tenant': raw_counts, 'added_samples': count, 'replaced_windows': result['replaced_windows'],
             'dry_runs_until_hot_served_the_samples': attempts,
             'reference_all_series_waits': reference_waits,
             'superseded_keys_retired': len(superseded), 'differential_checks': checks,
@@ -829,6 +979,7 @@ def main():
     parser.add_argument('--workdir', type=Path)
     parser.add_argument('--gomaxprocs', type=positive_int, help='GOMAXPROCS for workload children (default: outer GOMAXPROCS, else 2)')
     parser.add_argument('--labels-api-duration', choices=['5s', '30s'], default='30s', help='stock tiered vmselect labels API deadline')
+    parser.add_argument('--disk-cache', action='store_true', help='exercise persistent index reuse and outage behavior')
     parser.add_argument('--measure-warm-metadata', action='store_true', help='prime and measure repeated metadata calls with the immutable cache enabled')
     parser.add_argument('--pack-max-blocks', type=positive_int, help='Lower the pack block limit to force multi-pack service windows (for example 4)')
     parser.add_argument('--index-encoding', choices=['json', 'binary'], help='archive_index_encoding of the service (default: omitted, which is binary)')
