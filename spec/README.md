@@ -73,6 +73,11 @@ gives both packs the same content, so it checks the protocol of the
 replacement, not that the union keeps every stored sample (the Go tests of
 `internal/archive/backfill_test.go` check that).
 
+Compaction and backfill save the source digests before `RecordReplacement`
+records a fresh pending key. Even if retention removes the sources in
+between, recording can succeed. `CompactCommit` must reject a stale plan,
+leaving its key available for collection.
+
 A collector claims a batch atomically and deletes one key at a time.
 A late PUT can land after its delete while the collector works on another
 key. One transaction forgets all successful deletes, including the first

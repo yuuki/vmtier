@@ -100,7 +100,7 @@ MaxGen   == IF Compact THEN Cardinality(Wins) + MaxAttempts ELSE Cardinality(Win
 Keys == IF FreshKeys THEN 1..MaxAttempts ELSE Wins
 
 Modes  == {"follower", "leader", "draining"}
-Phases == {"none", "staged", "mpu_created", "mpu_recorded", "mpu_parts", "uploaded", "verified"}
+Phases == {"none", "selected", "staged", "mpu_created", "mpu_recorded", "mpu_parts", "uploaded", "verified"}
 MpuStates == {"none", "created", "parts"}
 \* pending_objects: "none" (no row), "pending", "retired" or "deleting"
 \* (claimed).
@@ -159,8 +159,10 @@ WindowRows == [stream : Streams, idx : Indexes, end : 1..NumWindows, key : Keys,
                token : 0..MaxTokens, gen : 1..MaxGen]
 
 StageRows == {NoStage} \cup
+             [stream : Streams, idx : Indexes, end : 1..NumWindows, key : {NoKey},
+              phase : {"selected"}, expected : SUBSET Keys] \cup
              [stream : Streams, idx : Indexes, end : 1..NumWindows, key : Keys,
-              phase : Phases \ {"none"}, expected : SUBSET Keys]
+              phase : Phases \ {"none", "selected"}, expected : SUBSET Keys]
 
 TypeOK ==
     /\ dbNow \in 0..MaxTime
@@ -320,46 +322,41 @@ StartAttempt(p, s) ==
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
                    mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
 
-\* Compactor.RunPass: select a contiguous range [lo, hi) of >= 2 committed
-\* windows of stream s, record a fresh key as pending, and save their digests
-\* (keys) as ExpectedDigests.
-StartCompact(p, s) ==
-    /\ Compact
+\* Snapshot the source digests after successful reads. Retirement or another
+\* replacement may invalidate them before RecordReplacement gets a fresh key.
+SelectReplacement(p, s, lo, hi, digests) ==
     /\ mode[p] = "leader"
     /\ Idle(p)
     /\ nextAttempt < MaxAttempts
+    /\ stage' = [stage EXCEPT ![p] =
+          [stream |-> s, idx |-> lo, end |-> hi, key |-> NoKey,
+           phase |-> "selected", expected |-> digests]]
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies,
+                   mode, held, localGen, localCov, granted, gcvars>>
+
+StartCompact(p, s) ==
+    /\ Compact
     /\ \E lo \in Indexes, hi \in 1..NumWindows :
         LET src == {x \in windows : x.stream = s /\ x.idx >= lo /\ x.end <= hi}
-            k   == nextAttempt + 1
         IN /\ lo + 1 < hi
            /\ Cardinality(src) >= 2
            /\ \A i \in lo..(hi - 1) : \E x \in src : x.idx <= i /\ i < x.end
-           /\ ledger[k] = "none" /\ \A x \in windows : x.key # k
-           /\ ledger' = [ledger EXCEPT ![k] = "pending"]
-           /\ stage' = [stage EXCEPT ![p] =
-                [stream |-> s, idx |-> lo, end |-> hi, key |-> k,
-                 phase |-> "staged", expected |-> {x.key : x \in src}]]
-    /\ nextAttempt' = nextAttempt + 1
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
-                   mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
+           /\ SelectReplacement(p, s, lo, hi, {x.key : x \in src})
 
-\* Backfiller.Run: select one committed window or span of stream s, record a
-\* fresh key as pending, and save its digest (key) as ExpectedDigest. The
-\* new pack holds the samples of the stored window and those that the source
-\* gained; the model does not distinguish the two contents.
 StartBackfill(p, s) ==
     /\ Backfill
-    /\ mode[p] = "leader"
-    /\ Idle(p)
-    /\ nextAttempt < MaxAttempts
     /\ \E x \in windows :
-        LET k == nextAttempt + 1
-        IN /\ x.stream = s
-           /\ ledger[k] = "none" /\ \A y \in windows : y.key # k
-           /\ ledger' = [ledger EXCEPT ![k] = "pending"]
-           /\ stage' = [stage EXCEPT ![p] =
-                [stream |-> s, idx |-> x.idx, end |-> x.end, key |-> k,
-                 phase |-> "staged", expected |-> {x.key}]]
+        /\ x.stream = s
+        /\ SelectReplacement(p, s, x.idx, x.end, {x.key})
+
+\* Only CompactCommit compares the saved digests with the current catalog.
+RecordReplacement(p) ==
+    /\ stage[p].phase = "selected"
+    /\ nextAttempt < MaxAttempts
+    /\ LET k == nextAttempt + 1
+       IN /\ ledger[k] = "none" /\ \A x \in windows : x.key # k
+          /\ ledger' = [ledger EXCEPT ![k] = "pending"]
+          /\ stage' = [stage EXCEPT ![p].key = k, ![p].phase = "staged"]
     /\ nextAttempt' = nextAttempt + 1
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
                    mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
@@ -647,7 +644,7 @@ Next ==
         \/ LoadStatus(p) \/ Put(p) \/ VerifyUpload(p) \/ Abandon(p)
         \/ CreateMultipart(p) \/ RecordMultipart(p) \/ UploadParts(p)
         \/ CompleteMultipart(p) \/ AbortMultipart(p)
-        \/ Publish(p) \/ CompactCommit(p)
+        \/ Publish(p) \/ RecordReplacement(p) \/ CompactCommit(p)
         \/ \E s \in Streams : StartAttempt(p, s) \/ StartCompact(p, s) \/ StartBackfill(p, s)
 
 Spec == Init /\ [][Next]_vars
