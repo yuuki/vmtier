@@ -100,7 +100,7 @@ MaxGen   == IF Compact THEN Cardinality(Wins) + MaxAttempts ELSE Cardinality(Win
 Keys == IF FreshKeys THEN 1..MaxAttempts ELSE Wins
 
 Modes  == {"follower", "leader", "draining"}
-Phases == {"none", "staged", "mpu_created", "mpu_recorded", "mpu_parts", "uploaded", "verified"}
+Phases == {"none", "selected", "staged", "mpu_created", "mpu_recorded", "mpu_parts", "uploaded", "verified"}
 MpuStates == {"none", "created", "parts"}
 \* pending_objects: "none" (no row), "pending", "retired" or "deleting"
 \* (claimed).
@@ -131,7 +131,7 @@ VARIABLES
     ledgerUpload, \* pending_objects.upload_id recorded for each key
     origin,       \* coverage.start_ms of each stream, as a window index
     retired,      \* catalog_state.retired_windows (in base windows)
-    gc,           \* the collector: the key it claimed and how far it got
+    gc,           \* each collector remembers its batch independently
     strays,       \* history: keys stored while not pending (late orphans)
     maxToken,     \* history: highest fencing token that committed a publish or compaction
     fencingBroken \* history: TRUE if a commit ever used a token < maxToken
@@ -141,7 +141,9 @@ vars == <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
           ledgerUpload, origin, retired, gc, strays, maxToken, fencingBroken>>
 
 gcvars == <<gc, strays>>
-GcPhases == {"idle", "claimed", "aborted", "deleted"}
+Collectors == {1}
+TwoCollectors == {1, 2}
+EmptyBatch == [todo |-> {}, deleted |-> {}, uploads |-> {}]
 
 fencing   == <<maxToken, fencingBroken>>
 retention == <<origin, retired>>
@@ -157,8 +159,10 @@ WindowRows == [stream : Streams, idx : Indexes, end : 1..NumWindows, key : Keys,
                token : 0..MaxTokens, gen : 1..MaxGen]
 
 StageRows == {NoStage} \cup
+             [stream : Streams, idx : Indexes, end : 1..NumWindows, key : {NoKey},
+              phase : {"selected"}, expected : SUBSET Keys] \cup
              [stream : Streams, idx : Indexes, end : 1..NumWindows, key : Keys,
-              phase : Phases \ {"none"}, expected : SUBSET Keys]
+              phase : Phases \ {"none", "selected"}, expected : SUBSET Keys]
 
 TypeOK ==
     /\ dbNow \in 0..MaxTime
@@ -181,7 +185,7 @@ TypeOK ==
     /\ ledgerUpload \in [Keys -> BOOLEAN]
     /\ origin \in [Streams -> 0..NumWindows]
     /\ retired \in 0..Cardinality(Wins)
-    /\ gc \in [key : Keys \cup {NoKey}, phase : GcPhases, hasUpload : BOOLEAN]
+    /\ gc \in [Collectors -> [todo : SUBSET Keys, deleted : SUBSET Keys, uploads : SUBSET Keys]]
     /\ strays \subseteq Keys
     /\ maxToken \in 0..MaxTokens
     /\ fencingBroken \in BOOLEAN
@@ -222,7 +226,7 @@ Init ==
     /\ ledgerUpload = [k \in Keys |-> FALSE]
     /\ origin = [s \in Streams |-> 0]
     /\ retired = 0
-    /\ gc = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
+    /\ gc = [c \in Collectors |-> EmptyBatch]
     /\ strays = {}
     /\ maxToken = 0
     /\ fencingBroken = FALSE
@@ -318,46 +322,41 @@ StartAttempt(p, s) ==
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
                    mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
 
-\* Compactor.RunPass: select a contiguous range [lo, hi) of >= 2 committed
-\* windows of stream s, record a fresh key as pending, and save their digests
-\* (keys) as ExpectedDigests.
-StartCompact(p, s) ==
-    /\ Compact
+\* Snapshot the source digests after successful reads. Retirement or another
+\* replacement may invalidate them before RecordReplacement gets a fresh key.
+SelectReplacement(p, s, lo, hi, digests) ==
     /\ mode[p] = "leader"
     /\ Idle(p)
     /\ nextAttempt < MaxAttempts
+    /\ stage' = [stage EXCEPT ![p] =
+          [stream |-> s, idx |-> lo, end |-> hi, key |-> NoKey,
+           phase |-> "selected", expected |-> digests]]
+    /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies,
+                   mode, held, localGen, localCov, granted, gcvars>>
+
+StartCompact(p, s) ==
+    /\ Compact
     /\ \E lo \in Indexes, hi \in 1..NumWindows :
         LET src == {x \in windows : x.stream = s /\ x.idx >= lo /\ x.end <= hi}
-            k   == nextAttempt + 1
         IN /\ lo + 1 < hi
            /\ Cardinality(src) >= 2
            /\ \A i \in lo..(hi - 1) : \E x \in src : x.idx <= i /\ i < x.end
-           /\ ledger[k] = "none" /\ \A x \in windows : x.key # k
-           /\ ledger' = [ledger EXCEPT ![k] = "pending"]
-           /\ stage' = [stage EXCEPT ![p] =
-                [stream |-> s, idx |-> lo, end |-> hi, key |-> k,
-                 phase |-> "staged", expected |-> {x.key : x \in src}]]
-    /\ nextAttempt' = nextAttempt + 1
-    /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
-                   mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
+           /\ SelectReplacement(p, s, lo, hi, {x.key : x \in src})
 
-\* Backfiller.Run: select one committed window or span of stream s, record a
-\* fresh key as pending, and save its digest (key) as ExpectedDigest. The
-\* new pack holds the samples of the stored window and those that the source
-\* gained; the model does not distinguish the two contents.
 StartBackfill(p, s) ==
     /\ Backfill
-    /\ mode[p] = "leader"
-    /\ Idle(p)
-    /\ nextAttempt < MaxAttempts
     /\ \E x \in windows :
-        LET k == nextAttempt + 1
-        IN /\ x.stream = s
-           /\ ledger[k] = "none" /\ \A y \in windows : y.key # k
-           /\ ledger' = [ledger EXCEPT ![k] = "pending"]
-           /\ stage' = [stage EXCEPT ![p] =
-                [stream |-> s, idx |-> x.idx, end |-> x.end, key |-> k,
-                 phase |-> "staged", expected |-> {x.key}]]
+        /\ x.stream = s
+        /\ SelectReplacement(p, s, x.idx, x.end, {x.key})
+
+\* Only CompactCommit compares the saved digests with the current catalog.
+RecordReplacement(p) ==
+    /\ stage[p].phase = "selected"
+    /\ nextAttempt < MaxAttempts
+    /\ LET k == nextAttempt + 1
+       IN /\ ledger[k] = "none" /\ \A x \in windows : x.key # k
+          /\ ledger' = [ledger EXCEPT ![k] = "pending"]
+          /\ stage' = [stage EXCEPT ![p].key = k, ![p].phase = "staged"]
     /\ nextAttempt' = nextAttempt + 1
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, lostReplies,
                    mode, held, localGen, localCov, granted, ledgerUpload, retention, fencing, gcvars>>
@@ -426,6 +425,9 @@ UploadParts(p) ==
                    localGen, localCov, granted, gcvars>>
 
 \* CompleteMultipartUpload finalizes uploaded parts into an object.
+\* S3 reply loss is independent of the database reply budget. A retry and
+\* abort after successful completion find no upload. The client gives up,
+\* leaving the stored object and recorded upload ID for the collector.
 CompleteMultipart(p) ==
     LET st == stage[p] IN
     /\ Multipart
@@ -435,7 +437,10 @@ CompleteMultipart(p) ==
        THEN /\ \E v \in {<<st.stream, st.idx, st.end>>, Corrupt} :
                 objects' = [objects EXCEPT ![st.key] = v]
             /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
-            /\ stage' = [stage EXCEPT ![p].phase = IF ReadBack THEN "uploaded" ELSE "verified"]
+            /\ \E lost \in BOOLEAN :
+                stage' = [stage EXCEPT ![p] =
+                    IF lost THEN NoStage
+                    ELSE [st EXCEPT !.phase = IF ReadBack THEN "uploaded" ELSE "verified"]]
             /\ strays' = IF Ledger /\ ledger[st.key] # "pending" THEN strays \cup {st.key} ELSE strays
        ELSE /\ stage' = [stage EXCEPT ![p] = NoStage]
             /\ UNCHANGED <<objects, mpu, strays>>
@@ -570,53 +575,56 @@ CompactCommit(p) ==
                 /\ UNCHANGED <<localGen, localCov>>
     /\ UNCHANGED <<dbNow, lease, coverage, objects, mpu, nextAttempt, held, granted, retention, gcvars>>
 
-\* Collector.RunPass, one claimed key (with any recorded upload ID) at a time.
-GcClaim(k) ==
-    /\ Collect
-    /\ gc.phase = "idle"
-    /\ \/ /\ ledger[k] \in {"pending", "retired"}
-          /\ \A x \in windows : x.key # k
-          /\ ledger' = [ledger EXCEPT ![k] = "deleting"]
-       \/ /\ ledger[k] = "deleting"
-          /\ UNCHANGED ledger
-    /\ gc' = [key |-> k, phase |-> "claimed", hasUpload |-> ledgerUpload[k]]
+\* Claim a batch in one transaction. Age and ordering are abstracted away.
+\* Deleting rows can be returned to another collector even before a crash.
+Claimable == {k \in Keys :
+    ledger[k] = "deleting" \/
+    (ledger[k] \in {"pending", "retired"} /\ \A x \in windows : x.key # k)}
+
+GcClaim(c) ==
+    /\ gc[c] = EmptyBatch
+    /\ \E batch \in (SUBSET Claimable) \ {{}} :
+        /\ ledger' = [k \in Keys |-> IF k \in batch THEN "deleting" ELSE ledger[k]]
+        /\ gc' = [gc EXCEPT ![c] = [todo |-> batch, deleted |-> {},
+                    uploads |-> {k \in batch : ledgerUpload[k]}]]
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
                    lostReplies, local, granted, ledgerUpload, retention, fencing, strays>>
 
-\* AbortMultipartUpload for a claimed key carrying a recorded upload ID.
-GcAbort ==
-    /\ gc.phase = "claimed"
-    /\ gc.hasUpload
-    /\ mpu' = [mpu EXCEPT ![gc.key] = "none"]
-    /\ gc' = [gc EXCEPT !.phase = "aborted"]
+\* Use the upload ID remembered at claim, even if another pass forgot it.
+GcAbort(c, k) ==
+    /\ k \in gc[c].uploads
+    /\ mpu' = [mpu EXCEPT ![k] = "none"]
+    /\ gc' = [gc EXCEPT ![c].uploads = @ \ {k}]
     /\ UNCHANGED <<dbNow, catalog, objects, nextAttempt, lostReplies, local, granted, strays>>
 
-\* Store.Delete of the claimed key, after any recorded multipart upload has been
-\* aborted (so a delete failure or crash between abort and delete stays claimed).
-GcDelete ==
-    /\ (gc.phase = "claimed" /\ ~gc.hasUpload) \/ gc.phase = "aborted"
-    /\ objects' = [objects EXCEPT ![gc.key] = Absent]
-    /\ gc' = [gc EXCEPT !.phase = "deleted"]
+\* Delete one object at a time. A late PUT can race the remaining deletes.
+GcDelete(c, k) ==
+    /\ objects' = [objects EXCEPT ![k] = Absent]
+    /\ gc' = [gc EXCEPT ![c].todo = @ \ {k}, ![c].deleted = @ \cup {k}]
     /\ UNCHANGED <<dbNow, catalog, mpu, nextAttempt, lostReplies, local, granted, strays>>
 
-\* ForgetDeletedObjects: only a record that is still deleting is removed.
-GcForget ==
-    /\ gc.phase = "deleted"
-    /\ ledger' = IF ledger[gc.key] = "deleting"
-                 THEN [ledger EXCEPT ![gc.key] = "none"] ELSE ledger
-    /\ ledgerUpload' = IF ledger[gc.key] = "deleting"
-                       THEN [ledgerUpload EXCEPT ![gc.key] = FALSE] ELSE ledgerUpload
-    /\ gc' = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
+\* Forget all successes together. Remaining keys represent failed or skipped
+\* deletes and stay deleting for retry. A concurrent forget is idempotent.
+GcForget(c) ==
+    /\ gc[c].deleted # {}
+    /\ LET done == {k \in gc[c].deleted : ledger[k] = "deleting"}
+       IN /\ ledger' = [k \in Keys |-> IF k \in done THEN "none" ELSE ledger[k]]
+          /\ ledgerUpload' = [k \in Keys |-> IF k \in done THEN FALSE ELSE ledgerUpload[k]]
+    /\ gc' = [gc EXCEPT ![c] = EmptyBatch]
     /\ UNCHANGED <<dbNow, lease, gen, coverage, windows, objects, mpu, nextAttempt,
                    lostReplies, local, granted, retention, fencing, strays>>
 
-\* A failed abort/deletion (the key is deferred) or a crashed collector: the
-\* record stays deleting, to be claimed again.
-GcAbandon ==
-    /\ gc.phase # "idle"
-    /\ gc' = [key |-> NoKey, phase |-> "idle", hasUpload |-> FALSE]
+\* A crash drops the whole batch from memory without changing the ledger.
+GcAbandon(c) ==
+    /\ gc[c] # EmptyBatch
+    /\ gc' = [gc EXCEPT ![c] = EmptyBatch]
     /\ UNCHANGED <<dbNow, catalog, objects, mpu, nextAttempt, lostReplies, local,
                    granted, strays>>
+
+GcStep(c) ==
+    \/ GcClaim(c)
+    \/ \E k \in gc[c].todo : IF k \in gc[c].uploads THEN GcAbort(c, k) ELSE GcDelete(c, k)
+    \/ GcForget(c) \/ GcAbandon(c)
 
 \* RetireWindows: one transaction removes the oldest span of a stream,
 \* records its key as retired, and advances the stream's start past its end.
@@ -635,15 +643,14 @@ Retire(s) ==
 
 Next ==
     \/ Tick
-    \/ \E k \in Keys : GcClaim(k)
-    \/ GcAbort \/ GcDelete \/ GcForget \/ GcAbandon
+    \/ Collect /\ \E c \in Collectors : GcStep(c)
     \/ \E s \in Streams : Retire(s)
     \/ \E p \in Archivers :
         \/ Acquire(p) \/ Renew(p) \/ StepDown(p) \/ Release(p)
         \/ LoadStatus(p) \/ Put(p) \/ VerifyUpload(p) \/ Abandon(p)
         \/ CreateMultipart(p) \/ RecordMultipart(p) \/ UploadParts(p)
         \/ CompleteMultipart(p) \/ AbortMultipart(p)
-        \/ Publish(p) \/ CompactCommit(p)
+        \/ Publish(p) \/ RecordReplacement(p) \/ CompactCommit(p)
         \/ \E s \in Streams : StartAttempt(p, s) \/ StartCompact(p, s) \/ StartBackfill(p, s)
 
 Spec == Init /\ [][Next]_vars
