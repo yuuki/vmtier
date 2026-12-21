@@ -909,6 +909,7 @@
     "internal/cold/indexdisk:TestCorruption",
     "internal/cold/indexdisk:TestCloseDrainsWriter",
     "internal/cold:TestPersistentIndexReader",
+    "internal/cold:TestDiskIndexInFlightBackfill",
     "internal/cold:TestBinaryDiskIndexOutage",
     "cmd/vmtier:TestServeDiskCacheOwnership",
     "internal/config:TestDiskCacheRejectsAliasedParent",

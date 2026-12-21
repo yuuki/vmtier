@@ -375,7 +375,7 @@ Even after restart, a disk hit supplies only verified bytes for an index selecte
 - Formal statement: `PersistentIndexSafe` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Key` (`internal/cold/indexdisk/files.go`), `read` (`internal/cold/indexdisk/files.go`), `Get` (`internal/cold/indexdisk/store.go`), `pin` (`internal/cold/indexdisk/store.go`), `validateDiskCache` (`internal/config/config.go`), `Close` (`internal/cold/indexdisk/store.go`), `selectPacks` (`internal/cold/reader.go`), `cachedBytes` (`internal/cold/reader.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`, `TestPersistentIndexReader`, `TestBinaryDiskIndexOutage`, `TestServeDiskCacheOwnership`, `TestDiskCacheRejectsAliasedParent`, `TestResolveServicePath`
+- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`, `TestPersistentIndexReader`, `TestDiskIndexInFlightBackfill`, `TestBinaryDiskIndexOutage`, `TestServeDiskCacheOwnership`, `TestDiskCacheRejectsAliasedParent`, `TestResolveServicePath`
 
 ### S-CACHE-3 ProbeIsolation
 
