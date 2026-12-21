@@ -111,6 +111,78 @@
    }
   },
   {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GForget"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GDefer"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "archMpCreate",
    "who": 1,
    "outcome": "ok",
@@ -136,124 +208,7 @@
      "1": "APutData/MCreated"
     },
     "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcClaim",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
-     "pc": "GForget"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
      "pc": "GDefer"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcDefer",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
-     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -293,7 +248,7 @@
      "1": "APutData/MRecorded"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GDefer"
     },
     "comp": {
      "pc": "RIdle"
@@ -311,9 +266,8 @@
    }
   },
   {
-   "name": "gcClaim",
+   "name": "gcDefer",
    "outcome": "ok",
-   "upto": 1,
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -323,8 +277,8 @@
      "2": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
+     "1": "Pending",
+     "2": "Pending"
     },
     "order": [
      [
@@ -336,8 +290,7 @@
      "1": "APutData/MRecorded"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -358,6 +311,49 @@
    "name": "archMpPart",
    "who": 1,
    "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData/MPart1"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "mpu": {
+     "1": 1
+    },
+    "uploads": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "upto": 1,
    "state": {
     "generation": 0,
     "coverage": 0,

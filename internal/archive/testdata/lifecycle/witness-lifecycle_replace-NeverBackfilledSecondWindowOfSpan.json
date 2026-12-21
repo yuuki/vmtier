@@ -664,6 +664,103 @@
    }
   },
   {
+   "name": "lateWrite",
+   "lo": 1,
+   "hi": 2,
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RSelected",
+     "next": 1
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "bfLoad",
+   "outcome": "ok",
+   "lo": 1,
+   "hi": 2,
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RSelected",
+     "next": 1
+    },
+    "bf": {
+     "pc": "RLoaded"
+    },
+    "late": [
+     1
+    ]
+   }
+  },
+  {
    "name": "compGet",
    "outcome": "ok",
    "state": {
@@ -703,9 +800,11 @@
      "next": 2
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
-    "late": []
+    "late": [
+     1
+    ]
    }
   },
   {
@@ -748,53 +847,7 @@
      "next": 3
     },
     "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "lateWrite",
-   "lo": 1,
-   "hi": 2,
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 3
-    },
-    "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -841,7 +894,7 @@
      "next": 4
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -887,7 +940,7 @@
      "pc": "RStaged"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -941,7 +994,7 @@
      "pc": "RRecorded"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -996,7 +1049,7 @@
      "pc": "RPutData"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -1052,7 +1105,7 @@
      "pc": "RPutIndex"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -1108,7 +1161,7 @@
      "pc": "RGotData"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -1164,7 +1217,7 @@
      "pc": "RGotIndex"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -1218,7 +1271,7 @@
      "pc": "RIdle"
     },
     "bf": {
-     "pc": "RIdle"
+     "pc": "RLoaded"
     },
     "late": [
      1
@@ -1226,9 +1279,8 @@
    }
   },
   {
-   "name": "gcClaim",
+   "name": "bfSelect",
    "outcome": "ok",
-   "upto": 1,
    "state": {
     "generation": 3,
     "coverage": 2,
@@ -1250,10 +1302,10 @@
      "6": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
      [
@@ -1267,122 +1319,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 3,
-     "deleted": [
-      1,
-      2
-     ]
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -1413,16 +1350,18 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
      "3": "Good",
      "4": "Good",
      "5": "Good",
      "6": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
      [
@@ -1436,69 +1375,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 3,
-     "deleted": [
-      1,
-      2
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RLoaded"
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 4,
-     "deleted": [
-      1,
-      2,
-      3
-     ]
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -1527,15 +1404,18 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
      "4": "Good",
      "5": "Good",
      "6": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
     },
     "order": [
      [
@@ -1545,153 +1425,6 @@
       4
      ]
     ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 4,
-     "deleted": [
-      1,
-      2,
-      3
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 5
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2,
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1,
-      2,
-      3,
-      4
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 5
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1,
-      2,
-      3,
-      4
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RSelected",
-     "next": 5
-    },
-    "late": [
-     1
-    ]
-   }
-  },
-  {
-   "name": "gcDefer",
-   "outcome": "ok",
-   "state": {
-    "generation": 3,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 2,
-      "att": 3,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {},
-    "order": [],
     "arch": {
      "1": "AIdle"
     },
@@ -1726,16 +1459,142 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good"
     },
-    "ledger": {},
-    "order": [],
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
     "arch": {
      "1": "AIdle"
     },
     "gc": {
      "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RSelected",
+     "next": 6
+    },
+    "late": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "gcClaim",
+   "outcome": "ok",
+   "state": {
+    "generation": 3,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 2,
+      "att": 3,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GForget"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RSelected",
+     "next": 6
+    },
+    "late": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "gcForget",
+   "outcome": "ok",
+   "state": {
+    "generation": 3,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 2,
+      "att": 3,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GDefer"
     },
     "comp": {
      "pc": "RIdle"
@@ -1765,16 +1624,32 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good"
     },
-    "ledger": {},
-    "order": [],
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
     "arch": {
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GDefer"
     },
     "comp": {
      "pc": "RIdle"
@@ -1803,14 +1678,88 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "7": "Pending",
      "8": "Pending"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
+     [
+      7,
+      8
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GDefer"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RRecorded"
+    },
+    "late": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "gcDefer",
+   "outcome": "ok",
+   "state": {
+    "generation": 3,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 2,
+      "att": 3,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
+     "7": "Pending",
+     "8": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       7,
       8
@@ -1849,15 +1798,29 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good",
      "8": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "7": "Pending",
      "8": "Pending"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       7,
       8
@@ -1896,16 +1859,30 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good",
      "7": "Good",
      "8": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "7": "Pending",
      "8": "Pending"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       7,
       8
@@ -1944,16 +1921,30 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good",
      "7": "Good",
      "8": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "7": "Pending",
      "8": "Pending"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       7,
       8
@@ -1992,16 +1983,30 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good",
      "7": "Good",
      "8": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "7": "Pending",
      "8": "Pending"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       7,
       8
@@ -2042,16 +2047,30 @@
      }
     ],
     "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
      "5": "Good",
      "6": "Good",
      "7": "Good",
      "8": "Good"
     },
     "ledger": {
+     "1": "Retired",
+     "2": "Retired",
+     "3": "Retired",
+     "4": "Retired",
      "5": "Retired",
      "6": "Retired"
     },
     "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ],
      [
       5,
       6

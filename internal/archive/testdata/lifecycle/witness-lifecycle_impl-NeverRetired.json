@@ -73,116 +73,6 @@
    }
   },
   {
-   "name": "archCrash",
-   "who": 1,
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "archRecord",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archPutData",
    "who": 1,
    "outcome": "ok",
@@ -192,22 +82,16 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "4": "Good"
+     "2": "Good"
     },
     "ledger": {
      "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
+     "2": "Pending"
     },
     "order": [
      [
       1,
       2
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
@@ -235,23 +119,17 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "3": "Good",
-     "4": "Good"
+     "1": "Good",
+     "2": "Good"
     },
     "ledger": {
      "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
+     "2": "Pending"
     },
     "order": [
      [
       1,
       2
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
@@ -279,23 +157,17 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "3": "Good",
-     "4": "Good"
+     "1": "Good",
+     "2": "Good"
     },
     "ledger": {
      "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
+     "2": "Pending"
     },
     "order": [
      [
       1,
       2
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
@@ -323,23 +195,17 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "3": "Good",
-     "4": "Good"
+     "1": "Good",
+     "2": "Good"
     },
     "ledger": {
      "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
+     "2": "Pending"
     },
     "order": [
      [
       1,
       2
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
@@ -369,71 +235,18 @@
      {
       "lo": 0,
       "hi": 1,
-      "att": 2,
+      "att": 1,
       "fill": []
      }
     ],
     "objects": {
-     "3": "Good",
-     "4": "Good"
+     "1": "Good",
+     "2": "Good"
     },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -455,27 +268,21 @@
     "start": 1,
     "windows": [],
     "objects": {
-     "3": "Good",
-     "4": "Good"
+     "1": "Good",
+     "2": "Good"
     },
     "ledger": {
-     "1": "Pending",
-     "2": "Pending",
-     "3": "Retired",
-     "4": "Retired"
+     "1": "Retired",
+     "2": "Retired"
     },
     "order": [
      [
       1,
       2
-     ],
-     [
-      3,
-      4
      ]
     ],
     "arch": {
-     "1": "ALoaded"
+     "1": "AIdle"
     },
     "gc": {
      "pc": "GIdle"

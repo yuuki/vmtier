@@ -149,46 +149,6 @@
    }
   },
   {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archMpCreate",
    "who": 1,
    "outcome": "ok",
@@ -215,84 +175,7 @@
     },
     "gc": {
      "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
-     "pc": "GForget",
-     "deleted": [
-      1,
-      2
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1,
-      2
-     ]
+     "next": 1
     },
     "comp": {
      "pc": "RIdle"
@@ -315,18 +198,25 @@
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
     "arch": {
      "1": "APutData/MFailed"
     },
     "gc": {
-     "pc": "GDefer",
-     "deleted": [
-      1,
-      2
-     ]
+     "pc": "GDeleting",
+     "next": 1
     },
     "comp": {
      "pc": "RIdle"

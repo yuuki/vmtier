@@ -436,6 +436,53 @@
    }
   },
   {
+   "name": "gcClaim",
+   "outcome": "lost",
+   "upto": 3,
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "archGetData",
    "who": 1,
    "outcome": "ok",
@@ -458,8 +505,8 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Deleting",
+     "4": "Deleting"
     },
     "order": [
      [
@@ -505,8 +552,8 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Deleting",
+     "4": "Deleting"
     },
     "order": [
      [
@@ -530,8 +577,9 @@
    }
   },
   {
-   "name": "gcClaim",
-   "outcome": "lost",
+   "name": "archPublish",
+   "who": 1,
+   "outcome": "ok",
    "state": {
     "generation": 1,
     "coverage": 1,
@@ -551,13 +599,332 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Deleting",
+     "4": "Deleting"
     },
     "order": [
      [
       3,
       4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archPutData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archPutIndex",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archGetData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
+     ]
+    ],
+    "arch": {
+     "1": "AGotData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archGetIndex",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
+    },
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting",
+     "5": "Pending",
+     "6": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ],
+     [
+      5,
+      6
      ]
     ],
     "arch": {
@@ -593,7 +960,7 @@
      {
       "lo": 1,
       "hi": 2,
-      "att": 2,
+      "att": 3,
       "fill": []
      }
     ],
@@ -601,10 +968,20 @@
      "1": "Good",
      "2": "Good",
      "3": "Good",
-     "4": "Good"
+     "4": "Good",
+     "5": "Good",
+     "6": "Good"
     },
-    "ledger": {},
-    "order": [],
+    "ledger": {
+     "3": "Deleting",
+     "4": "Deleting"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
     "arch": {
      "1": "AIdle"
     },

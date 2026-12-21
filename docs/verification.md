@@ -986,6 +986,16 @@ detector then showed that the tests of the package took more than ten
 minutes, the limit of `go test`, so the unit tests run one seed on the S3
 endpoint under the race detector and two without it.
 
+The weekly model-based test of 2026-12 found a defect of the model (seed 357,
+trace 16 of `lifecycle_multipart`). The model let the collector's abort of an
+upload that was gone end as `lost`, against its own definition of `lost` (a
+call that took effect). The code, which takes NoSuchUpload as success
+(ADR 0018), deleted the object. The model now requires the effect for a lost
+abort, as for every other lost reply, and the witness
+`NeverCollectorAbortFoundNoUpload` keeps the situation
+([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md),
+amendment).
+
 ### The archiver lease
 
 The measurements of the change that added the archiver lease

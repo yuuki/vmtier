@@ -1111,7 +1111,7 @@
   },
   {
    "name": "compCommit",
-   "outcome": "lost",
+   "outcome": "ok",
    "state": {
     "generation": 3,
     "coverage": 2,
