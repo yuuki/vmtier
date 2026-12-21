@@ -93,7 +93,8 @@ behavior, so inspect a rejection before attributing it to the code.
   same process. A selection has no key yet and can span observations,
   including the retirement of its sources.
 - An idle archiver reads the catalog state (`LoadStatus`) only immediately
-  before its next attempt.
+  before `StartAttempt`. Replacement selection reads `windows` directly
+  and never consumes the local coverage snapshot.
 - On a run without the lease, the archivers become leaders in the order of
   their numbers and without a lost reply.
 

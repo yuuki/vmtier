@@ -132,15 +132,13 @@ Reached(n) == Locate => PrintT(<<"reached", n>>)
 Readers == {p \in Archivers : /\ stage'[p] = stage[p]
                               /\ (localGen'[p] # localGen[p] \/ localCov'[p] # localCov[p])}
 
-\* The model lets an idle archiver read the catalog state at any time. The
-\* search takes only the reads that the same archiver's next attempt
-\* follows at once: a later read is at least as new as the read of the
-\* code. This leaves out behaviors of the model, never adds one, so an
-\* accepted run is a behavior of the model; a run could be rejected for it,
-\* and no recorded run was (docs/specular.md).
+\* Only StartAttempt uses the local snapshot. Selection reads windows
+\* directly, so a selected plan must not act as a reason for LoadStatus.
+\* As before, requiring an immediate start can exclude a behavior but
+\* cannot add one. See the search restrictions in spec/specular/README.md.
 ReadsFollow ==
     /\ pend' = (IF Readers = {} THEN 0 ELSE CHOOSE p \in Readers : TRUE)
-    /\ pend # 0 => (stage[pend].phase = "none" /\ stage'[pend].phase # "none")
+    /\ pend # 0 => (stage[pend].phase = "none" /\ stage'[pend].phase = "staged")
 
 TraceInit == Init /\ l = 1 /\ pend = 0
 
