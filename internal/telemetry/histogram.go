@@ -27,10 +27,12 @@ type Histogram struct {
 
 // NewHistogram returns a histogram with the given increasing upper bounds.
 func NewHistogram(bounds []float64) *Histogram {
-	for i := range bounds {
-		if math.IsNaN(bounds[i]) || math.IsInf(bounds[i], 0) || (i > 0 && bounds[i] <= bounds[i-1]) {
+	previous := math.Inf(-1)
+	for _, bound := range bounds {
+		if math.IsNaN(bound) || math.IsInf(bound, 0) || bound <= previous {
 			panic("telemetry: histogram bounds must be finite and increasing")
 		}
+		previous = bound
 	}
 	return &Histogram{bounds: bounds, counts: make([]atomic.Uint64, len(bounds)+1)}
 }

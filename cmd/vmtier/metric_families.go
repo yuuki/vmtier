@@ -193,10 +193,14 @@ func exposeMetrics(w io.Writer, raw []byte) error {
 	out := bufio.NewWriter(w)
 	for _, name := range order {
 		if family, ok := metricFamilies[name]; ok {
-			out.WriteString("# HELP " + name + " " + family.help + "\n# TYPE " + name + " " + family.kind + "\n")
+			if _, err := out.WriteString("# HELP " + name + " " + family.help + "\n# TYPE " + name + " " + family.kind + "\n"); err != nil {
+				return err
+			}
 		}
 		for _, line := range samples[name] {
-			out.WriteString(line + "\n")
+			if _, err := out.WriteString(line + "\n"); err != nil {
+				return err
+			}
 		}
 	}
 	return out.Flush()
