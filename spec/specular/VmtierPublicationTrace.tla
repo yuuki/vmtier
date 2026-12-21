@@ -79,7 +79,7 @@ Matches(o) ==
         /\ ObjIs(k, o.obj[k])
     /\ LeaseIs(o)
     /\ HasLease => \A p \in Archivers : held[p] = o.held[p]
-    \* Only successful index deletes are visible in the projection.
+    \* Only complete pairs in the pending forget call leave the ledger.
     /\ o.gcdel \subseteq gc[1].deleted
     \* Until the key is recorded the projection cannot distinguish selection
     \* from idle. A selection may span several intervening observations.
@@ -142,6 +142,16 @@ ReadsFollow ==
 
 TraceInit == Init /\ l = 1 /\ pend = 0
 
+\* For a repeat claim the ledger may already say deleting. Search for
+\* that claim when its effect is observed: a delete, abort or forget.
+ClaimsFollow(a, b) ==
+    gc[1] = EmptyBatch =>
+        \A k \in gc'[1].todo :
+            \/ a.ledger[k] # b.ledger[k]
+            \/ a.obj[k] # b.obj[k]
+            \/ a.mpu[k] # b.mpu[k]
+            \/ k \in b.gcdel
+
 TraceNext ==
     /\ Next
     /\ \/ /\ l' = l
@@ -150,6 +160,7 @@ TraceNext ==
           /\ l' = l + 1
           \* Primed, l is the observation that this step reaches.
           /\ Matches(Observations[l])'
+    /\ ClaimsFollow(Observations[l], Observations[IF l < Last THEN l+1 ELSE l])
     /\ StagesFollow'
     /\ LeadersFollow'
     /\ ReadsFollow
