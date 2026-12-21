@@ -47,6 +47,9 @@ type API struct {
 	Blocks   atomic.Uint64
 	memory   queryMemory
 	refusals sync.Map
+	// rpcs and unsupported count the calls of each RPC (rpcstats.go).
+	rpcs        [len(RPCs)]rpcStats
+	unsupported [len(UnsupportedRPCs)]atomic.Uint64
 }
 
 var _ vmselectapi.API = (*API)(nil)
@@ -84,7 +87,9 @@ func NewWithContext(ctx context.Context, backend Backend, limits Limits) *API {
 	if limits.QueryMemoryBytes <= 0 {
 		limits.QueryMemoryBytes = 256 << 20
 	}
-	return &API{ctx: ctx, backend: backend, limits: limits, memory: queryMemory{limit: limits.QueryMemoryBytes}}
+	a := &API{ctx: ctx, backend: backend, limits: limits, memory: queryMemory{limit: limits.QueryMemoryBytes}}
+	a.initRPCStats()
+	return a
 }
 
 // Tenant returns the only tenant allowed by the read protocol. Multi-tenant
@@ -259,11 +264,13 @@ func (f *blockFilter) keep(mb *storage.MetricBlock) (bool, error) {
 }
 
 func (a *API) InitSearch(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery) (vmselectapi.BlockIterator, error) {
+	end := a.begin(rpcSearch)
 	blocks, lease, err := a.search(ctx, sq)
 	if err != nil {
+		end(err)
 		return nil, err
 	}
-	it := &iterator{blocks: blocks, lease: lease}
+	it := &iterator{blocks: blocks, lease: lease, end: end}
 	it.stop = context.AfterFunc(lease.ctx, func() { it.close(lease.ctx.Err()) })
 	return it, nil
 }
@@ -275,6 +282,8 @@ type iterator struct {
 	lease  *queryLease
 	stop   func() bool
 	err    error
+	// end records the end of the search call when the iterator closes.
+	end func(error)
 }
 
 func (it *iterator) NextBlock(ctx context.Context, dst []byte) ([]byte, bool) {
@@ -316,6 +325,10 @@ func (it *iterator) close(err error) {
 	}
 	it.lease.close()
 	it.lease = nil
+	if it.end != nil {
+		it.end(it.err)
+		it.end = nil
+	}
 }
 func (it *iterator) MustClose() {
 	if it.stop != nil {
@@ -345,7 +358,9 @@ func (a *API) metricNames(ctx context.Context, sq *storage.SearchQuery) ([]strin
 	return sortedKeys(names), lease, nil
 }
 
-func (a *API) SearchMetricNames(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery) ([]string, error) {
+func (a *API) SearchMetricNames(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery) (out []string, err error) {
+	end := a.begin(rpcSearchMetricNames)
+	defer func() { end(err) }()
 	names, lease, err := a.metricNames(ctx, sq)
 	if err != nil {
 		return nil, err
@@ -357,7 +372,9 @@ func (a *API) SearchMetricNames(ctx context.Context, _ *querytracer.Tracer, sq *
 	return names, nil
 }
 
-func (a *API) LabelNames(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery, max int) ([]string, error) {
+func (a *API) LabelNames(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery, max int) (out []string, err error) {
+	end := a.begin(rpcLabelNames)
+	defer func() { end(err) }()
 	names, lease, err := a.metricNames(ctx, sq)
 	if err != nil {
 		return nil, err
@@ -391,7 +408,9 @@ func (a *API) LabelNames(ctx context.Context, _ *querytracer.Tracer, sq *storage
 	return result, nil
 }
 
-func (a *API) LabelValues(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery, label string, max int) ([]string, error) {
+func (a *API) LabelValues(ctx context.Context, _ *querytracer.Tracer, sq *storage.SearchQuery, label string, max int) (out []string, err error) {
+	end := a.begin(rpcLabelValues)
+	defer func() { end(err) }()
 	names, lease, err := a.metricNames(ctx, sq)
 	if err != nil {
 		return nil, err
@@ -446,30 +465,30 @@ func unsupported(operation string) error {
 	return fmt.Errorf("vmtier read-only gateway: unsupported RPC %s", operation)
 }
 func (a *API) TagValueSuffixes(_ context.Context, _ *querytracer.Tracer, _, _ uint32, _ storage.TimeRange, _, _ string, _ byte, _ int) ([]string, error) {
-	return nil, unsupported("tagValueSuffixes")
+	return nil, a.refuse(unsupportedTagValueSuffixes)
 }
 func (a *API) SeriesCount(_ context.Context, _ *querytracer.Tracer, _, _ uint32) (uint64, error) {
-	return 0, unsupported("seriesCount")
+	return 0, a.refuse(unsupportedSeriesCount)
 }
 func (a *API) TSDBStatus(_ context.Context, _ *querytracer.Tracer, _ *storage.SearchQuery, _ string, _ int) (*storage.TSDBStatus, error) {
-	return nil, unsupported("tsdbStatus")
+	return nil, a.refuse(unsupportedTSDBStatus)
 }
 func (a *API) DeleteSeries(_ context.Context, _ *querytracer.Tracer, _ *storage.SearchQuery) (int, error) {
-	return 0, unsupported("deleteSeries")
+	return 0, a.refuse(unsupportedDeleteSeries)
 }
 func (a *API) RegisterMetricNames(_ context.Context, _ *querytracer.Tracer, _ []storage.MetricRow) error {
-	return unsupported("registerMetricNames")
+	return a.refuse(unsupportedRegisterMetricNames)
 }
 func (a *API) Tenants(_ context.Context, _ *querytracer.Tracer, _ storage.TimeRange) ([]string, error) {
-	return nil, unsupported("tenants")
+	return nil, a.refuse(unsupportedTenants)
 }
 func (a *API) GetMetricNamesUsageStats(_ context.Context, _ *querytracer.Tracer, _ *storage.TenantToken, _, _ int, _ string) (metricnamestats.StatsResult, error) {
-	return metricnamestats.StatsResult{}, unsupported("metricNamesUsageStats")
+	return metricnamestats.StatsResult{}, a.refuse(unsupportedMetricNamesUsageStats)
 }
 func (a *API) ResetMetricNamesUsageStats(_ context.Context, _ *querytracer.Tracer) error {
-	return unsupported("resetMetricNamesUsageStats")
+	return a.refuse(unsupportedResetMetricNamesUsageStats)
 }
 
 func (a *API) GetMetadataRecords(_ context.Context, _ *querytracer.Tracer, _ *storage.TenantToken, _ int, _ string) ([]*metricsmetadata.Row, error) {
-	return nil, unsupported("searchMetadata")
+	return nil, a.refuse(unsupportedSearchMetadata)
 }

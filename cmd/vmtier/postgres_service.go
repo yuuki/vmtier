@@ -27,8 +27,10 @@ func runPostgresArchiveLoop(ctx context.Context, leases archiveLeaseCoordinator,
 		lease, err := leases.AcquireLease(acquireCtx, owner, ttl)
 		cancel()
 		if err == nil {
+			stats.leaseAcquisitions.Add(1)
 			runArchiveLeadership(ctx, leases, worker, lease, interval, ttl, stats)
 		} else if ctx.Err() == nil && !errors.Is(err, catalog.ErrLeaseHeld) {
+			stats.leaseAcquireErrors.Add(1)
 			slog.Error("acquire archive lease failed", "error", err)
 		}
 		if !waitArchiveRetry(ctx, renewInterval) {
@@ -55,6 +57,11 @@ leadership:
 		case <-ctx.Done():
 			break leadership
 		case <-done:
+			// The archive loop ends before shutdown only when a pass lost the
+			// lease: the fencing token of this process is no longer current.
+			if ctx.Err() == nil {
+				stats.leaseLosses.Add(1)
+			}
 			break leadership
 		case <-ticker.C:
 			renewCtx, stop := context.WithTimeout(ctx, renewInterval)
@@ -62,6 +69,7 @@ leadership:
 			stop()
 			if err != nil {
 				if ctx.Err() == nil {
+					stats.leaseRenewalFailures.Add(1)
 					slog.Error("archive lease renewal failed; draining archive work", "error", err)
 				}
 				break leadership

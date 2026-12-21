@@ -172,6 +172,15 @@ func TestAdjacentRangesRejectInvalidResponsesAndCancellation(t *testing.T) {
 			if mode == "cancel" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("lost cancellation: %v", err)
 			}
+			// Bytes or a length other than recorded count as one corrupt read;
+			// a backend error or a cancellation does not.
+			want := uint64(0)
+			if mode == "corrupt-last" || mode == "truncated" || mode == "oversized" {
+				want = 1
+			}
+			if got := r.CorruptReads.Load(); got != want {
+				t.Fatalf("corrupt reads=%d want %d", got, want)
+			}
 		})
 	}
 }

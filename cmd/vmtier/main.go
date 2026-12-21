@@ -77,4 +77,13 @@ func newRPCServer(listen string, api *gateway.API) (*vmselectapi.Server, error) 
 
 func writeCoreQueryMetrics(w io.Writer, reader *cold.Reader, api *gateway.API) {
 	fmt.Fprintf(w, "vmtier_query_requests_total %d\nvmtier_query_errors_total %d\nvmtier_blocks_total %d\nvmtier_cache_hits_total %d\nvmtier_cache_misses_total %d\n", api.Requests.Load(), api.Errors.Load(), api.Blocks.Load(), reader.CacheHits.Load(), reader.CacheMisses.Load())
+	rpcs := api.RPCStats()
+	for i, name := range gateway.RPCs {
+		fmt.Fprintf(w, "vmtier_query_rpc_requests_total{rpc=%q} %d\nvmtier_query_rpc_errors_total{rpc=%q} %d\n", name, rpcs[i].Requests, name, rpcs[i].Errors)
+		rpcs[i].Duration.Write(w, "vmtier_query_duration_seconds", fmt.Sprintf("rpc=%q", name))
+	}
+	refused := api.UnsupportedRPCCalls()
+	for i, name := range gateway.UnsupportedRPCs {
+		fmt.Fprintf(w, "vmtier_query_unsupported_rpc_requests_total{rpc=%q} %d\n", name, refused[i])
+	}
 }

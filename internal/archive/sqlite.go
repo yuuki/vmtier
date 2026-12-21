@@ -26,7 +26,11 @@ type Archiver struct {
 	// OnWindowFailure observes an attempted window, including cancellation.
 	// It must return promptly; no callback is made for a skipped retry.
 	OnWindowFailure func(tenant, source string, err error)
-	retryAfter      map[string]time.Time
+	// OnWindowCommitted observes a published window and the time from the
+	// start of its attempt (export, verification and upload) to its commit.
+	// It must return promptly.
+	OnWindowCommitted func(tenant, source string, elapsed time.Duration)
+	retryAfter        map[string]time.Time
 }
 
 // RunPass archives at most one oldest eligible window per tenant/source. A failed
@@ -169,9 +173,13 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	// A timeout belongs to one stream, so a stalled source cannot repeatedly
 	// cancel the pass before unrelated streams get a chance to progress.
 	windowCtx, cancel := context.WithTimeout(ctx, p.windowTimeout)
+	started := time.Now()
 	next, result, err := p.archiver.publishStream(windowCtx, p.cfg, source, stream, p.generation, p.clock, nil)
 	cancel()
 	p.out.NormalizationFallbacks += result.NormalizationFallbacks
+	if result.CommittedWindows > 0 && p.archiver.OnWindowCommitted != nil {
+		p.archiver.OnWindowCommitted(stream.Tenant, stream.SourceID, time.Since(started))
+	}
 	if result.CommittedWindows > 0 {
 		p.generation = next
 		delete(p.archiver.retryAfter, key)

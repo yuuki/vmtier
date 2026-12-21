@@ -111,9 +111,13 @@ func (f *sqliteSource) handler(t *testing.T) http.Handler {
 		}
 		if strings.HasPrefix(q.Get("query"), "{") {
 			var result []any
+			second := "3"
+			if f.mode == "value-mismatch" {
+				second = "5"
+			}
 			for _, job := range f.jobs() {
 				result = append(result, map[string]any{"metric": map[string]string{"__name__": "x", "job": job}, "values": []any{
-					[]any{float64(start) / 1000, "1"}, []any{float64(start+10) / 1000, "3"}, []any{float64(end-1) / 1000, "4"},
+					[]any{float64(start) / 1000, "1"}, []any{float64(start+10) / 1000, second}, []any{float64(end-1) / 1000, "4"},
 				}})
 			}
 			if f.mode == "empty" {

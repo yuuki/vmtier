@@ -102,6 +102,41 @@ type counters struct {
 	gets, ranges, puts, deletes               atomic.Uint64
 	mpCreates, mpParts, mpCompletes, mpAborts atomic.Uint64
 	downloaded, uploaded                      atomic.Uint64
+	// responses counts HTTP attempts by ResponseClasses; throttled counts
+	// the 429 and 503 responses, which S3 services use to slow clients.
+	responses [len(ResponseClasses)]atomic.Uint64
+	throttled atomic.Uint64
+}
+
+// ResponseClasses name the outcomes of an HTTP attempt: the status class of
+// its response, or a transport error without a response.
+var ResponseClasses = [...]string{"2xx", "3xx", "4xx", "5xx", "transport_error"}
+
+// ResponseSnapshot counts the HTTP attempts of an S3 store by outcome.
+type ResponseSnapshot struct {
+	// Responses is indexed like ResponseClasses.
+	Responses [len(ResponseClasses)]uint64
+	Throttled uint64
+}
+
+func (c *counters) recordResponse(status int, err error) {
+	class := len(ResponseClasses) - 1
+	if err == nil && status >= 200 && status < 600 {
+		class = status/100 - 2
+	}
+	c.responses[class].Add(1)
+	if err == nil && (status == 429 || status == 503) {
+		c.throttled.Add(1)
+	}
+}
+
+func (c *counters) responseSnapshot() ResponseSnapshot {
+	var s ResponseSnapshot
+	for i := range c.responses {
+		s.Responses[i] = c.responses[i].Load()
+	}
+	s.Throttled = c.throttled.Load()
+	return s
 }
 
 func (c *counters) snapshot() Snapshot {
@@ -152,13 +187,33 @@ func checkRange(offset, length, max int64) error {
 	return nil
 }
 
+// ErrSizeMismatch marks a read whose object does not have the size that the
+// read expects: it is larger than the bound of a whole read, or too short for
+// the requested range. When the bound or the range comes from the recorded
+// size of an immutable object, the object is not the one that was recorded.
+var ErrSizeMismatch = errors.New("object size differs from the read")
+
+// sizeError keeps the message of a size mismatch and matches ErrSizeMismatch
+// with errors.Is.
+type sizeError string
+
+func (e sizeError) Error() string        { return string(e) }
+func (e sizeError) Is(target error) bool { return target == ErrSizeMismatch }
+
+// sizeWrap marks err, keeping its message and its chain, as a size mismatch.
+type sizeWrap struct{ err error }
+
+func (e sizeWrap) Error() string        { return e.err.Error() }
+func (e sizeWrap) Unwrap() error        { return e.err }
+func (e sizeWrap) Is(target error) bool { return target == ErrSizeMismatch }
+
 func readBounded(r io.Reader, max int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(b)) > max {
-		return nil, fmt.Errorf("object exceeds %d byte limit", max)
+		return nil, sizeError(fmt.Sprintf("object exceeds %d byte limit", max))
 	}
 	return b, nil
 }

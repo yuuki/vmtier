@@ -147,7 +147,7 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 // a second row of one timestamp is a defect.
 func checkNormalizedRows(stored int, confirmed uint64) error {
 	if stored < 0 || uint64(stored) != confirmed {
-		return fmt.Errorf("normalized packs hold %d rows, but the source confirmed %d samples", stored, confirmed)
+		return mismatchf("normalized packs hold %d rows, but the source confirmed %d samples", stored, confirmed)
 	}
 	return nil
 }
@@ -335,7 +335,7 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks 
 	}
 	cfg.Memory.setPack(packBytes + int64(cap(gotData)))
 	if !bytes.Equal(gotData, data) {
-		return ref, nil, nil, errors.New("uploaded object checksum or length mismatch")
+		return ref, nil, nil, mismatch("uploaded object checksum or length mismatch")
 	}
 	cfg.Memory.setPack(packBytes)
 	gotIndex, err := blobs.Get(ctx, ref.IndexKey)
@@ -344,7 +344,7 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks 
 	}
 	cfg.Memory.setPack(packBytes + int64(cap(gotIndex)))
 	if !bytes.Equal(gotIndex, indexData) {
-		return ref, nil, nil, errors.New("uploaded object checksum or length mismatch")
+		return ref, nil, nil, mismatch("uploaded object checksum or length mismatch")
 	}
 	cfg.Memory.setPack(packBytes)
 	return ref, gotIndex, gotData, nil
