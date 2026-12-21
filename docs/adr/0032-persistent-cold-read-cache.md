@@ -4,7 +4,8 @@
 
 Proposed for [#86](https://github.com/yuuki/vmtier/issues/86), against
 [main at aec6ab9](https://github.com/yuuki/vmtier/tree/aec6ab930fc252aa59ed5c58d227ee6477875866).
-This is a design for evaluation. No configuration or metrics below ship yet.
+An experimental service implementation is available for evaluation.
+Stock-VM differential and workload qualification remain outstanding.
 
 ## Review
 

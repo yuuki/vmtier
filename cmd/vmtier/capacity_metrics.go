@@ -88,6 +88,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	cache := reader.CacheStats()
 	fmt.Fprintf(w, "vmtier_cache_used_bytes %d\nvmtier_cache_limit_bytes %d\nvmtier_cache_entries %d\nvmtier_cache_inflight_reads %d\n", cache.UsedBytes, cache.LimitBytes, cache.Entries, cache.Inflight)
 	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\nvmtier_cold_corrupt_reads_total %d\n", cache.Evictions, reader.CorruptReads.Load())
+	writeDiskCacheMetrics(w, reader)
 	work := reader.WorkStats()
 	fmt.Fprintf(w, "vmtier_query_read_bytes_total %d\nvmtier_query_decoded_bytes_total %d\nvmtier_query_result_estimate_bytes_total %d\nvmtier_query_index_estimate_peak_bytes %d\nvmtier_query_work_peak_bytes %d\n", work.ReadBytes, work.DecodedBytes, work.ResultEstimateBytes, work.IndexEstimatePeakBytes, work.PeakBytes)
 	jsonIndexes, binaryIndexes := reader.IndexReads()
@@ -179,3 +180,41 @@ func writeGoMemoryMetrics(w io.Writer) {
 // processStart is the start of this process, close enough for restart and
 // uptime alerts.
 var processStart = time.Now()
+
+func writeDiskCacheMetrics(w io.Writer, reader *cold.Reader) {
+	if reader.Disk == nil {
+		return
+	}
+	d := reader.Disk.Stats()
+	flag := func(v bool) int {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(w, "vmtier_disk_cache_stalled %d\nvmtier_disk_cache_frozen %d\nvmtier_disk_cache_recovery_batches_total %d\n", flag(d.Stalled), flag(d.Frozen), d.Batches)
+	fmt.Fprintf(w, "vmtier_disk_cache_active %d\nvmtier_disk_cache_jobs %d\nvmtier_disk_cache_fills %d\nvmtier_disk_cache_entries %d\n", flag(d.Active), d.Jobs, d.Fills, d.Entries)
+	fmt.Fprintf(w, "vmtier_disk_cache_buffer_bytes %d\nvmtier_disk_cache_used_bytes %d\nvmtier_disk_cache_reserved_bytes %d\nvmtier_disk_cache_limit_bytes %d\n", d.Buffers, d.Used, d.Reserved, d.Limit)
+	fmt.Fprintf(w, "vmtier_disk_cache_recovery_seconds %g\nvmtier_disk_cache_wait_seconds_total %g\n", d.Recovery.Seconds(), d.Wait.Seconds())
+	for _, c := range []struct {
+		name  string
+		value uint64
+	}{
+		{"hits", d.Hits},
+		{"misses", d.Misses},
+		{"bypasses", d.Bypasses},
+		{"timeouts", d.Timeouts},
+		{"budget_exhaustions", d.Exhausted},
+		{"dropped_fills", d.Dropped},
+		{"io_errors", d.Errors},
+		{"corruptions", d.Corruptions},
+		{"evictions", d.Evictions},
+		{"read_bytes", d.ReadBytes},
+		{"written_bytes", d.WrittenBytes},
+		{"trials", d.Trials},
+		{"recoveries", d.Recoveries},
+		{"retries", d.Retries},
+	} {
+		fmt.Fprintf(w, "vmtier_disk_cache_%s_total %d\n", c.name, c.value)
+	}
+}

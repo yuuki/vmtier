@@ -989,6 +989,10 @@ def smoke(args):
                   'sources': [{'id': 'hot', 'url': 'http://127.0.0.1:1'}], 'archive_age': '3h',
                   'hot_retention': '240h', 'lateness': '30m', 'safety_margin': '30m', 'window': '1h',
                   'lateness_enforced': True, 'coverage_start_ms': 3600000}
+        config['disk_cache'] = {'dir': str(tmp / 'indexes'), 'max_bytes': 67108864,
+                                'max_entries': 64, 'max_io': 2, 'max_fills': 1,
+                                'max_buffer_bytes': 33554432, 'read_timeout_ms': 100,
+                                'query_wait_ms': 500, 'eviction': 'lru'}
         write_json(tmp / 'config.json', config)
         run([binary, 'catalog', 'init', '-config', tmp / 'config.json'])
         status = json.loads(run([binary, 'status', '-config', tmp / 'config.json'], capture=True))

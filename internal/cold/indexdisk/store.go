@@ -32,12 +32,16 @@ type Store struct {
 	entries     map[string]*entry
 	lru         list.List
 	used        int64
+	reserved    int64
+	evictions   uint64
 	frozen      bool
+	batchDone   func()
 }
 
 // Open requires a pre-existing private directory. Recovery is blocking and
 // belongs on the initialization worker, before enabling any reads.
 func Open(ctx context.Context, path string, limit int64, count int) (*Store, error) {
+
 	if limit <= 0 || count <= 0 || count > 1_000_000 {
 		return nil, errors.New("invalid disk index limits")
 	}
@@ -48,12 +52,23 @@ func Open(ctx context.Context, path string, limit int64, count int) (*Store, err
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, limit: limit, count: count, entries: make(map[string]*entry)}
-	if err = s.recover(ctx); err == nil {
-		err = ctx.Err()
-	}
+	s, err := recoverLocked(ctx, dir, limit, count, nil)
 	if err != nil {
 		_ = dir.Close()
+	}
+	return s, err
+}
+
+// Each attempt starts with an empty table and the same locked descriptor.
+func recoverLocked(ctx context.Context, dir *os.File, limit int64, count int, batchDone func()) (*Store, error) {
+	if _, err := dir.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	s := &Store{batchDone: batchDone, dir: dir, limit: limit, count: count, entries: make(map[string]*entry)}
+	if err := s.recover(ctx); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -146,6 +161,9 @@ func (s *Store) scan(ctx context.Context, apply bool) error {
 					return err
 				}
 			}
+		}
+		if len(names) > 0 && s.batchDone != nil {
+			s.batchDone()
 		}
 		if errors.Is(e, io.EOF) {
 			return nil
@@ -316,11 +334,13 @@ func (s *Store) Put(k Key, b []byte) (bool, error) {
 	case leaked:
 		s.frozen = true
 	case err != nil:
+		s.reserved = 0
 		s.lru.Remove(pending.link)
 		delete(s.entries, k.name)
 		s.used -= cost
 	default:
 		pending.unavailable = false
+		s.reserved = 0
 	}
 	return err == nil, err
 }
@@ -337,6 +357,9 @@ func (s *Store) reserve(name string, cost int64, victims []*entry) (*entry, erro
 		s.mu.Unlock()
 		err = s.remove(e)
 		s.mu.Lock()
+		if err == nil {
+			s.evictions++
+		}
 	}
 	if s.frozen {
 		for _, e := range victims {
@@ -347,5 +370,6 @@ func (s *Store) reserve(name string, cost int64, victims []*entry) (*entry, erro
 	s.insert(name, cost)
 	pending := s.entries[name]
 	pending.unavailable = true
+	s.reserved = cost
 	return pending, nil
 }

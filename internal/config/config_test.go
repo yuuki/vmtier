@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 )
 
 func good() Config {
@@ -238,5 +240,41 @@ func TestArchiveAndReaderUseIndependentAuthority(t *testing.T) {
 	}
 	if r.DedupMS != 1 || r.CoverageStart != c.CoverageStart {
 		t.Fatal("reader contract not propagated")
+	}
+}
+
+func TestDiskCacheConfig(t *testing.T) {
+	c := good()
+	dir := t.TempDir()
+	disk := indexdisk.Config{Dir: dir, MaxBytes: 1 << 30, MaxEntries: 1000, MaxIO: 4, MaxFills: 2, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 500, Eviction: "lru"}
+	c.DiskCache = &disk
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*indexdisk.Config){
+		func(d *indexdisk.Config) { d.Dir = "relative" },
+		func(d *indexdisk.Config) { d.MaxIO = d.MaxFills },
+		func(d *indexdisk.Config) { d.MaxBufferBytes-- },
+		func(d *indexdisk.Config) { d.QueryWaitMS = 0 },
+		func(d *indexdisk.Config) { d.ReadTimeoutMS = 1001 },
+		func(d *indexdisk.Config) { d.MaxEntries = 0 },
+		func(d *indexdisk.Config) { d.Eviction = "unknown" },
+	} {
+		bad := disk
+		edit(&bad)
+		c.DiskCache = &bad
+		if c.Validate() == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	c.DiskCache = &disk
+	c.Catalog.Path = filepath.Join(dir, "catalog")
+	if c.Validate() == nil {
+		t.Fatal("accepted nested catalog")
+	}
+	c.Catalog.Path = "catalog"
+	c.Store.Path = dir
+	if c.Validate() == nil {
+		t.Fatal("accepted overlapping store")
 	}
 }
