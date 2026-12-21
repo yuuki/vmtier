@@ -373,7 +373,9 @@ Even after restart, a disk hit supplies only verified bytes for an index selecte
 
 - Status: **checked**
 - Formal statement: `PersistentIndexSafe` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
-- Checked by: `model-checking`
+- Code: `Key` (`internal/cold/indexdisk/files.go`), `read` (`internal/cold/indexdisk/files.go`), `Get` (`internal/cold/indexdisk/store.go`), `Close` (`internal/cold/indexdisk/store.go`)
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`
 
 ### S-SHARE-2 SharedReadsCounted
 

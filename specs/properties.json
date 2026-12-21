@@ -890,11 +890,21 @@
      "name": "PersistentIndexSafe"
     }
    ],
-   "code": [],
-   "methods": [
-    "model-checking"
+   "code": [
+    "internal/cold/indexdisk/files.go:Key",
+    "internal/cold/indexdisk/files.go:read",
+    "internal/cold/indexdisk/store.go:Get",
+    "internal/cold/indexdisk/store.go:Close"
    ],
-   "tests": [],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold/indexdisk:TestRestartAndIdentity",
+    "internal/cold/indexdisk:TestCorruption",
+    "internal/cold/indexdisk:TestCloseDrainsWriter"
+   ],
    "assumes": [],
    "status": "checked"
   },
