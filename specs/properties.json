@@ -894,7 +894,9 @@
     "internal/cold/indexdisk/files.go:Key",
     "internal/cold/indexdisk/files.go:read",
     "internal/cold/indexdisk/store.go:Get",
-    "internal/cold/indexdisk/store.go:Close"
+    "internal/cold/indexdisk/store.go:Close",
+    "internal/cold/reader.go:selectPacks",
+    "internal/cold/reader.go:cachedBytes"
    ],
    "methods": [
     "model-checking",
@@ -903,7 +905,9 @@
    "tests": [
     "internal/cold/indexdisk:TestRestartAndIdentity",
     "internal/cold/indexdisk:TestCorruption",
-    "internal/cold/indexdisk:TestCloseDrainsWriter"
+    "internal/cold/indexdisk:TestCloseDrainsWriter",
+    "internal/cold:TestPersistentIndexReader",
+    "internal/cold:TestBinaryDiskIndexOutage"
    ],
    "assumes": [],
    "status": "checked"
@@ -920,11 +924,24 @@
      "name": "ProbeIsolation"
     }
    ],
-   "code": [],
-   "methods": [
-    "model-checking"
+   "code": [
+    "internal/cold/indexdisk/probe.go:Probe",
+    "internal/cold/indexdisk/manager.go:admit",
+    "internal/cold/cache.go:flightRead"
    ],
-   "tests": [],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold/indexdisk:TestCumulativeDiskBudget",
+    "internal/cold/indexdisk:TestProbeHandoff",
+    "internal/cold/indexdisk:TestProbeCooldown",
+    "internal/cold/indexdisk:TestTrialFillWatchdog",
+    "internal/cold/indexdisk:TestCanceledLastWaiterAtHandoff",
+    "internal/cold/indexdisk:TestCanceledFollowerDoesNotCutShortProbe",
+    "internal/cold/indexdisk:TestFillKeepsReadCapacity"
+   ],
    "assumes": [],
    "status": "checked"
   },
