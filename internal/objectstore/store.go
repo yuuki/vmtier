@@ -102,6 +102,41 @@ type counters struct {
 	gets, ranges, puts, deletes               atomic.Uint64
 	mpCreates, mpParts, mpCompletes, mpAborts atomic.Uint64
 	downloaded, uploaded                      atomic.Uint64
+	// responses counts HTTP attempts by ResponseClasses; throttled counts
+	// the 429 and 503 responses, which S3 services use to slow clients.
+	responses [len(ResponseClasses)]atomic.Uint64
+	throttled atomic.Uint64
+}
+
+// ResponseClasses name the outcomes of an HTTP attempt: the status class of
+// its response, or a transport error without a response.
+var ResponseClasses = [...]string{"2xx", "3xx", "4xx", "5xx", "transport_error"}
+
+// ResponseSnapshot counts the HTTP attempts of an S3 store by outcome.
+type ResponseSnapshot struct {
+	// Responses is indexed like ResponseClasses.
+	Responses [len(ResponseClasses)]uint64
+	Throttled uint64
+}
+
+func (c *counters) recordResponse(status int, err error) {
+	class := len(ResponseClasses) - 1
+	if err == nil && status >= 200 && status < 600 {
+		class = status/100 - 2
+	}
+	c.responses[class].Add(1)
+	if err == nil && (status == 429 || status == 503) {
+		c.throttled.Add(1)
+	}
+}
+
+func (c *counters) responseSnapshot() ResponseSnapshot {
+	var s ResponseSnapshot
+	for i := range c.responses {
+		s.Responses[i] = c.responses[i].Load()
+	}
+	s.Throttled = c.throttled.Load()
+	return s
 }
 
 func (c *counters) snapshot() Snapshot {

@@ -24,6 +24,7 @@ import (
 	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
+	"github.com/yuuki/vmtier/internal/telemetry"
 )
 
 func runServeCommand(args []string) error {
@@ -144,9 +145,9 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	if err != nil {
 		return err
 	}
-	var stats serviceStats
+	stats := newServiceStats()
 	stats.windowFailures.init(c)
-	mux := serveMux(ctx, c, reader, api, blobs, &stats)
+	mux := serveMux(ctx, c, reader, api, blobs, stats)
 	// No endpoint reads a request body. The shared checks end with ctx; wait
 	// for them before the deferred catalog close releases the SQLite lock.
 	defer func() { cancel(); mux.Wait() }()
@@ -161,11 +162,11 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	}()
 	webDone := make(chan error, 1)
 	go func() { webDone <- web.Serve(ln) }()
-	newArchiver, err := archiveWorkers(c, blobs, &stats)
+	newArchiver, err := archiveWorkers(c, blobs, stats)
 	if err != nil {
 		return err
 	}
-	archiveDone := startServiceArchiver(ctx, db, newArchiver, c, &stats)
+	archiveDone := startServiceArchiver(ctx, db, newArchiver, c, stats)
 	defer func() { cancel(); <-archiveDone }()
 	slog.Info("service started", "catalog_type", c.Catalog.Type, "catalog_id", c.Catalog.ID, "rpc", rpcAddr, "http", ln.Addr().String())
 	select {
@@ -211,7 +212,7 @@ func archiveWorkers(c *config.Config, blobs objectstore.BlobStore, stats *servic
 	return func(repo catalog.Repository) archivePassRunner {
 		cfg := c.Archive(0, 0)
 		cfg.Memory = &stats.archiveMemory
-		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), OnWindowFailure: stats.windowFailures.record}
+		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), OnWindowFailure: stats.windowFailures.record, OnWindowCommitted: stats.observeWindow}
 		if compInterval > 0 {
 			compactor := &archive.Compactor{
 				Store:         blobs,
@@ -260,6 +261,18 @@ type serviceStats struct {
 	normalizedWindows, normalizationFallbacks atomic.Uint64
 	lastCommit                                atomic.Int64
 	leader                                    atomic.Bool
+	// lastSuccess is the Unix time of the last pass without an error.
+	lastSuccess atomic.Int64
+	// passDuration observes each pass of the worker, with the compaction and
+	// garbage collection that it runs; windowDuration each published window.
+	passDuration, windowDuration *telemetry.Histogram
+	// The PostgreSQL archive lease: acquisitions, renewals that failed, and
+	// acquisitions that failed for a reason other than another holder.
+	leaseAcquisitions, leaseRenewalFailures, leaseAcquireErrors atomic.Uint64
+}
+
+func newServiceStats() *serviceStats {
+	return &serviceStats{passDuration: telemetry.NewHistogram(telemetry.ArchiveBuckets), windowDuration: telemetry.NewHistogram(telemetry.ArchiveBuckets)}
 }
 
 type archivePassRunner interface {
@@ -268,8 +281,15 @@ type archivePassRunner interface {
 
 func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time.Duration, stats *serviceStats) {
 	for ctx.Err() == nil {
-		result, err := worker.RunPass(ctx, time.Now())
+		started := time.Now()
+		result, err := worker.RunPass(ctx, started)
 		stats.passes.Add(1)
+		if ctx.Err() == nil {
+			stats.passDuration.ObserveSince(started)
+			if err == nil {
+				stats.lastSuccess.Store(time.Now().Unix())
+			}
+		}
 		// A pass can commit windows for some streams and then lose the lease
 		// on a later one, so the loop counts the result before it stops.
 		leaseLost := false
@@ -304,6 +324,10 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 		case <-timer.C:
 		}
 	}
+}
+
+func (s *serviceStats) observeWindow(_, _ string, elapsed time.Duration) {
+	s.windowDuration.Observe(elapsed.Seconds())
 }
 
 // httpCheckTimeout bounds the catalog work of one HTTP check or scrape.
@@ -468,6 +492,9 @@ func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *g
 // the committed windows had and how many rows their packs hold.
 func writeArchiveMetrics(w io.Writer, stats *serviceStats) {
 	fmt.Fprintf(w, "vmtier_archive_passes_total %d\nvmtier_archive_failed_passes_total %d\nvmtier_archive_committed_windows_total %d\nvmtier_archive_samples_total %d\nvmtier_archive_bytes_total %d\nvmtier_archive_last_commit_timestamp_seconds %d\n", stats.passes.Load(), stats.failures.Load(), stats.windows.Load(), stats.samples.Load(), stats.bytes.Load(), stats.lastCommit.Load())
+	fmt.Fprintf(w, "vmtier_archive_last_success_timestamp_seconds %d\n", stats.lastSuccess.Load())
+	stats.passDuration.Write(w, "vmtier_archive_pass_duration_seconds", "")
+	stats.windowDuration.Write(w, "vmtier_archive_window_duration_seconds", "")
 	fmt.Fprintf(w, "vmtier_archive_source_samples_total %d\nvmtier_archive_stored_samples_total %d\nvmtier_archive_normalized_windows_total %d\nvmtier_archive_normalization_fallbacks_total %d\n", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
 }
 
@@ -480,6 +507,7 @@ func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, rea
 		leader = 1
 	}
 	fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
+	fmt.Fprintf(w, "vmtier_archive_lease_acquisitions_total %d\nvmtier_archive_lease_renewal_failures_total %d\nvmtier_archive_lease_acquire_errors_total %d\n", stats.leaseAcquisitions.Load(), stats.leaseRenewalFailures.Load(), stats.leaseAcquireErrors.Load())
 	writeObjectStoreMetrics(w, blobs)
 	writeCapacityMetrics(ctx, w, reader, api, stats)
 	writeCatalogMetrics(ctx, w, c, reader)
@@ -492,6 +520,16 @@ func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
 		s := ioStats.Stats()
 		fmt.Fprintf(w, "vmtier_object_get_requests_total %d\nvmtier_object_range_requests_total %d\nvmtier_object_download_bytes_total %d\nvmtier_object_put_requests_total %d\nvmtier_object_delete_requests_total %d\nvmtier_object_multipart_create_requests_total %d\nvmtier_object_multipart_part_requests_total %d\nvmtier_object_multipart_complete_requests_total %d\nvmtier_object_multipart_abort_requests_total %d\n",
 			s.Gets, s.RangeGets, s.DownloadedBytes, s.Puts, s.Deletes, s.MultipartCreates, s.MultipartParts, s.MultipartCompletes, s.MultipartAborts)
+		fmt.Fprintf(w, "vmtier_object_upload_bytes_total %d\n", s.UploadedBytes)
+	}
+	if responses, ok := blobs.(interface {
+		ResponseStats() objectstore.ResponseSnapshot
+	}); ok {
+		s := responses.ResponseStats()
+		for i, class := range objectstore.ResponseClasses {
+			fmt.Fprintf(w, "vmtier_s3_responses_total{class=%q} %d\n", class, s.Responses[i])
+		}
+		fmt.Fprintf(w, "vmtier_s3_throttled_responses_total %d\n", s.Throttled)
 	}
 	if budget, ok := blobs.(interface {
 		BudgetStats() objectstore.BudgetSnapshot

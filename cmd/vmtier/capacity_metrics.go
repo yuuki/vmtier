@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"runtime/metrics"
 	"sort"
 	"sync"
+	"time"
 
+	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold"
 	"github.com/yuuki/vmtier/internal/config"
@@ -21,18 +24,20 @@ type streamMetricKey struct{ tenant, source string }
 // strings can add a label value, so retries cannot grow this map.
 type windowFailureMetrics struct {
 	mu     sync.Mutex
-	counts map[streamMetricKey][3]uint64
+	counts map[streamMetricKey][len(windowFailureReasons)]uint64
 }
 
-var windowFailureReasons = [3]string{"error", "timeout", "canceled"}
+// windowFailureReasons are the reason labels of failed windows. A data
+// mismatch is "verification" even when it ends in a timeout or cancellation.
+var windowFailureReasons = [...]string{"error", "timeout", "canceled", "verification"}
 
 func (m *windowFailureMetrics) init(c *config.Config) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.counts = make(map[streamMetricKey][3]uint64, len(c.Tenants)*len(c.Sources))
+	m.counts = make(map[streamMetricKey][len(windowFailureReasons)]uint64, len(c.Tenants)*len(c.Sources))
 	for _, tenant := range c.Tenants {
 		for _, source := range c.Sources {
-			m.counts[streamMetricKey{tenant, source.ID}] = [3]uint64{}
+			m.counts[streamMetricKey{tenant, source.ID}] = [len(windowFailureReasons)]uint64{}
 		}
 	}
 }
@@ -42,7 +47,9 @@ func (m *windowFailureMetrics) record(tenant, source string, err error) {
 		return
 	}
 	reason := 0
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, archive.ErrVerificationMismatch) {
+		reason = 3
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		reason = 1
 	} else if errors.Is(err, context.Canceled) {
 		reason = 2
@@ -59,7 +66,7 @@ func (m *windowFailureMetrics) record(tenant, source string, err error) {
 func (m *windowFailureMetrics) write(w io.Writer) {
 	m.mu.Lock()
 	keys := make([]streamMetricKey, 0, len(m.counts))
-	counts := make(map[streamMetricKey][3]uint64, len(m.counts))
+	counts := make(map[streamMetricKey][len(windowFailureReasons)]uint64, len(m.counts))
 	for key, count := range m.counts {
 		keys = append(keys, key)
 		counts[key] = count
@@ -80,7 +87,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	fmt.Fprintf(w, "vmtier_query_memory_limit_bytes %d\nvmtier_query_work_bytes %d\nvmtier_query_memory_reserved_bytes %d\n", admission.LimitBytes, admission.WorkBytes, admission.ReservedBytes)
 	cache := reader.CacheStats()
 	fmt.Fprintf(w, "vmtier_cache_used_bytes %d\nvmtier_cache_limit_bytes %d\nvmtier_cache_entries %d\nvmtier_cache_inflight_reads %d\n", cache.UsedBytes, cache.LimitBytes, cache.Entries, cache.Inflight)
-	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\n", cache.Evictions)
+	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\nvmtier_cold_checksum_mismatches_total %d\n", cache.Evictions, reader.ChecksumMismatches.Load())
 	work := reader.WorkStats()
 	fmt.Fprintf(w, "vmtier_query_read_bytes_total %d\nvmtier_query_decoded_bytes_total %d\nvmtier_query_result_estimate_bytes_total %d\nvmtier_query_index_estimate_peak_bytes %d\nvmtier_query_work_peak_bytes %d\n", work.ReadBytes, work.DecodedBytes, work.ResultEstimateBytes, work.IndexEstimatePeakBytes, work.PeakBytes)
 	jsonIndexes, binaryIndexes := reader.IndexReads()
@@ -166,4 +173,9 @@ func writeGoMemoryMetrics(w io.Writer) {
 			fmt.Fprintf(w, "%s %d\n", names[i].prometheus, sample.Value.Uint64())
 		}
 	}
+	fmt.Fprintf(w, "vmtier_go_goroutines %d\nvmtier_process_start_time_seconds %.3f\n", runtime.NumGoroutine(), float64(processStart.UnixMilli())/1000)
 }
+
+// processStart is the start of this process, close enough for restart and
+// uptime alerts.
+var processStart = time.Now()

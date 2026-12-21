@@ -104,6 +104,11 @@ func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Body = countedBody{r.Body, &t.stats.uploaded}
 	}
 	resp, err := t.base.RoundTrip(r)
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	t.stats.recordResponse(status, err)
 	if resp != nil && resp.Body != nil {
 		resp.Body = countedBody{resp.Body, &t.stats.downloaded}
 	}
@@ -234,6 +239,9 @@ func validateS3Endpoint(endpoint string) error {
 func (s *S3) Stats() Snapshot { return s.stats.snapshot() }
 
 func (s *S3) BudgetStats() BudgetSnapshot { return s.budget.snapshot() }
+
+// ResponseStats counts the HTTP attempts of this store by outcome.
+func (s *S3) ResponseStats() ResponseSnapshot { return s.stats.responseSnapshot() }
 
 func s3Error(err error) error {
 	var api smithy.APIError

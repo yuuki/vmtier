@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 
@@ -21,7 +23,8 @@ import (
 var (
 	metricSampleLine = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[a-zA-Z_][a-zA-Z0-9_]*="(?:[^"\\\n]|\\.)*"(?:,[a-zA-Z_][a-zA-Z0-9_]*="(?:[^"\\\n]|\\.)*")*\})? (\S+)$`)
 	metricHelpLine   = regexp.MustCompile(`^# HELP ([a-zA-Z_:][a-zA-Z0-9_:]*) ([^\\\n]+)$`)
-	metricTypeLine   = regexp.MustCompile(`^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) (counter|gauge)$`)
+	metricTypeLine   = regexp.MustCompile(`^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) (counter|gauge|histogram)$`)
+	metricLabelPair  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\\n]|\\.)*)"`)
 )
 
 // checkExposition checks the rules of the Prometheus text format 0.0.4 that
@@ -36,6 +39,7 @@ func checkExposition(t *testing.T, text string) []string {
 	}
 	var names []string
 	seen := map[string]bool{}
+	buckets := map[string]histogramSeries{}
 	current, state := "", "samples"
 	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if m := metricHelpLine.FindStringSubmatch(line); m != nil {
@@ -67,21 +71,91 @@ func checkExposition(t *testing.T, text string) []string {
 		if m == nil {
 			t.Fatalf("line %d is not a valid sample, HELP or TYPE line: %q", i+1, line)
 		}
-		if _, ok := metricFamilies[m[1]]; !ok {
+		name := metricFamilyName(m[1])
+		family, ok := metricFamilies[name]
+		if !ok {
 			t.Fatalf("line %d: metric %s is not in metricFamilies", i+1, m[1])
 		}
-		if m[1] != current || state == "help" {
+		if name != current || state == "help" {
 			t.Fatalf("line %d: sample of %s is not in the group after its TYPE line:\n%s", i+1, m[1], text)
 		}
-		if _, err := strconv.ParseFloat(m[3], 64); err != nil {
+		value, err := strconv.ParseFloat(m[3], 64)
+		if err != nil {
 			t.Fatalf("line %d: value %q of %s does not parse: %v", i+1, m[3], m[1], err)
+		}
+		if family.kind == histogram {
+			if m[1] == name {
+				t.Fatalf("line %d: histogram %s has a sample without a _bucket, _sum or _count suffix", i+1, name)
+			}
+			checkHistogramSample(t, i+1, name, m[1], m[2], value, buckets)
+		} else if m[1] != name {
+			t.Fatalf("line %d: %s is not a histogram", i+1, name)
 		}
 		state = "samples"
 	}
 	if state == "help" {
 		t.Fatalf("exposition ends after a HELP line:\n%s", text)
 	}
+	for key, series := range buckets {
+		if !series.inf || !series.counted || series.last != series.count {
+			t.Fatalf("histogram series %s lacks a +Inf bucket or a _count equal to it", key)
+		}
+	}
 	return names
+}
+
+// histogramSeries is the state of one histogram series in checkExposition.
+type histogramSeries struct {
+	last, count  float64
+	bound        float64
+	inf, counted bool
+	started      bool
+}
+
+// checkHistogramSample checks that the buckets of each series have increasing
+// bounds and counts, end with +Inf, and that _count equals the +Inf bucket.
+func checkHistogramSample(t *testing.T, line int, name, sample, labels string, value float64, series map[string]histogramSeries) {
+	t.Helper()
+	var le []string
+	var others []string
+	for _, pair := range metricLabelPair.FindAllStringSubmatch(labels, -1) {
+		if pair[1] == "le" {
+			le = pair
+		} else {
+			others = append(others, pair[0])
+		}
+	}
+	key := name + "{" + strings.Join(others, ",") + "}"
+	if strings.HasSuffix(sample, "_bucket") {
+		if le == nil {
+			t.Fatalf("line %d: bucket of %s has no le label", line, name)
+		}
+		s := series[key]
+		if s.inf || s.counted {
+			t.Fatalf("line %d: bucket of %s after its +Inf bucket or _count", line, name)
+		}
+		bound := math.Inf(1)
+		if le[2] != "+Inf" {
+			var err error
+			if bound, err = strconv.ParseFloat(le[2], 64); err != nil {
+				t.Fatalf("line %d: le %q of %s does not parse", line, le[2], name)
+			}
+		}
+		if s.started && (bound <= s.bound || value < s.last) {
+			t.Fatalf("line %d: buckets of %s are not cumulative", line, name)
+		}
+		s.started, s.bound, s.last, s.inf = true, bound, value, math.IsInf(bound, 1)
+		series[key] = s
+		return
+	}
+	if le != nil {
+		t.Fatalf("line %d: %s has an le label", line, sample)
+	}
+	if strings.HasSuffix(sample, "_count") {
+		s := series[key]
+		s.count, s.counted = value, true
+		series[key] = s
+	}
 }
 
 func TestExposeMetricsGroupsSamplesAfterTheirMetadata(t *testing.T) {
@@ -161,11 +235,13 @@ func TestServiceMetricsAreAValidExposition(t *testing.T) {
 	if _, err := api.InitSearch(ctx, nil, &storage.SearchQuery{AccountID: 1, ProjectID: 2, MinTimestamp: 1, MaxTimestamp: 2}); querylimit.Reason(err) != querylimit.ReadBytes {
 		t.Fatalf("fixture refusal: %v", err)
 	}
-	var stats serviceStats
+	stats := newServiceStats()
 	stats.windowFailures.init(&c)
 	stats.windowFailures.record("1:2", "hot", context.DeadlineExceeded)
+	stats.passDuration.Observe(1.5)
+	stats.observeWindow("1:2", "hot", 3*time.Second)
 	recorder := httptest.NewRecorder()
-	serveMux(ctx, &c, reader, api, store, &stats).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	serveMux(ctx, &c, reader, api, store, stats).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("scrape status=%d", recorder.Code)
 	}
@@ -174,7 +250,7 @@ func TestServiceMetricsAreAValidExposition(t *testing.T) {
 	}
 	names := checkExposition(t, recorder.Body.String())
 	// The labeled families written in loops are among the checked groups.
-	for _, want := range []string{"vmtier_stream_coverage_end_ms", "vmtier_stream_archive_lag_seconds", "vmtier_coverage_end_ms", "vmtier_query_limit_refusals_total", "vmtier_archive_failed_windows_total", "vmtier_catalog_unpublished_objects", "vmtier_build_info", "vmtier_ready"} {
+	for _, want := range []string{"vmtier_stream_coverage_end_ms", "vmtier_stream_archive_lag_seconds", "vmtier_coverage_end_ms", "vmtier_query_limit_refusals_total", "vmtier_archive_failed_windows_total", "vmtier_catalog_unpublished_objects", "vmtier_build_info", "vmtier_ready", "vmtier_query_duration_seconds", "vmtier_query_unsupported_rpc_requests_total", "vmtier_archive_pass_duration_seconds", "vmtier_archive_window_duration_seconds"} {
 		found := false
 		for _, name := range names {
 			found = found || name == want

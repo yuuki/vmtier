@@ -172,6 +172,14 @@ func TestAdjacentRangesRejectInvalidResponsesAndCancellation(t *testing.T) {
 			if mode == "cancel" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("lost cancellation: %v", err)
 			}
+			// Only corrupt bytes count as a checksum mismatch, once per read.
+			want := uint64(0)
+			if mode == "corrupt-last" {
+				want = 1
+			}
+			if got := r.ChecksumMismatches.Load(); got != want {
+				t.Fatalf("checksum mismatches=%d want %d", got, want)
+			}
 		})
 	}
 }

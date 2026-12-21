@@ -38,7 +38,7 @@ func verifyRawResponse(body io.Reader, maxBytes int64, maxSamples int, start, en
 		return fmt.Errorf("incomplete or invalid raw verification JSON: %w", err)
 	}
 	if len(v.seen) != len(want) {
-		return errors.New("native export includes series absent from raw source")
+		return mismatch("native export includes series absent from raw source")
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (v *rawVerifier) series() error {
 		return errors.New("raw verification missing metric or values")
 	}
 	if s.count != len(s.expected) {
-		return errors.New("raw source/native sample count mismatch")
+		return mismatch("raw source/native sample count mismatch")
 	}
 	return nil
 }
@@ -256,7 +256,7 @@ func (s *rawSeries) decodeMetric() error {
 	var ok bool
 	s.expected, ok = s.v.want[key]
 	if !ok {
-		return errors.New("raw source includes series absent from native export")
+		return mismatch("raw source includes series absent from native export")
 	}
 	s.v.seen[key] = true
 	s.metric = true
@@ -331,18 +331,18 @@ func (s *rawSeries) add(row sample) error {
 
 func (v *rawVerifier) compare(actual sample, expected []sample, i int) error {
 	if i >= len(expected) {
-		return errors.New("raw source/native sample count mismatch")
+		return mismatch("raw source/native sample count mismatch")
 	}
 	if actual.timestamp < v.start || actual.timestamp >= v.end || actual.timestamp != expected[i].timestamp {
-		return errors.New("raw source/native timestamp mismatch")
+		return mismatch("raw source/native timestamp mismatch")
 	}
 	if math.IsNaN(actual.value) {
 		// The native decimal codec only supports the stale NaN sentinel.
 		if !decimal.IsStaleNaN(expected[i].value) {
-			return errors.New("raw source/native stale marker mismatch")
+			return mismatch("raw source/native stale marker mismatch")
 		}
 	} else if math.Float64bits(actual.value) != math.Float64bits(expected[i].value) {
-		return errors.New("raw source/native value mismatch")
+		return mismatch("raw source/native value mismatch")
 	}
 	return nil
 }

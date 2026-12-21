@@ -19,9 +19,11 @@ text format requires.
   answer, `exposeMetrics` (`cmd/vmtier/metric_families.go`) puts the samples of
   each metric name together, in the order of their first line, and writes a
   `# HELP` and a `# TYPE` line before them.
-- `metricFamilies` lists every metric name with its type (`counter` or
-  `gauge`) and one line of help. A metric name ends in `_total` exactly when it
-  is a counter.
+- `metricFamilies` lists every metric name with its type (`counter`, `gauge`
+  or `histogram`) and one line of help. A metric name ends in `_total` exactly
+  when it is a counter. The `_bucket`, `_sum` and `_count` samples of a
+  histogram are written under the name of the histogram
+  ([ADR 0033](0033-latency-error-and-integrity-metrics.md)).
 - The answer has `Content-Type: text/plain; version=0.0.4; charset=utf-8`.
 - The metric names, labels and values do not change. A scraper that skips the
   lines that start with `#`, as the scripts in `scripts/` do, reads the same

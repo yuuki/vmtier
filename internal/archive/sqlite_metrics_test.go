@@ -70,3 +70,43 @@ func TestSQLiteWindowFailureObserverCountsCanceledAttempt(t *testing.T) {
 		t.Fatalf("canceled attempt: result=%+v failure=%v count=%d pass error=%v", result, failure, count, err)
 	}
 }
+
+// The commit observer sees each published window once, with a positive
+// duration, and no window that failed.
+func TestSQLiteWindowCommitObserverSeesPublishedWindowsOnly(t *testing.T) {
+	server, source := newSQLiteSource(t, "")
+	source.down.Store(true)
+	cfg := baseConfig(server.URL)
+	cfg.Tenants = []string{"7:3", "8:1"}
+	a, _ := newSQLiteArchiver(t, cfg)
+	committed := map[string]int{}
+	a.OnWindowCommitted = func(tenant, source string, elapsed time.Duration) {
+		if source != cfg.Sources[0].ID || elapsed <= 0 {
+			t.Errorf("unexpected commit observation: %s %s %v", tenant, source, elapsed)
+		}
+		committed[tenant]++
+	}
+	result, err := a.RunPass(context.Background(), testNow)
+	if err == nil || result.CommittedWindows != 1 || len(committed) != 1 || committed["8:1"] != 1 {
+		t.Fatalf("pass=%+v err=%v commits=%v", result, err, committed)
+	}
+}
+
+// A window whose raw source disagrees with the native export fails with
+// ErrVerificationMismatch; a source that cannot answer completely does not.
+func TestSQLiteWindowFailureMarksVerificationMismatch(t *testing.T) {
+	for mode, want := range map[string]bool{"value-mismatch": true, "partial": false} {
+		t.Run(mode, func(t *testing.T) {
+			server, _ := newSQLiteSource(t, mode)
+			a, _ := newSQLiteArchiver(t, baseConfig(server.URL))
+			var failure error
+			a.OnWindowFailure = func(_, _ string, err error) { failure = err }
+			if _, err := a.RunPass(context.Background(), testNow); err == nil || failure == nil {
+				t.Fatalf("window did not fail: pass error=%v failure=%v", err, failure)
+			}
+			if errors.Is(failure, ErrVerificationMismatch) != want {
+				t.Fatalf("errors.Is(%v, ErrVerificationMismatch) != %v", failure, want)
+			}
+		})
+	}
+}

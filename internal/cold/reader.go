@@ -43,6 +43,9 @@ type Reader struct {
 	indexReads, indexNanos [2]atomic.Uint64
 	CacheHits              atomic.Uint64
 	CacheMisses            atomic.Uint64
+	// ChecksumMismatches counts object reads whose bytes differ from the
+	// SHA-256 that the catalog or the pack directory records: corrupt Cold data.
+	ChecksumMismatches atomic.Uint64
 }
 
 func (r *Reader) RequiredEnd(now time.Time) int64 {
@@ -194,6 +197,7 @@ func (r *Reader) cached(ctx context.Context, key string, offset, length int64, s
 			return nil, errors.New("Range GET length differs from directory")
 		}
 		if pack.Sum(data) != sum {
+			r.ChecksumMismatches.Add(1)
 			return nil, errors.New("immutable object checksum mismatch")
 		}
 		if err := readCtx.Err(); err != nil {
@@ -560,6 +564,7 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 			ref := selected.ref
 			offset := ref.Offset - start
 			if pack.Sum(data[offset:offset+ref.Length]) != ref.SHA256 {
+				r.ChecksumMismatches.Add(1)
 				return nil, errors.New("immutable object checksum mismatch")
 			}
 		}

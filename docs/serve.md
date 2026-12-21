@@ -439,6 +439,16 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_s3_rejected_requests_total`, `vmtier_s3_canceled_requests_total` | Queue refusals and canceled waits |
 | `vmtier_s3_in_flight_requests`, `vmtier_s3_queued_requests` | Current budget occupancy |
 | `vmtier_build_info{version,commit,go_version,vm_version}` | Constant 1; identifies the running build, as `vmtier version` does |
+| `vmtier_query_rpc_requests_total{rpc}`, `vmtier_query_rpc_errors_total{rpc}` | Calls and failed calls of each supported vmselect RPC: `search`, `search_metric_names`, `label_names`, `label_values` |
+| `vmtier_query_duration_seconds{rpc}` | Histogram of the duration of each supported RPC. A `search` ends when vmselect closes its iterator, so it includes the transfer of the blocks |
+| `vmtier_query_unsupported_rpc_requests_total{rpc}` | Calls of each RPC that the read-only gateway refuses, such as `tsdbStatus` or `tenants`; a steady rate means that a client asks Cold for something it cannot answer |
+| `vmtier_archive_pass_duration_seconds`, `vmtier_archive_window_duration_seconds` | Histograms of each worker pass (with the compaction and garbage collection that it runs) and of each published window, from the start of its attempt to its commit |
+| `vmtier_archive_last_success_timestamp_seconds` | Last archive pass without an error; zero before one. It advances also when no window is due |
+| `vmtier_archive_lease_acquisitions_total`, `vmtier_archive_lease_renewal_failures_total`, `vmtier_archive_lease_acquire_errors_total` | PostgreSQL only (zero with SQLite): lease acquisitions, renewals that failed and ended leadership, and acquisitions that failed for a reason other than another holder. A rising acquisition count on several replicas means that the lease moves between them |
+| `vmtier_object_upload_bytes_total` | Object bytes sent, including S3 SDK retries |
+| `vmtier_s3_responses_total{class}`, `vmtier_s3_throttled_responses_total` | S3 HTTP attempts, including SDK retries, by `class` (`2xx`, `3xx`, `4xx`, `5xx`, `transport_error`), and responses with status 429 or 503, which ask the client to slow down |
+| `vmtier_cold_checksum_mismatches_total` | Cold object reads whose bytes differ from the recorded SHA-256. The query fails; any increase means corrupt Cold data and needs investigation |
+| `vmtier_go_goroutines`, `vmtier_process_start_time_seconds` | Goroutines that exist now, and the start of this process |
 | `vmtier_orphan_gc_enabled` | 1 when `service.orphan_gc_interval` is set |
 | `vmtier_orphan_gc_passes_total`, `vmtier_orphan_gc_failed_passes_total` | Garbage collection passes of this process and passes that ended with an error |
 | `vmtier_orphan_gc_claimed_objects_total`, `vmtier_orphan_gc_aborted_uploads_total`, `vmtier_orphan_gc_deleted_objects_total` | Keys claimed (including retried claims), active recorded multipart uploads aborted (excluding already-absent `NoSuchUpload`), and objects deleted |

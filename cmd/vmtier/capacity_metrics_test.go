@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
@@ -32,6 +33,8 @@ func TestWindowFailureMetricsAreBoundedAndResetOnRestart(t *testing.T) {
 			m.record("1:2", "hot", errors.New("secret dynamic error text"))
 			m.record("1:2", "hot", fmt.Errorf("wrapped: %w", context.DeadlineExceeded))
 			m.record("1:2", "hot", context.Canceled)
+			// A mismatch counts as verification, also when it ends in a timeout.
+			m.record("1:2", "hot", errors.Join(fmt.Errorf("verify: %w", archive.ErrVerificationMismatch), context.DeadlineExceeded))
 			m.record("unknown", "hot", errors.New("unknown stream"))
 			m.record("1:2", "hot", nil)
 		}()
@@ -39,10 +42,10 @@ func TestWindowFailureMetricsAreBoundedAndResetOnRestart(t *testing.T) {
 	workers.Wait()
 	var output bytes.Buffer
 	m.write(&output)
-	if strings.Contains(output.String(), "secret") || strings.Contains(output.String(), "unknown") || strings.Count(output.String(), "\n") != 3 {
+	if strings.Contains(output.String(), "secret") || strings.Contains(output.String(), "unknown") || strings.Count(output.String(), "\n") != 4 {
 		t.Fatalf("unbounded metric labels: %s", output.String())
 	}
-	for _, reason := range []string{"error", "timeout", "canceled"} {
+	for _, reason := range []string{"error", "timeout", "canceled", "verification"} {
 		if !strings.Contains(output.String(), `reason="`+reason+`"} 10`) {
 			t.Fatalf("missing %s attempts: %s", reason, output.String())
 		}
@@ -50,7 +53,7 @@ func TestWindowFailureMetricsAreBoundedAndResetOnRestart(t *testing.T) {
 	m.init(config)
 	output.Reset()
 	m.write(&output)
-	if strings.Count(output.String(), "} 0\n") != 3 {
+	if strings.Count(output.String(), "} 0\n") != 4 {
 		t.Fatalf("new process counters did not reset: %s", output.String())
 	}
 }

@@ -500,13 +500,13 @@ func compareCounts(mode string, want map[string]count, got map[string]int) error
 			expected = n.stale
 		}
 		if got[key] != expected {
-			return fmt.Errorf("source completeness mismatch for %s: native=%d oracle=%d", mode, expected, got[key])
+			return mismatchf("source completeness mismatch for %s: native=%d oracle=%d", mode, expected, got[key])
 		}
 		delete(got, key)
 	}
 	for _, n := range got {
 		if n != 0 {
-			return fmt.Errorf("source completeness mismatch: oracle includes series absent from native %s", mode)
+			return mismatchf("source completeness mismatch: oracle includes series absent from native %s", mode)
 		}
 	}
 	return nil
