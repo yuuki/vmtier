@@ -425,6 +425,9 @@ UploadParts(p) ==
                    localGen, localCov, granted, gcvars>>
 
 \* CompleteMultipartUpload finalizes uploaded parts into an object.
+\* S3 reply loss is independent of the database reply budget. A retry and
+\* abort after successful completion find no upload. The client gives up,
+\* leaving the stored object and recorded upload ID for the collector.
 CompleteMultipart(p) ==
     LET st == stage[p] IN
     /\ Multipart
@@ -434,7 +437,10 @@ CompleteMultipart(p) ==
        THEN /\ \E v \in {<<st.stream, st.idx, st.end>>, Corrupt} :
                 objects' = [objects EXCEPT ![st.key] = v]
             /\ mpu' = [mpu EXCEPT ![st.key] = "none"]
-            /\ stage' = [stage EXCEPT ![p].phase = IF ReadBack THEN "uploaded" ELSE "verified"]
+            /\ \E lost \in BOOLEAN :
+                stage' = [stage EXCEPT ![p] =
+                    IF lost THEN NoStage
+                    ELSE [st EXCEPT !.phase = IF ReadBack THEN "uploaded" ELSE "verified"]]
             /\ strays' = IF Ledger /\ ledger[st.key] # "pending" THEN strays \cup {st.key} ELSE strays
        ELSE /\ stage' = [stage EXCEPT ![p] = NoStage]
             /\ UNCHANGED <<objects, mpu, strays>>

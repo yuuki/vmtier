@@ -78,6 +78,11 @@ records a fresh pending key. Even if retention removes the sources in
 between, recording can succeed. `CompactCommit` must reject a stale plan,
 leaving its key available for collection.
 
+A lost S3 completion reply ends the attempt with a stored object and
+no active multipart upload. The ledger retains the upload ID until
+publication or collection. The database reply budget does not limit S3
+reply loss. The SDK retry and abort that find no upload are implicit.
+
 A collector claims a batch atomically and deletes one key at a time.
 A late PUT can land after its delete while the collector works on another
 key. One transaction forgets all successful deletes, including the first
