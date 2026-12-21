@@ -186,6 +186,10 @@ func writeDiskCacheMetrics(w io.Writer, reader *cold.Reader) {
 		return
 	}
 	d := reader.Disk.Stats()
+	fmt.Fprintf(w, "vmtier_disk_cache_entry_limit %d\nvmtier_disk_cache_job_limit %d\nvmtier_disk_cache_fill_limit %d\nvmtier_disk_cache_buffer_limit_bytes %d\n", d.EntryLimit, d.JobLimit, d.FillLimit, d.BufferLimit)
+	fmt.Fprintf(w, "vmtier_disk_cache_evictions_by_limit_total{limit=\"bytes\"} %d\n", d.EvictionReasons.BytesOnly)
+	fmt.Fprintf(w, "vmtier_disk_cache_evictions_by_limit_total{limit=\"entries\"} %d\n", d.EvictionReasons.EntriesOnly)
+	fmt.Fprintf(w, "vmtier_disk_cache_evictions_by_limit_total{limit=\"both\"} %d\n", d.EvictionReasons.Both)
 	flag := func(v bool) int {
 		if v {
 			return 1
@@ -208,6 +212,8 @@ func writeDiskCacheMetrics(w io.Writer, reader *cold.Reader) {
 		{"vmtier_disk_cache_dropped_fills_total", d.Dropped},
 		{"vmtier_disk_cache_io_errors_total", d.Errors},
 		{"vmtier_disk_cache_corruptions_total", d.Corruptions},
+		{"vmtier_disk_cache_evicted_bytes_total", d.EvictionReasons.ChargedBytes},
+		{"vmtier_disk_cache_successful_fills_total", d.SuccessfulFills},
 		{"vmtier_disk_cache_evictions_total", d.Evictions},
 		{"vmtier_disk_cache_read_bytes_total", d.ReadBytes},
 		{"vmtier_disk_cache_written_bytes_total", d.WrittenBytes},

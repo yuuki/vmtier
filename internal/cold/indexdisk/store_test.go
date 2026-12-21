@@ -261,3 +261,31 @@ func TestCloseDrainsWriter(t *testing.T) {
 	_, err = reopened.Get(k)
 	check(t, err)
 }
+
+func TestEvictionPressure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		want  EvictionStats
+	}{
+		{"bytes", 3, EvictionStats{BytesOnly: 2}},
+		{"both then bytes", 2, EvictionStats{Both: 1, BytesOnly: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openStore(t, directory(t), 1<<20, tc.count)
+			s.limit = 2 * s.unit
+			for _, name := range []string{"a", "b"} {
+				put(t, s, key(t, scope(), name, []byte(name)), []byte(name))
+			}
+			data := make([]byte, s.unit+1)
+			put(t, s, key(t, scope(), "large", data), data)
+			var got Stats
+			s.snapshot(&got)
+			want := tc.want
+			want.ChargedBytes = uint64(2 * s.unit)
+			if got.Evictions != 2 || got.EvictionReasons != want {
+				t.Fatalf("got %+v, want two evictions %+v", got, want)
+			}
+		})
+	}
+}

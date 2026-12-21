@@ -162,7 +162,11 @@ at most one million, max_fills < max_io <= 16, max_buffer_bytes from
 and only lru. Reject invalid settings.
 Keep cache_bytes independent, including zero. Size both limits from observed
 index sizes. At 64 KiB per index the example reaches its entry limit at
-8 GiB. Report which limit caused eviction.
+8 GiB. Report which limit caused eviction. Attribute each successful LRU
+removal to the constraints still unsatisfied when selecting that victim
+(bytes, entries or both). Count its rounded charge even if publication
+later fails. These observations leave the persistent index and probe
+state machines unchanged.
 
 - Admit disk jobs only under a separate supervisor. No pending job queue.
   Reserve one of max_io slots for each job including its cleanup. At most

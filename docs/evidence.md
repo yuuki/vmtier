@@ -12,6 +12,11 @@ run `make build stock` and `python3 scripts/e2e_history.py`. The fixture compare
 the milliseconds on either side of both transitions before importing. It cannot
 establish that an operator's backups contain all nodes.
 
+For [disk cache metrics](serve.md#monitoring-the-index-cache), run
+`go test -mod=vendor ./cmd/vmtier ./internal/cold/indexdisk -run 'Test(DiskCacheMetrics|EvictionPressure|CacheIOErrorAccounting|UnsafeFileIsNotRemoved)$'`
+after bootstrap. These tests exercise local fills, lookups, eviction charges
+and error accounting. They do not measure SSD performance or S3 savings.
+
 | Report | Scope |
 | --- | --- |
 | [results/vm-upgrade-2026-11-19](results/vm-upgrade-2026-11-19/README.md) | Upgrade to the v1.156.0-cluster pin: all CI E2E suites, the previous pin against stock v1.156.0, native-format identity, matcher semantics, and query cancellation across gateway and vmselect versions |

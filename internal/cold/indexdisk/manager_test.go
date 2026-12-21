@@ -2,6 +2,7 @@ package indexdisk
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -339,4 +340,23 @@ func TestRecoveryBackoffStats(t *testing.T) {
 			t.Fatal(stats)
 		}
 	})
+}
+
+func TestCacheIOErrorAccounting(t *testing.T) {
+	m, _, k := fakeManager(t, 0)
+	read := job{m: m, key: k}
+	read.finish(false, false, os.ErrNotExist)
+	read.finish(false, false, errors.Join(ErrCorrupt, nil))
+	if d := m.Stats(); d.Errors != 0 || d.Misses != 2 || d.Corruptions != 1 {
+		t.Fatal(d)
+	}
+	read.finish(false, false, errors.Join(ErrCorrupt, os.ErrPermission))
+	if d := m.Stats(); d.Errors != 1 || d.Misses != 3 || d.Corruptions != 2 {
+		t.Fatal(d)
+	}
+	write := job{m: m, key: k, fill: true}
+	write.finish(false, false, errors.Join(os.ErrNotExist, os.ErrNotExist))
+	if d := m.Stats(); d.Errors != 2 || d.Dropped != 1 {
+		t.Fatal(d)
+	}
 }

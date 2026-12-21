@@ -85,6 +85,11 @@ func TestUnsafeFileIsNotRemoved(t *testing.T) {
 		if ok, _ := s.Put(key(t, scope(), "second", data), data); ok {
 			t.Error("evicted unsafe file")
 		}
+		var stats Stats
+		s.snapshot(&stats)
+		if stats.Evictions != 0 || stats.EvictionReasons != (EvictionStats{}) {
+			t.Fatalf("counted failed removal: %+v", stats)
+		}
 		if _, err := os.Stat(file); err != nil {
 			t.Error("removed unsafe file", err)
 		}
