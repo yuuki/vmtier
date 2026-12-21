@@ -31,7 +31,9 @@ and what it contains, without trusting the person who uploaded it.
   `-buildvcs=false`, version and commit set through `-X`, and timestamps derived
   from the commit time. Record the toolchain and package versions in `BUILD.json`.
 - Require two independent hosted builds with identical `SHA256SUMS` before any
-  release, and run the same comparison on every push in CI.
+  release, and run the same comparison on every push in CI (since
+  [ADR 0035](0035-ci-push-runs-on-main-only.md): every pull request and every
+  push to `main`).
 - Run the stock-VM differential suites, `go test` with release tags and static
   musl linking, and `govulncheck` against the packaged binary rather than the
   development build.

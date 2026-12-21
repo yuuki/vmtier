@@ -2,7 +2,11 @@ name: test
 # The weekly run catches drift in the stock VM build, service images and
 # packages, and fuzzes for longer.
 on:
+  # Branches other than main run through their pull request only: a push to
+  # a pull request's branch would otherwise run every job twice (ADR 0035).
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   schedule:
     - cron: '41 4 * * 4'
@@ -10,8 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  # A push to a PR branch and its merge check otherwise compete for the
-  # same runners. Give the PR priority. Keep forks and PRs to other bases
+  # A pull request's runs share a group per branch, so that a new commit
+  # cancels the run of the one before. Keep forks and PRs to other bases
   # isolated by PR number, and leave default-branch pushes and tags alone.
   group: >-
     test-${{ github.workflow }}-${{
