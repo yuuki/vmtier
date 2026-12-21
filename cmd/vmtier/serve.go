@@ -452,8 +452,13 @@ func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *g
 			defer cancel()
 			writeServiceMetrics(ctx, &out, c, reader, api, blobs, stats)
 		}()
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = w.Write(out.Bytes())
+		var body bytes.Buffer
+		if err := exposeMetrics(&body, out.Bytes()); err != nil {
+			http.Error(w, "metrics rendering failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write(body.Bytes())
 	})
 	return mux
 }

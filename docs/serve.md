@@ -420,7 +420,10 @@ for monitoring and for gating traffic after a restore, not for removing a gatewa
 from a load balancer: all gateways of a catalog would fail it together. A stopped service can fail Hot-only queries as well because stock
 vmselect fans out to both storage nodes and partial responses are disabled.
 
-`/metrics` retains the gateway, object-I/O, and tenant coverage metrics and adds:
+`/metrics` answers in the Prometheus text format 0.0.4: each metric has a
+`# HELP` and a `# TYPE` line (`counter` or `gauge`) before its samples
+([ADR 0032](adr/0032-metrics-help-and-type.md)). It retains the gateway,
+object-I/O, and tenant coverage metrics and adds:
 
 | Metric | Meaning |
 | --- | --- |
