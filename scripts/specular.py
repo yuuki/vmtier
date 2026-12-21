@@ -349,7 +349,7 @@ def mutants(args) -> int:
         expected_path.write_text(json.dumps({
             "description": "The verdict of the TLA+ trace validation (scripts/specular.py mutants) on the run that a "
                            "simulation suite keeps as its failure, for every deliberate defect of specs/mutants.json. "
-                           "'rejected' and 'violation': the model has no behavior for the run, the defect is detected. "
+                           "'rejected' and 'violation': the search rejects the run or finds a broken property. "
                            "'accepted': the failing run is a behavior of the TLA+ model, so this check cannot see the "
                            "defect; the suite that kept the run detects it. See docs/specular.md.",
             "verdicts": {k: {f: v for f, v in row.items() if f in ("suite", "verdict", "detail")}

@@ -19,9 +19,9 @@ What a result means. "accepted": TLC found a behavior of the canonical Next
 whose observed variables equal the run's, observation by observation, and no
 canonical invariant or action property failed on any state it explored on
 the way. That is a tested run, not a verified program: it says nothing about
-runs that were not recorded. "rejected at step n": no behavior of the model
-shows the state after call n; the code or the model is wrong, or the model
-has no step for what the code did. "violates P": a behavior that follows the
+runs that were not recorded. "rejected at step n": the restricted search found
+no behavior reaching the state after call n. Check the projection and search
+restrictions before attributing the mismatch to the code or the model. "violates P": a behavior that follows the
 run breaks the canonical property P.
 
 No AI and no network are used, apart from the pinned tla2tools.jar that

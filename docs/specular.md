@@ -127,10 +127,10 @@ The verdicts of `scripts/specular.py check`:
 
 - `accepted by the canonical model`: the canonical steps alone have a
   behavior for the run.
-- `rejected at call n` means no behavior in the canonical search shows the state after
-  call n. The command prints the observation before and after. Decide from
-  the requirement whether the code, the model or the projection is wrong
-  (AGENTS.md, "Verification rules"); do not change the model to accept it.
+- `rejected at call n` means the restricted search found no canonical
+  behavior reaching the observation after call n. Compare the two printed
+  observations and check the [search restrictions](../spec/specular/README.md)
+  and projection before assessing the code and model against the requirement.
 - `violation of P`: a behavior that follows the run breaks the canonical
   property P.
 
@@ -252,7 +252,7 @@ of every mutant.
 
 | Verdict | Mutants | Meaning |
 | --- | --- | --- |
-| `rejected` | 26 | The model has no behavior for the failing run: detected |
+| `rejected` | 26 | The trace search cannot reproduce the failing run: detected |
 | `unprojected` | 2 | The run has no projection onto the model (`record-after-put`, `swallow-record-error`: an object or an attempt whose key the ledger never had): detected |
 | `accepted` | 22 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
 

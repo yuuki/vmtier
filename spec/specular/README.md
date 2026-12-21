@@ -118,10 +118,10 @@ behavior, so inspect a rejection before attributing it to the code.
   property failed on any state that it explored on the way. This is a test
   of one recorded run. It is not a proof about the code, and it says
   nothing about runs that were not recorded.
-- **rejected at call n**: no behavior of the model shows the state after
-  call n. The code or the model is wrong, the model has no step for what
-  the code did, or the projection is wrong. Find which from the two states
-  that the command prints.
+- **rejected at call n**: the restricted search found no behavior reaching
+  the state after call n. Compare the two printed observations and check
+  the search restrictions and projection before attributing the mismatch
+  to the code or the model.
 - **violates P**: a behavior that follows the run breaks the canonical
   property P.
 
