@@ -169,7 +169,12 @@ Two consequences for the design:
 - PostgreSQL failover. Replication, promotion and fencing of the old primary
   are outside the model, which treats the database as one serializable node.
 - Several packs per window, empty windows and the SQLite backend, whose
-  directory lock gives one owner without a lease.
+  directory lock gives one owner without a lease. An empty span has no
+  attempt key in its digest. Matching bounds and digest can acknowledge
+  a replay before `checkCompactionMatch` compares `ExpectedDigests`.
+  The model also follows the shipped compactor in selecting at least two
+  windows. It excludes direct catalog calls that replace one window with
+  fewer packs at unchanged bounds.
 - Readers. Garbage collection never deletes a published object, so the
   invariants on the catalog and objects imply that every plan a reader selects
   stays readable while its windows are published. A plan selected before a
