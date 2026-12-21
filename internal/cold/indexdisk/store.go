@@ -1,0 +1,298 @@
+package indexdisk
+
+import (
+	"container/list"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"sync"
+
+	"golang.org/x/sys/unix"
+)
+
+type entry struct {
+	name             string
+	cost             int64
+	pins             int
+	bad, unavailable bool
+	link             *list.Element
+}
+
+// Store owns the directory lock. The lifecycle lock spans every filesystem
+// operation. The shorter metadata lock never spans an I/O operation.
+type Store struct {
+	life        sync.RWMutex
+	dir         *os.File
+	unit, limit int64
+	count       int
+	writer      sync.Mutex
+	mu          sync.Mutex
+	entries     map[string]*entry
+	lru         list.List
+	used        int64
+	frozen      bool
+}
+
+// Open requires a pre-existing private directory. Recovery is blocking and
+// belongs on the initialization worker, before enabling any reads.
+func Open(ctx context.Context, path string, limit int64, count int) (*Store, error) {
+	if limit <= 0 || count <= 0 || count > 1_000_000 {
+		return nil, errors.New("invalid disk index limits")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := lockDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, limit: limit, count: count, entries: make(map[string]*entry)}
+	if err = s.recover(ctx); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	s.life.Lock()
+	defer s.life.Unlock()
+	if s.dir == nil {
+		return nil
+	}
+	err := s.dir.Close()
+	s.dir = nil
+	return err
+}
+
+func (s *Store) recover(ctx context.Context) error {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(s.fd(), &fs); err != nil {
+		return err
+	}
+	s.unit = int64(fs.Bsize)
+	if s.unit <= 0 || s.unit > 1<<30 {
+		return errUnsafe
+	}
+	var st unix.Stat_t
+	err := unix.Fstatat(s.fd(), marker, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		if _, e := s.dir.Readdirnames(1); !errors.Is(e, io.EOF) {
+			return errUnsafe
+		}
+		f, e := s.create(marker)
+		if e != nil {
+			return e
+		}
+		return f.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if !privateFile(&st) || st.Size != 0 {
+		return errUnsafe
+	}
+	// Validate the entire namespace before destructive recovery. A foreign
+	// entry late in a scan must not cause earlier files to be deleted.
+	if err = s.scan(ctx, false); err != nil {
+		return err
+	}
+	if _, err = s.dir.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return s.scan(ctx, true)
+}
+
+func (s *Store) scan(ctx context.Context, apply bool) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		names, e := s.dir.Readdirnames(128)
+		for _, name := range names {
+			if name != marker {
+				if err := s.restore(name, apply); err != nil {
+					return err
+				}
+			}
+		}
+		if errors.Is(e, io.EOF) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+	}
+}
+
+func (s *Store) restore(name string, apply bool) error {
+	base, tmp := strings.CutSuffix(name, ".tmp")
+	if !indexName(base) {
+		return errUnsafe
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(s.fd(), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if !privateFile(&st) {
+		return errUnsafe
+	}
+	if !apply {
+		return nil
+	}
+	if tmp || st.Size <= 0 || st.Size > maxIndex || len(s.entries) >= s.count || s.cost(st.Size) > s.limit-s.used {
+		return unix.Unlinkat(s.fd(), name, 0)
+	}
+	// Recovery indexes names only. Payloads remain untrusted until Get.
+	s.insert(name, s.cost(st.Size))
+	return nil
+}
+
+func (s *Store) cost(n int64) int64 { return ((n + s.unit - 1) / s.unit) * s.unit }
+func (s *Store) insert(name string, cost int64) {
+	e := &entry{name: name, cost: cost}
+	e.link = s.lru.PushFront(e)
+	s.entries[name] = e
+	s.used += cost
+}
+
+// Get returns os.ErrNotExist for a miss. Any error requires a source read.
+func (s *Store) Get(k Key) ([]byte, error) {
+	s.life.RLock()
+	defer s.life.RUnlock()
+	if s.dir == nil {
+		return nil, os.ErrClosed
+	}
+	s.mu.Lock()
+	e := s.entries[k.name]
+	if e == nil || e.unavailable || e.bad {
+		s.mu.Unlock()
+		return nil, os.ErrNotExist
+	}
+	e.pins++
+	s.mu.Unlock()
+	data, err := s.read(k)
+	s.mu.Lock()
+	e.pins--
+	if err == nil {
+		s.lru.MoveToFront(e.link)
+	}
+	if errors.Is(err, ErrCorrupt) || errors.Is(err, unix.ENOENT) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		e.bad = true
+	}
+	drop := e.bad && e.pins == 0
+	if drop {
+		e.unavailable = true
+	}
+	s.mu.Unlock()
+	if drop {
+		err = errors.Join(err, s.remove(e))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (s *Store) remove(e *entry) error {
+	err := unix.Unlinkat(s.fd(), e.name, 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		e.unavailable = false
+		s.frozen = true
+		return err
+	}
+	s.lru.Remove(e.link)
+	delete(s.entries, e.name)
+	s.used -= e.cost
+	return nil
+}
+
+// plan reserves exclusive victims only when the whole fill fits. The single
+// writer owns the freed capacity through rename. Readers can only free more.
+func (s *Store) plan(name string, cost int64) ([]*entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.frozen || cost > s.limit || s.entries[name] != nil {
+		return nil, false
+	}
+	free, slots := s.limit-s.used, s.count-len(s.entries)
+	var victims []*entry
+	node := s.lru.Back()
+	for scanned := 0; free < cost || slots < 1; scanned++ {
+		if node == nil || scanned == 64 {
+			return nil, false
+		}
+		e := node.Value.(*entry)
+		node = node.Prev()
+		if e.pins != 0 || e.unavailable {
+			continue
+		}
+		victims = append(victims, e)
+		free += e.cost
+		slots++
+	}
+	for _, e := range victims {
+		e.unavailable = true
+	}
+	return victims, true
+}
+
+// Put skips a contended fill rather than queuing behind filesystem I/O.
+// The caller owns b and must keep it immutable until Put returns.
+func (s *Store) Put(k Key, b []byte) (bool, error) {
+	s.life.RLock()
+	defer s.life.RUnlock()
+	if s.dir == nil {
+		return false, os.ErrClosed
+	}
+	if !k.valid(b) {
+		return false, ErrCorrupt
+	}
+	if !s.writer.TryLock() {
+		return false, nil
+	}
+	defer s.writer.Unlock()
+	cost := s.cost(k.size)
+	victims, ok := s.plan(k.name, cost)
+	if !ok {
+		return false, nil
+	}
+	for i, e := range victims {
+		if err := s.remove(e); err != nil {
+			s.mu.Lock()
+			for _, other := range victims[i+1:] {
+				other.unavailable = false
+			}
+			s.mu.Unlock()
+			return false, err
+		}
+	}
+	s.mu.Lock()
+	if s.frozen {
+		s.mu.Unlock()
+		return false, nil
+	}
+	// Reserve the slot and bytes before creating the temporary.
+	s.insert(k.name, cost)
+	pending := s.entries[k.name]
+	pending.unavailable = true
+	s.mu.Unlock()
+	leaked, err := s.publish(k, b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case leaked:
+		s.frozen = true
+	case err != nil:
+		s.lru.Remove(pending.link)
+		delete(s.entries, k.name)
+		s.used -= cost
+	default:
+		pending.unavailable = false
+	}
+	return err == nil, err
+}
