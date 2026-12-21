@@ -118,6 +118,10 @@ class TlcInputTest(unittest.TestCase):
             self.assertIn(name, with_lease)
             self.assertIn(name, without)
 
+    def test_trace_search_filters_claims_before_enumerating_batches(self):
+        for run in (self.lease, self.plain):
+            self.assertIn("    Claimable <- TraceClaimable", specular_trace.trace_config(run).splitlines())
+
     def test_collection_follows_the_projected_ledger(self):
         self.assertIn("Collect = FALSE", specular_trace.trace_config(self.lease))
         self.assertIn("Collect = TRUE", specular_trace.trace_config(self.plain))
