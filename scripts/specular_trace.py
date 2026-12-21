@@ -370,6 +370,10 @@ def trace_config(projected: dict) -> str:
     config = projected["config"]
     lease = config["lease"]
     n = config["archivers"]
+    # The first nonempty GcClaim must leave a deleting row. Matches and
+    # Between both exclude that step if no observation has one. Avoid
+    # enumerating every subset of pending keys in such runs (e.g. leases).
+    collect = any("deleting" in event["state"]["ledger"] for event in projected["events"])
     constants = {
         "Archivers": "{" + ", ".join(str(i) for i in range(1, n + 1)) + "}",
         "Streams": "{s1}",
@@ -379,7 +383,7 @@ def trace_config(projected: dict) -> str:
         # The SQLite catalog has no lease (spec/README.md, "Not modeled").
         "FencePublication": tla(lease), "CheckExpiry": "TRUE", "CheckDigest": "TRUE",
         "Ledger": "TRUE", "CheckPending": "TRUE", "Retain": "TRUE", "RecordRetired": "TRUE",
-        "Collect": "TRUE", "Compact": "TRUE", "Backfill": "TRUE",
+        "Collect": tla(collect), "Compact": "TRUE", "Backfill": "TRUE",
         "Multipart": tla(config["multipart"]), "RecordUpload": "TRUE",
         "MaxTokens": max(1, config["tokens"]),
         "TTL": 1,

@@ -103,6 +103,16 @@ class TlcInputTest(unittest.TestCase):
             self.assertIn(name, with_lease)
             self.assertIn(name, without)
 
+    def test_collection_follows_the_projected_ledger(self):
+        self.assertIn("Collect = FALSE", specular_trace.trace_config(self.lease))
+        self.assertIn("Collect = TRUE", specular_trace.trace_config(self.plain))
+        # A single claimed record of a pair is enough, even if the input
+        # does not label the call as a claim.
+        broken = specular_trace.project(trace([
+            {"name": "archRecord", "who": 1, "state": RECORDED},
+            {"name": "gcForget", "state": state(ledger={"4": "Pending"})}]))
+        self.assertIn("Collect = TRUE", specular_trace.trace_config(broken))
+
     def test_the_data_module_states_the_switches(self):
         text = specular_trace.data_module(self.plain)
         self.assertNotIn("Derived ==", text)
