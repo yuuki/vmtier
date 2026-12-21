@@ -34,6 +34,7 @@ tests; older VM revisions do not qualify the current dependency set.
 | Work budgets, memory lifetimes, and metrics | [Memory accounting](query-memory.md) |
 | Build checks, differential suites, and CI artifacts | [Testing](testing.md) |
 | Formal models, model-based tests, simulation, mutants and what each establishes | [Verification](verification.md) |
+| Specular on the TLA+ model, trace validation of the code against it, and the findings | [Specular](specular.md) |
 | Every property that vmtier must keep, with its model, code and tests | [Property registry](properties.md) |
 | Release artifacts, verification, and maintainer procedure | [Releases](releasing.md) |
 | Contribution and documentation conventions | [Contributing](../CONTRIBUTING.md) |

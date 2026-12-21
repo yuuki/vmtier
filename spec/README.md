@@ -45,6 +45,11 @@ lease together with the collector, retention, multipart uploads and
 backfill. The [property registry](../docs/properties.md) names both statements
 of a property under one identifier.
 
+Recorded runs of the Go code are checked against this model too:
+[`specular/`](specular/README.md) checks traces against canonical steps and
+keeps reachability witnesses for batch forgetting and stale replacement plans
+([ADR 0031](../docs/adr/0031-specular-and-tla-trace-validation.md)).
+
 ## What corresponds to what
 
 | Model | Code |

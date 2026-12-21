@@ -2093,6 +2093,16 @@ func (w *lifecycleWorld) saveFailure(kind, seed, main, note string, refused *sim
 	if refused != nil {
 		trace.Steps = append(trace.Steps, *refused)
 	}
+	// The last step is the one that failed: the code refused it, or a
+	// property failed after it, before its state was recorded. It carries
+	// the state that the test observes now, so that a check of the kept
+	// trace against another model (scripts/specular.py check) sees the
+	// state that failed.
+	if n := len(trace.Steps); n > 0 && len(trace.Steps[n-1].State) == 0 {
+		if state, err := json.Marshal(w.observe()); err == nil {
+			trace.Steps[n-1].State = state
+		}
+	}
 	if err := simtest.WriteTrace(path, trace); err != nil {
 		return "(could not keep the failing trace: " + err.Error() + ")"
 	}

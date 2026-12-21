@@ -1,0 +1,255 @@
+{
+ "description": "The verdict of the TLA+ trace validation (scripts/specular.py mutants) on the run that a simulation suite keeps as its failure, for every deliberate defect of specs/mutants.json. 'rejected' and 'violation': the search rejects the run or finds a broken property. 'accepted': the failing run is a behavior of the TLA+ model, so this check cannot see the defect; the suite that kept the run detects it. See docs/specular.md.",
+ "verdicts": {
+  "backfill-changes-bounds": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "bfCommit ok"
+  },
+  "backfill-changes-stored-values": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "backfill-exports-first-base-window": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "claim-skips-claimed": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "claim-skips-pending": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "claim-without-mark": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "gcDelete ok"
+  },
+  "collector-deletes-before-abort": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "gcForget ok"
+  },
+  "collector-ignores-abort-error": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "gcDelete ok"
+  },
+  "collector-skips-abort": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "gcForget ok"
+  },
+  "compact-changes-values": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-first-window-only": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-ignores-digests": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-merges-nothing": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-misaligned-buckets": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-swallows-commit-error": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-unrecorded": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "bfCommit ok"
+  },
+  "compact-without-lease-check": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "compCommit ok"
+  },
+  "defer-clears-upload-id": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "gcDefer lost"
+  },
+  "forget-undeleted": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "lease-acquire-steals": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "leaseAcquire lost"
+  },
+  "lease-ignores-expiry": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "lease-release-by-anyone": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "leaseRelease ok"
+  },
+  "lease-renew-keeps-expiry": {
+   "suite": "pg",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "lease-renew-revives": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "leaseRenew ok"
+  },
+  "lease-retry-extends": {
+   "suite": "pg",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "lease-token-reused": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "leaseAcquire ok"
+  },
+  "lease-ttl-in-seconds": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "leaseAcquire ok"
+  },
+  "multipart-no-abort-after-error": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "multipart-parts-before-record": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "archMpPart ok"
+  },
+  "multipart-repeats-first-part": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "multipart-swallows-completion-error": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "no-generation-check": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "no-read-back-index": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "no-read-back-payload": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "publish-always-fails": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "publish-claimed-keys": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "publish-keeps-records": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "publish-without-lease-check": {
+   "suite": "pg",
+   "verdict": "rejected",
+   "detail": "archPublish lost"
+  },
+  "read-back-length-only": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "archPublish ok"
+  },
+  "record-after-put": {
+   "suite": "dst",
+   "verdict": "unprojected",
+   "detail": "call 1: archiver 1 is past the record of its keys, and the ledger never had a key of it"
+  },
+  "record-upload-on-claimed-key": {
+   "suite": "s3",
+   "verdict": "rejected",
+   "detail": "archMpRecord ok"
+  },
+  "replace-keeps-records": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "bfCommit ok"
+  },
+  "replace-records-superseded-pending": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "bfCommit ok"
+  },
+  "replace-uncounted": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "bfCommit ok"
+  },
+  "retire-does-nothing": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "retire-unrecorded": {
+   "suite": "dst",
+   "verdict": "rejected",
+   "detail": "retire"
+  },
+  "reuse-attempt-keys": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "swallow-delete-error": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "swallow-put-error": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "swallow-record-error": {
+   "suite": "dst",
+   "verdict": "unprojected",
+   "detail": "key 12 has an object and was never in the ledger"
+  }
+ }
+}
