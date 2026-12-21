@@ -673,7 +673,8 @@ into an empty root with `dpkg` and reads the `.rpm` with `rpm`, and it requires
 the same binary and documents as the archive. The job uploads the snapshot as
 `release-snapshot`. The `security`
 workflow runs `make vulncheck` (govulncheck) and CodeQL for Go and Python on
-every push and weekly. Its `workflows` job runs `make lint-actions`: actionlint
+every pull request, every push to `main` and weekly
+([ADR 0035](adr/0035-ci-push-runs-on-main-only.md)). Its `workflows` job runs `make lint-actions`: actionlint
 and zizmor over `.github/`, including zizmor's online audits. The `test`
 workflow's `lint` job runs golangci-lint and `go mod tidy -diff`, and its `fuzz`
 job runs `make test-fuzz`.
