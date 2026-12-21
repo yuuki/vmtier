@@ -278,3 +278,47 @@ func TestDiskCacheConfig(t *testing.T) {
 		t.Fatal("accepted overlapping store")
 	}
 }
+
+func TestDiskCacheRejectsAliasedParent(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []bool{true, false} {
+		c := good()
+		c.DiskCache = &indexdisk.Config{Dir: dir, MaxBytes: 4096, MaxEntries: 2, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 100, Eviction: "lru"}
+		path := filepath.Join(alias, "missing", "child")
+		if catalog {
+			c.Catalog.Path = path
+		} else {
+			c.Store.Path = path
+		}
+		if err := c.Validate(); err == nil {
+			t.Errorf("accepted overlap through missing path %s (catalog=%t)", path, catalog)
+		}
+	}
+}
+
+func TestResolveServicePath(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(root, "missing"), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServicePath(filepath.Join(alias, "new")); err == nil {
+		t.Fatal("accepted dangling parent")
+	}
+	path := filepath.Join(root, "new", "child")
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveServicePath(path); err != nil || got != filepath.Join(real, "new", "child") {
+		t.Fatal(got, err)
+	}
+}

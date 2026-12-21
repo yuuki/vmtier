@@ -696,7 +696,10 @@ func (c *Config) validateDiskCache() error {
 		}
 		// The cache itself refuses symlinks. Compare both the configured
 		// paths and existing targets of the service's other directories.
-		real, _ := filepath.EvalSymlinks(abs)
+		real, err := resolveServicePath(abs)
+		if err != nil {
+			return fmt.Errorf("check disk_cache overlap: %w", err)
+		}
 		for _, other := range []string{abs, real} {
 			if other != "" && (strings.HasPrefix(d.Dir+"/", other+"/") || strings.HasPrefix(other+"/", d.Dir+"/") || other == "/") {
 				return errors.New("disk_cache.dir overlaps catalog or object storage")
@@ -704,4 +707,21 @@ func (c *Config) validateDiskCache() error {
 		}
 	}
 	return nil
+}
+
+// Resolve existing parents even when initialization has yet to create the
+// catalog or blob directory. A dangling link is not a missing directory.
+func resolveServicePath(path string) (string, error) {
+	for ancestor := path; ; ancestor = filepath.Dir(ancestor) {
+		real, err := filepath.EvalSymlinks(ancestor)
+		if err == nil {
+			return filepath.Join(real, strings.TrimPrefix(path, ancestor)), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || ancestor == filepath.Dir(ancestor) {
+			return "", err
+		}
+		if _, statErr := os.Lstat(ancestor); !errors.Is(statErr, os.ErrNotExist) {
+			return "", err
+		}
+	}
 }
