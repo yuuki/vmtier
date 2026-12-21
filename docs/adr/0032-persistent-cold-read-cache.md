@@ -202,7 +202,13 @@ while recovering. Require an absolute private local directory (0700, files
 0600), disjoint from catalog and blob storage. Use directory-relative
 operations without following symlinks. Acquire an exclusive process lock
 before mutation. Initialize only an empty dedicated directory under lock.
+Sync the version marker and directory before allowing fills, including
+on reopen after an interrupted initialization. This one-time barrier
+prevents later payloads from surviving without their directory marker.
 Refuse unsafe ownership, shared use and unknown markers without cleanup.
+No other process may modify the directory while it is owned. If a file
+loses its private mode or gains another link, leave it in place and
+suspend new fills. Stop pending eviction before the next victim.
 Warn and stay in bypass on initialization failure.
 
 Under lock stream the versioned directory in bounded batches. Remove owned

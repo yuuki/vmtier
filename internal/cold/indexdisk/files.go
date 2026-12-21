@@ -142,7 +142,10 @@ func (s *Store) read(k Key) ([]byte, error) {
 	if err = unix.Fstat(fd, &st); err != nil {
 		return nil, err
 	}
-	if !privateFile(&st) || st.Size != k.size {
+	if !privateFile(&st) {
+		return nil, errUnsafe
+	}
+	if st.Size != k.size {
 		return nil, ErrCorrupt
 	}
 	b := make([]byte, k.size)
@@ -163,7 +166,11 @@ func (s *Store) publish(k Key, b []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = f.Write(b)
+	// Creation modes are filtered by umask. Set the exact recovery mode
+	// on the exclusive descriptor before any payload can be published.
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(b)
+	}
 	err = errors.Join(err, f.Close())
 	if err == nil {
 		err = unix.Renameat(s.fd(), tmp, s.fd(), k.name)

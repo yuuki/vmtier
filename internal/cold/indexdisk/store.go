@@ -49,7 +49,10 @@ func Open(ctx context.Context, path string, limit int64, count int) (*Store, err
 		return nil, err
 	}
 	s := &Store{dir: dir, limit: limit, count: count, entries: make(map[string]*entry)}
-	if err = s.recover(ctx); err != nil {
+	if err = s.recover(ctx); err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		_ = dir.Close()
 		return nil, err
 	}
@@ -72,37 +75,63 @@ func (s *Store) recover(ctx context.Context) error {
 	if err := unix.Fstatfs(s.fd(), &fs); err != nil {
 		return err
 	}
-	s.unit = int64(fs.Bsize)
+	s.unit = allocationUnit(fs)
 	if s.unit <= 0 || s.unit > 1<<30 {
 		return errUnsafe
 	}
-	var st unix.Stat_t
-	err := unix.Fstatat(s.fd(), marker, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err := s.ensureMarker(ctx); err != nil {
+		return err
+	}
+	// Validate the entire namespace before destructive recovery. A foreign
+	// entry late in a scan must not cause earlier files to be deleted.
+	if err := s.scan(ctx, false); err != nil {
+		return err
+	}
+	if _, err := s.dir.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return s.scan(ctx, true)
+}
+
+// Persist the format marker before any disposable payloads. Repeat the
+// barrier on reopen in case an earlier initializer died before syncing.
+func (s *Store) ensureMarker(ctx context.Context) error {
+	fd, err := unix.Openat(s.fd(), marker, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		if _, e := s.dir.Readdirnames(1); !errors.Is(e, io.EOF) {
 			return errUnsafe
+		}
+		if err = ctx.Err(); err != nil {
+			return err
 		}
 		f, e := s.create(marker)
 		if e != nil {
 			return e
 		}
-		return f.Close()
+		if e = f.Chmod(0600); e == nil {
+			e = f.Sync()
+		}
+		if e = errors.Join(e, f.Close()); e != nil {
+			return errors.Join(e, unix.Unlinkat(s.fd(), marker, 0))
+		}
+	} else {
+		if err != nil {
+			return err
+		}
+		f := os.NewFile(uintptr(fd), marker)
+		defer f.Close()
+		var st unix.Stat_t
+		if err = unix.Fstat(fd, &st); err != nil {
+			return err
+		}
+		if !privateFile(&st) || st.Size != 0 {
+			return errUnsafe
+		}
+		if err = f.Sync(); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if !privateFile(&st) || st.Size != 0 {
-		return errUnsafe
-	}
-	// Validate the entire namespace before destructive recovery. A foreign
-	// entry late in a scan must not cause earlier files to be deleted.
-	if err = s.scan(ctx, false); err != nil {
-		return err
-	}
-	if _, err = s.dir.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	return s.scan(ctx, true)
+	return s.dir.Sync()
 }
 
 func (s *Store) scan(ctx context.Context, apply bool) error {
@@ -113,7 +142,7 @@ func (s *Store) scan(ctx context.Context, apply bool) error {
 		names, e := s.dir.Readdirnames(128)
 		for _, name := range names {
 			if name != marker {
-				if err := s.restore(name, apply); err != nil {
+				if err := s.restore(ctx, name, apply); err != nil {
 					return err
 				}
 			}
@@ -127,7 +156,7 @@ func (s *Store) scan(ctx context.Context, apply bool) error {
 	}
 }
 
-func (s *Store) restore(name string, apply bool) error {
+func (s *Store) restore(ctx context.Context, name string, apply bool) error {
 	base, tmp := strings.CutSuffix(name, ".tmp")
 	if !indexName(base) {
 		return errUnsafe
@@ -138,6 +167,9 @@ func (s *Store) restore(name string, apply bool) error {
 	}
 	if !privateFile(&st) {
 		return errUnsafe
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if !apply {
 		return nil
@@ -179,10 +211,14 @@ func (s *Store) Get(k Key) ([]byte, error) {
 	if err == nil {
 		s.lru.MoveToFront(e.link)
 	}
+	if errors.Is(err, errUnsafe) || errors.Is(err, unix.ELOOP) {
+		e.unavailable = true
+		s.frozen = true
+	}
 	if errors.Is(err, ErrCorrupt) || errors.Is(err, unix.ENOENT) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 		e.bad = true
 	}
-	drop := e.bad && e.pins == 0
+	drop := e.bad && e.pins == 0 && !e.unavailable
 	if drop {
 		e.unavailable = true
 	}
@@ -197,11 +233,19 @@ func (s *Store) Get(k Key) ([]byte, error) {
 }
 
 func (s *Store) remove(e *entry) error {
-	err := unix.Unlinkat(s.fd(), e.name, 0)
+	var st unix.Stat_t
+	err := unix.Fstatat(s.fd(), e.name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == nil {
+		if !privateFile(&st) {
+			err = errUnsafe
+		} else {
+			err = unix.Unlinkat(s.fd(), e.name, 0)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil && !errors.Is(err, unix.ENOENT) {
-		e.unavailable = false
+		e.unavailable = errors.Is(err, errUnsafe)
 		s.frozen = true
 		return err
 	}
@@ -261,26 +305,10 @@ func (s *Store) Put(k Key, b []byte) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	for i, e := range victims {
-		if err := s.remove(e); err != nil {
-			s.mu.Lock()
-			for _, other := range victims[i+1:] {
-				other.unavailable = false
-			}
-			s.mu.Unlock()
-			return false, err
-		}
+	pending, err := s.reserve(k.name, cost, victims)
+	if pending == nil {
+		return false, err
 	}
-	s.mu.Lock()
-	if s.frozen {
-		s.mu.Unlock()
-		return false, nil
-	}
-	// Reserve the slot and bytes before creating the temporary.
-	s.insert(k.name, cost)
-	pending := s.entries[k.name]
-	pending.unavailable = true
-	s.mu.Unlock()
 	leaked, err := s.publish(k, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,4 +323,29 @@ func (s *Store) Put(k Key, b []byte) (bool, error) {
 		pending.unavailable = false
 	}
 	return err == nil, err
+}
+
+// reserve runs under writer. A concurrent invalidation may freeze the
+// cache while an unlink is in flight. Leave all untouched victims in place.
+func (s *Store) reserve(name string, cost int64, victims []*entry) (*entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	for len(victims) > 0 && !s.frozen {
+		e := victims[0]
+		victims = victims[1:]
+		s.mu.Unlock()
+		err = s.remove(e)
+		s.mu.Lock()
+	}
+	if s.frozen {
+		for _, e := range victims {
+			e.unavailable = false
+		}
+		return nil, err
+	}
+	s.insert(name, cost)
+	pending := s.entries[name]
+	pending.unavailable = true
+	return pending, nil
 }
