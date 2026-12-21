@@ -2,13 +2,9 @@
 (***************************************************************************)
 (* Trace validation of the Go code against VmtierPublication.              *)
 (*                                                                         *)
-(* This module is derived from VmtierPublication and does not change it:   *)
-(* it EXTENDS the canonical module (through VmtierPublicationImpl), takes  *)
-(* its Init and Next as they are, and adds only what a recorded run of the *)
-(* code observed. The canonical model has no step, variable or invariant   *)
-(* fewer here. With Derived the two added steps of VmtierPublicationImpl   *)
-(* are allowed too. spec/specular/README.md lists every difference and its *)
-(* reason.                                                                 *)
+(* The search uses the canonical Init and Next directly. Selection of a   *)
+(* replacement has no recorded key until RecordReplacement. Each batch    *)
+(* belongs to one collector in these single-collector runs.               *)
 (*                                                                         *)
 (* A recorded run (internal/simtest/trace.go, written by the simulation    *)
 (* tests of internal/archive) is a sequence of observations: after every   *)
@@ -17,8 +13,8 @@
 (* (VmtierTraceData) and asks TLC for a behavior of the canonical Next     *)
 (* whose projection passes through the observations in order.              *)
 (*                                                                         *)
-(* One call of the code can be several steps of the model (a claim of      *)
-(* four keys is four GcClaim steps), and steps of the model that the code  *)
+(* One call of the code can be several steps of the model (a retirement of *)
+(* four windows is four Retire steps), and steps of the model that the code  *)
 (* does not show (VerifyUpload, LoadStatus, StepDown) can be anywhere. So  *)
 (* between two observations the model may take any number of steps, as     *)
 (* long as every observed component holds its value of the observation     *)
@@ -30,7 +26,7 @@
 (* state on the way, so a behavior that follows the run and breaks one is  *)
 (* reported under the name of that property, never as "accepted".          *)
 (***************************************************************************)
-EXTENDS VmtierPublicationImpl, Sequences, VmtierTraceData
+EXTENDS VmtierPublication, Sequences, VmtierTraceData
 
 \* VmtierTraceData (generated) defines:
 \*   Observations  the sequence of observations, the first is the empty state
@@ -39,15 +35,12 @@ EXTENDS VmtierPublicationImpl, Sequences, VmtierTraceData
 \*   Replaces      key -> TRUE when a compactor or a backfiller recorded it
 \*   Upto          the observation that TraceUnfinished stops at
 \*   Locate        TRUE to print the observations that are reached
-\*   Derived       TRUE to allow the added steps of VmtierPublicationImpl
-\*                 (differences D-1, D-2); FALSE checks against the
-\*                 canonical steps alone
 
 VARIABLES
     l,     \* the observation that the behavior has reached
     pend   \* the archiver that read the catalog state in the last step, or 0
 
-tvars == <<bvars, l, pend>>
+tvars == <<vars, l, pend>>
 
 \* The run has one stream.
 S == CHOOSE s \in Streams : TRUE
@@ -86,10 +79,12 @@ Matches(o) ==
         /\ ObjIs(k, o.obj[k])
     /\ LeaseIs(o)
     /\ HasLease => \A p \in Archivers : held[p] = o.held[p]
-    \* The attempt that the process of each archiver has in progress.
+    \* Only successful index deletes are visible in the projection.
+    /\ o.gcdel \subseteq gc[1].deleted
+    \* Until the key is recorded the projection cannot distinguish selection
+    \* from idle. A selection may span several intervening observations.
     /\ \A p \in Archivers :
-        IF o.active[p] = 0 THEN stage[p].phase = "none"
-        ELSE stage[p].phase # "none" /\ stage[p].key = o.active[p]
+        stage[p].key = o.active[p]
 
 Within(x, a, b) == (a <= x /\ x <= b) \/ (b <= x /\ x <= a)
 
@@ -111,7 +106,9 @@ Between(a, b) ==
 \* its key, and whether that process publishes or replaces.
 StagesFollow ==
     \A p \in Archivers :
-        stage[p].phase # "none" =>
+        IF stage[p].phase = "selected"
+        THEN \E k \in Keys : k > nextAttempt /\ Starter[k] = p /\ Replaces[k]
+        ELSE stage[p].key # NoKey =>
             /\ Starter[stage[p].key] = p
             /\ Replaces[stage[p].key] <=> (stage[p].expected # {})
 
@@ -145,24 +142,10 @@ ReadsFollow ==
     /\ pend' = (IF Readers = {} THEN 0 ELSE CHOOSE p \in Readers : TRUE)
     /\ pend # 0 => (stage[pend].phase = "none" /\ stage'[pend].phase # "none")
 
-TraceInit == ImplInit /\ l = 1 /\ pend = 0
-
-\* The added step of VmtierPublicationImpl, for a key that the run shows
-\* in the collector's list of deleted keys (the argument of its next
-\* ForgetDeletedObjects call). The run shows that list, so the history
-\* variable of VmtierPublicationImpl is not needed and stays empty.
-ObservedBatchForget ==
-    /\ Derived
-    /\ \E k \in Observations[l].gcdel : ForgetEffect(k)
-
-\* The other added step: a key recorded with digests selected earlier.
-ObservedStaleStart ==
-    /\ Derived
-    /\ \E p \in Archivers : StaleEffect(p, S)
+TraceInit == Init /\ l = 1 /\ pend = 0
 
 TraceNext ==
-    /\ Next \/ ObservedBatchForget \/ ObservedStaleStart
-    /\ UNCHANGED deleted
+    /\ Next
     /\ \/ /\ l' = l
           /\ Between(Observations[l], Observations[IF l < Last THEN l + 1 ELSE l])'
        \/ /\ l < Last
