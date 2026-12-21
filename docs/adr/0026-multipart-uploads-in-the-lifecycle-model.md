@@ -113,3 +113,29 @@ client's retries, the request budget and PostgreSQL are outside it too:
 
 Multipart uploads are now stated in two models. Until the TLA+ part is
 removed, a change to the upload must update both.
+
+## Amendment: a lost reply of a refused abort (2026-12-21)
+
+The weekly model-based test (seed 357 of `lifecycle_multipart`) found a
+difference. A completion took effect and lost its reply, the client's abort
+then found no upload, and the collector later claimed the key. The model let
+the collector's abort of that key end as `lost`: the key failed and waited
+for the next pass. The code deleted the object and forgot the key. S3
+refuses the abort of an upload that is gone (NoSuchUpload), and
+`AbortMultipartUpload` returns that refusal as success (ADR 0018).
+
+The model was wrong. It defines `lost` as a call that took effect and
+returned an error, and every other step with a lost reply requires that
+effect. The abort of `gcAbort` and of `mpTakes` did not. The S3 endpoint of
+the tests and the simulation follow the definition: a refused request has no
+reply to lose, so the client sees the refusal, and the simulation records
+such a grant as `ok`. A real lost reply of the refusal is the outcome `fail`
+in the model: no effect and an error, and a step that the model already has
+with the same state. `leaseRelease` had the same gap for a release that the
+catalog refuses (ErrLeaseLost); the code cannot see a difference there, and
+the model now requires the effect too.
+
+We did not make the endpoint lose the refusal. That would make `lost` mean
+two things, and the real case is already the `fail` step. The witness
+`NeverCollectorAbortFoundNoUpload` keeps the situation as a trace that the
+code replays.
