@@ -441,3 +441,52 @@ module sharedread_ctx_checked_once {
     NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
   ).*
 }
+
+// ADR 0032. Refine one flight's complete step with a two-tick probe,
+// one optional late waiter with no remaining budget and one disk slot.
+// Source handoff does not release a detached worker's slot. A trial
+// becomes eligible after cooldown. Time abstracts scheduler delays.
+module indexprobe_impl {
+  var p: { phase: str, budget: int, follower: bool, worker: bool,
+           overrun: bool, reserved: bool, cooldown: bool, source: bool, hit: bool }
+
+  action init = p' = {phase:"probe", budget:2, follower:false, worker:true,
+                      overrun:false, reserved:true, cooldown:false, source:false, hit:false}
+  action transition(keepSlot: bool, respectBudget: bool, ignoreLate: bool): bool = any {
+    all { p.phase == "probe", not(p.follower), p' = p.with("follower", true) },
+    all { p.phase == "probe", p.follower, p' = p.with("follower", false) },
+    all { p.phase == "probe", p.budget > 0, not(p.follower) or not(respectBudget),
+          p' = p.with("budget", p.budget-1).with("overrun",p.follower) },
+    all { p.phase == "probe", p.budget == 0 or p.follower,
+          p' = p.with("phase","fallback").with("source",true).with("reserved",keepSlot) },
+    all { p.phase == "probe", p' = p.with("phase","fallback").with("source",true)
+          .with("reserved",keepSlot).with("cooldown",true) },
+    all { p.worker, p' = p.with("worker",false).with("reserved",false)
+          .with("hit",not(p.source) or not(ignoreLate)).with("phase","done") },
+    all { p.cooldown, not(p.worker), p' = p.with("cooldown",false).with("phase","trial") },
+    p' = p,
+  }
+  action step = transition(true,true,true)
+  val ProbeIsolation = not(p.overrun) and (p.worker implies p.reserved) and not(p.source and p.hit)
+  val NeverTrial = p.phase != "trial"
+}
+
+module indexprobe_release_early {
+  import indexprobe_impl.init
+  import indexprobe_impl.transition
+  import indexprobe_impl.ProbeIsolation
+  action step = transition(false,true,true)
+}
+module indexprobe_accept_late {
+  import indexprobe_impl.init
+  import indexprobe_impl.transition
+  import indexprobe_impl.ProbeIsolation
+  action step = transition(true,true,false)
+}
+
+module indexprobe_wait_over_budget {
+  import indexprobe_impl.init
+  import indexprobe_impl.transition
+  import indexprobe_impl.ProbeIsolation
+  action step = transition(true,false,true)
+}

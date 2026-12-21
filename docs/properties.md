@@ -377,6 +377,14 @@ Even after restart, a disk hit supplies only verified bytes for an index selecte
 - Checked by: `model-checking`, `unit-test`
 - Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`
 
+### S-CACHE-3 ProbeIsolation
+
+A zero-budget waiter permits no further disk wait. A detached probe retains its reservation and cannot supply a hit after source handoff.
+
+- Status: **checked**
+- Formal statement: `ProbeIsolation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
+- Checked by: `model-checking`
+
 ### S-SHARE-2 SharedReadsCounted
 
 The waiter count of a shared read is exact, misses of one key share one read, and backend reads stay within the configured number.

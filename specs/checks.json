@@ -1,6 +1,11 @@
 {
   "defaults": { "backends": ["tlc"], "steps": 10, "simulateSteps": 40 },
   "checks": [
+    { "spec": "sharedread.qnt", "main": "indexprobe_impl", "property": "ProbeIsolation", "expect": "pass" },
+    { "spec": "sharedread.qnt", "main": "indexprobe_impl", "property": "NeverTrial", "expect": "reachable" },
+    { "spec": "sharedread.qnt", "main": "indexprobe_accept_late", "property": "ProbeIsolation", "expect": "violation" },
+    { "spec": "sharedread.qnt", "main": "indexprobe_release_early", "property": "ProbeIsolation", "expect": "violation" },
+    { "spec": "sharedread.qnt", "main": "indexprobe_wait_over_budget", "property": "ProbeIsolation", "expect": "violation" },
     { "spec": "coldread.qnt", "main": "diskindex_impl", "property": "PersistentIndexSafe", "expect": "pass" },
     { "spec": "coldread.qnt", "main": "diskindex_impl", "property": "NeverReused", "expect": "reachable" },
     { "spec": "coldread.qnt", "main": "diskindex_unchecked", "property": "PersistentIndexSafe", "expect": "violation" },

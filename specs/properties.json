@@ -909,6 +909,26 @@
    "status": "checked"
   },
   {
+   "id": "S-CACHE-3",
+   "name": "ProbeIsolation",
+   "class": "invariant",
+   "statement": "A zero-budget waiter permits no further disk wait. A detached probe retains its reservation and cannot supply a hit after source handoff.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "ProbeIsolation"
+    }
+   ],
+   "code": [],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [],
+   "status": "checked"
+  },
+  {
    "id": "S-SHARE-1",
    "name": "SharedReadsIsolated",
    "class": "safety",
