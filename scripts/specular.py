@@ -393,7 +393,7 @@ model, and `event.state` the variables of `VmtierPublication` after the call:
 | `obj` | `objects` by key: `absent`, `good`, `corrupt`, or `present` for a claimed key |
 | `owner`, `token`, `live`, `held` | the lease row and the tokens held (runs with the lease) |
 | `active` | the key of the attempt that each archiver has in progress (`stage`) |
-| `gcdel` | the keys that the collector deleted and will forget |
+| `gcdel` | attempts whose remaining ledger rows are all in the pending forget call |
 
 `ts` is the number of the call, not a time: the simulation has a virtual
 clock, and the order of the lines is the order in which the calls took

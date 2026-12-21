@@ -229,19 +229,17 @@ def project(trace: dict) -> dict:
             if window["att"] not in keys:
                 raise TraceError(f"attempt {window['att']} is published and was never in the ledger")
     events = []
-    # The keys that the collector deleted in its batch and will forget: the
-    # index key of an attempt after a deletion of it that succeeded. The
-    # recorded state before a deletion names its key (gc.next).
-    gcdel: set[int] = set()
     for i, step in enumerate(steps):
-        if step["name"] == "gcDelete" and step.get("outcome") in ("ok", "lost") and i > 0:
-            key = steps[i - 1]["state"]["gc"].get("next")
-            if key and int(key) % 2 == 1 and attempt_of(key) in keys:
-                gcdel.add(keys[attempt_of(key)])
-        elif step["name"] in ("gcForget", "gcClaim", "gcCrash"):
-            gcdel = set()
-        state = observe(step["state"], keys, lease)
-        state["gcdel"] = sorted(gcdel)
+        raw = step["state"]
+        state = observe(raw, keys, lease)
+        # GForget exposes the actual argument to ForgetDeletedObjects.
+        # The model can forget an attempt only if this call removes every
+        # remaining ledger row of its pair. A lost reply is not a success.
+        deleted = set(raw["gc"].get("deleted", []))
+        remaining = {int(k) for k in raw.get("ledger", {})}
+        partial = {attempt_of(k) for k in remaining - deleted}
+        complete = {attempt_of(k) for k in remaining & deleted} - partial
+        state["gcdel"] = sorted(keys[a] for a in complete)
         state["active"] = active_keys(step["state"], i + 1, attempts, processes, archivers, lease, compactor)
         events.append({"step": i + 1, "name": step["name"],
                        "nid": process_of(step, archivers, lease, compactor),

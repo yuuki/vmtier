@@ -47,6 +47,21 @@ class ProjectionTest(unittest.TestCase):
                              ({"4": "Pending"}, "deleting"), ({"3": "Retired", "4": "Retired"}, "retired"), ({}, "none")):
             self.assertEqual(specular_trace.observe(state(ledger=ledger), {2: 1}, False)["ledger"], [want], ledger)
 
+    def test_forget_requires_all_remaining_rows_of_each_pair(self):
+        # Seed 3, call 45. The first payload failed deletion, while the
+        # second pair was deleted and its index was uploaded again.
+        for remaining, want in (([3, 4, 7, 8], [2]), ([3, 7, 8], [1, 2])):
+            run = trace([
+                {"name": "archRecord", "who": 1, "state": RECORDED},
+                {"name": "archRecord", "who": 1,
+                 "state": state(ledger={str(k): "Pending" for k in (3, 4, 7, 8)})},
+                {"name": "gcDelete", "outcome": "ok", "state": state(
+                    ledger={str(k): "Deleting" for k in remaining}, objects={"7": "Good"},
+                    gc={"pc": "GForget", "deleted": [3, 7, 8]})}])
+            projected = specular_trace.project(run)["events"][-1]["state"]
+            self.assertEqual(projected["gcdel"], want)
+            self.assertEqual(projected["obj"][1], "present")
+
     def test_the_index_object_stands_for_the_pair(self):
         for objects, ledger, want in (({"4": "Good"}, {"3": "Pending", "4": "Pending"}, "absent"),
                                       ({"3": "Good", "4": "Good"}, {"3": "Pending", "4": "Pending"}, "good"),

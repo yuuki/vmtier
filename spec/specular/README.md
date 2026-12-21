@@ -56,7 +56,14 @@ whose projection passes through the observations in order.
 | Parts of the index's multipart upload, the recorded upload ID | `mpu[k]` (`none`, `created`, `parts`), `ledgerUpload[k]` |
 | The lease row and the tokens held | `lease.owner`, `lease.token`, the predicate `Live`, `held` |
 | The program counter of each process | `stage[p].key`: zero while idle or selecting sources, then the recorded key |
-| The collector's list of deleted keys | The observed index deletes must belong to the single collector’s deleted set |
+| The collector's list of deleted keys | The pending `ForgetDeletedObjects` call must cover all remaining ledger rows of a pair for its model key to appear in `gcdel`. These keys must be in `gc[1].deleted` |
+
+For example, in seed 3 of the base simulation, call 45 forgets index 1
+and both objects 7 and 8. Deletion of payload 2 failed. The first attempt
+therefore stays `deleting` while the second leaves the ledger, even though
+a late PUT restored index 7. Counting index deletes alone would require
+the model to forget both attempts. Regenerate NDJSON exported before this
+change from the original recordings to use the pair projection.
 
 Attempts get the keys 1, 2, ... of the model in the order in which the
 ledger first holds them. The archivers of the model are numbers: an
@@ -89,6 +96,10 @@ already projects to `deleting` and keeps GC enabled.
 The following restrictions reduce the search. They may exclude a valid
 behavior, so inspect a rejection before attributing it to the code.
 
+- A key enters a batch when its ledger state, object or multipart state
+  changes across the two observations, or the next observation lists it
+  in the pending forget call. This avoids exploring invisible reclaims of
+  every subset of the deleting keys.
 - A selected plan must have a possible future replacement record by the
   same process. A selection has no key yet and can span observations,
   including the retirement of its sources.
