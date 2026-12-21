@@ -98,8 +98,10 @@ behavior, so inspect a rejection before attributing it to the code.
 
 - A key enters a batch when its ledger state, object or multipart state
   changes across the two observations, or the next observation lists it
-  in the pending forget call. This avoids exploring invisible reclaims of
-  every subset of the deleting keys.
+  in the pending forget call. Only the trace configuration overrides
+  `Claimable` with `TraceClaimable`, which filters the canonical
+  `Base!Claimable` before enumerating subsets. A batch is a subset of
+  the filtered keys exactly when every member passes this test.
 - A selected plan must have a possible future replacement record by the
   same process. A selection has no key yet and can span observations,
   including the retirement of its sources.

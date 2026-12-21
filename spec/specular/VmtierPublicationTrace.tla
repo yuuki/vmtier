@@ -144,13 +144,19 @@ TraceInit == Init /\ l = 1 /\ pend = 0
 
 \* For a repeat claim the ledger may already say deleting. Search for
 \* that claim when its effect is observed: a delete, abort or forget.
-ClaimsFollow(a, b) ==
-    gc[1] = EmptyBatch =>
-        \A k \in gc'[1].todo :
+\* The trace configuration restricts Claimable before GcClaim enumerates
+\* SUBSET Claimable. This is equivalent to testing every member of the
+\* chosen batch afterwards. Keep the original eligibility test in Base.
+Base == INSTANCE VmtierPublication WITH ledger <- ledger
+
+TraceClaimable ==
+    LET a == Observations[l]
+        b == Observations[IF l < Last THEN l+1 ELSE l]
+    IN {k \in Base!Claimable :
             \/ a.ledger[k] # b.ledger[k]
             \/ a.obj[k] # b.obj[k]
             \/ a.mpu[k] # b.mpu[k]
-            \/ k \in b.gcdel
+            \/ k \in b.gcdel}
 
 TraceNext ==
     /\ Next
@@ -160,7 +166,6 @@ TraceNext ==
           /\ l' = l + 1
           \* Primed, l is the observation that this step reaches.
           /\ Matches(Observations[l])'
-    /\ ClaimsFollow(Observations[l], Observations[IF l < Last THEN l+1 ELSE l])
     /\ StagesFollow'
     /\ LeadersFollow'
     /\ ReadsFollow
