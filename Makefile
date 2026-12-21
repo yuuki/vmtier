@@ -34,6 +34,10 @@ MBT_MULTIPART_TRACES ?= $(shell expr $(MBT_TRACES) / 3)
 # lifecycle_replace needs about 5 GB, more than the default limit of Node.js
 # on a 16 GB machine (about 4 GB). The limit changes no trace.
 MBT_NODE_HEAP ?= 12288
+# The replay of the sampled traces. With MBT_TRACES=1000 it replays about
+# 8,700 traces, which took 19 minutes on a 4-core machine: more than the
+# default timeout of go test (10 minutes).
+MBT_TIMEOUT ?= 60m
 DST_SEEDS ?= 400
 DST_BASE ?= 1
 DST_STEPS ?= 60
@@ -178,7 +182,7 @@ test-mbt:
 			--samples $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
-		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleTraces$$' ./internal/archive
+		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -timeout $(MBT_TIMEOUT) -run '^TestLifecycleTraces$$' ./internal/archive
 # Rewrite the kept traces of testdata: one for every witness of
 # specs/lifecycle.qnt in specs/checks.json. Run it after the model changed.
 lifecycle-witnesses:
