@@ -48,18 +48,17 @@ type Stats struct {
 }
 
 type backend interface {
-	Get(Key) ([]byte, error)
+	pin(Key) func() ([]byte, error)
 	Put(Key, []byte) (bool, error)
 	Close() error
-	resident(Key) bool
+	canFill(Key) bool
 	snapshot(*Stats)
 }
 
-func (s *Store) resident(k Key) bool {
+func (s *Store) canFill(k Key) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.entries[k.name]
-	return e != nil && !e.bad && !e.unavailable
+	return !s.frozen && s.entries[k.name] == nil && s.cost(k.size) <= s.limit
 }
 
 func (s *Store) snapshot(out *Stats) {
@@ -82,6 +81,8 @@ type Manager struct {
 	mu         sync.Mutex
 	store      backend
 	jobs       sync.WaitGroup
+	pending    map[string]bool
+	scanning   bool
 	stats      Stats
 	started    time.Time
 	progress   time.Time
@@ -95,7 +96,7 @@ func Start(parent context.Context, c Config) (*Manager, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	m := &Manager{cfg: c, ctx: ctx, cancel: cancel, done: make(chan struct{}), started: time.Now()}
+	m := &Manager{cfg: c, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	go m.run()
 	return m, nil
 }
@@ -115,7 +116,6 @@ func (m *Manager) run() {
 	}
 	m.mu.Lock()
 	m.store = s
-	m.stats.Recovery = time.Since(m.started)
 	m.mu.Unlock()
 	<-m.ctx.Done()
 	// Serialize the final Add with Wait. No admission after cancellation.
@@ -132,16 +132,24 @@ func (m *Manager) initialize() *Store {
 	delay := 30 * time.Second
 	var dir *os.File
 	for m.ctx.Err() == nil {
+		m.mu.Lock()
+		m.scanning = true
+		m.started = time.Now()
+		m.mu.Unlock()
 		var err error
+		var s *Store
 		if dir == nil {
 			dir, err = lockDirectory(m.cfg.Dir)
 		}
 		if err == nil {
-			var s *Store
 			s, err = recoverLocked(m.ctx, dir, m.cfg.MaxBytes, m.cfg.MaxEntries, m.batchDone)
-			if err == nil {
-				return s
-			}
+		}
+		m.mu.Lock()
+		m.scanning = false
+		m.stats.Recovery = time.Since(m.started)
+		m.mu.Unlock()
+		if err == nil {
+			return s
 		}
 		if m.ctx.Err() != nil {
 			break
@@ -188,7 +196,7 @@ func (m *Manager) Stats() Stats {
 	if m.store != nil {
 		out.Active = m.retry.IsZero() && m.ctx.Err() == nil
 		m.store.snapshot(&out)
-	} else if out.Recovery == 0 {
+	} else if m.scanning {
 		out.Recovery = time.Since(m.started)
 		out.Stalled = time.Since(later(m.started, m.progress)) >= 30*time.Second
 	}
@@ -202,6 +210,8 @@ type job struct {
 	trial      bool
 	key        Key
 	fill       bool
+	read       func() ([]byte, error)
+	deadline   time.Time
 }
 
 func (m *Manager) admit(k Key, fill bool) *job {
@@ -226,11 +236,22 @@ func (m *Manager) admit(k Key, fill bool) *job {
 		}
 		return nil
 	}
-	if !fill && !m.store.resident(k) {
-		m.stats.Misses++
-		return nil
+	j := &job{m: m, store: m.store, generation: m.generation, key: k, fill: fill, trial: !m.retry.IsZero()}
+	if fill {
+		if !m.reserveFill(k) {
+			return nil
+		}
+		if j.trial {
+			j.deadline = time.Now().Add(30 * time.Second)
+		}
+	} else {
+		j.read = m.store.pin(k)
+		if j.read == nil {
+			m.stats.Misses++
+			return nil
+		}
 	}
-	m.trial = !m.retry.IsZero()
+	m.trial = j.trial
 	if m.trial {
 		m.stats.Trials++
 	}
@@ -240,7 +261,20 @@ func (m *Manager) admit(k Key, fill bool) *job {
 		m.stats.Fills++
 	}
 	m.stats.Buffers += k.size
-	return &job{m, m.store, m.generation, m.trial, k, fill}
+	return j
+}
+
+// Called under m.mu before copying the payload. Store.plan rechecks
+// eligibility under the writer lock before it evicts anything.
+func (m *Manager) reserveFill(k Key) bool {
+	if m.pending[k.name] || !m.store.canFill(k) {
+		return false
+	}
+	if m.pending == nil {
+		m.pending = make(map[string]bool)
+	}
+	m.pending[k.name] = true
+	return true
 }
 
 func (j *job) release() {
@@ -248,6 +282,7 @@ func (j *job) release() {
 	m.mu.Lock()
 	m.stats.Jobs--
 	if j.fill {
+		delete(m.pending, j.key.name)
 		m.stats.Fills--
 	}
 	m.stats.Buffers -= j.key.size
@@ -260,6 +295,10 @@ func (j *job) finish(success, timeout bool, err error) {
 	m := j.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A delayed watchdog callback can lose the race with Timer.Stop.
+	if j.fill && j.trial && !time.Now().Before(j.deadline) {
+		timeout = true
+	}
 	if timeout {
 		m.stats.Timeouts++
 	}
@@ -310,14 +349,14 @@ func (m *Manager) Fill(k Key, b []byte) {
 		m.mu.Unlock()
 		return
 	}
+	var watchdog *time.Timer
+	if j.trial {
+		watchdog = time.AfterFunc(time.Until(j.deadline), func() { j.finish(false, true, nil) })
+	}
 	owned := make([]byte, len(b))
 	copy(owned, b)
 	go func() {
 		defer j.release()
-		var watchdog *time.Timer
-		if j.trial {
-			watchdog = time.AfterFunc(30*time.Second, func() { j.finish(false, true, nil) })
-		}
 		ok, err := j.store.Put(k, owned)
 		if watchdog == nil || watchdog.Stop() {
 			j.finish(ok, false, err)

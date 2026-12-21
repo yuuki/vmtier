@@ -135,18 +135,22 @@ func (m *Manager) probe(ctx context.Context, k Key, g *Waiters) []byte {
 	return j.wait(ctx, g, limit)
 }
 
+func (j *job) deliver(ch chan<- result, done <-chan struct{}) {
+	defer j.release()
+	data, err := j.read()
+	select {
+	case ch <- result{data, err}:
+		// Keep the reservation until the leader accepts or discards the bytes.
+		<-done
+	case <-done:
+	}
+}
+
 func (j *job) wait(ctx context.Context, g *Waiters, limit time.Time) []byte {
 	done := make(chan struct{})
 	defer close(done)
 	ch := make(chan result)
-	go func() {
-		defer j.release()
-		data, err := j.store.Get(j.key)
-		select {
-		case ch <- result{data, err}:
-		case <-done:
-		}
-	}()
+	go j.deliver(ch, done)
 	timer := time.NewTimer(time.Until(limit))
 	defer timer.Stop()
 	var r result

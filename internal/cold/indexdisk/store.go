@@ -215,14 +215,27 @@ func (s *Store) Get(k Key) ([]byte, error) {
 	if s.dir == nil {
 		return nil, os.ErrClosed
 	}
-	s.mu.Lock()
-	e := s.entries[k.name]
-	if e == nil || e.unavailable || e.bad {
-		s.mu.Unlock()
+	read := s.pin(k)
+	if read == nil {
 		return nil, os.ErrNotExist
 	}
+	return read()
+}
+
+// The caller must keep the store open (life lock or manager job) and
+// invoke a non-nil read exactly once, even if the flight has left.
+func (s *Store) pin(k Key) func() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.entries[k.name]
+	if e == nil || e.unavailable || e.bad {
+		return nil
+	}
 	e.pins++
-	s.mu.Unlock()
+	return func() ([]byte, error) { return s.readPinned(k, e) }
+}
+
+func (s *Store) readPinned(k Key, e *entry) ([]byte, error) {
 	data, err := s.read(k)
 	s.mu.Lock()
 	e.pins--

@@ -2,6 +2,8 @@ package indexdisk
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,9 +19,12 @@ func (s *delayedStore) Get(Key) ([]byte, error) {
 	return []byte("index"), nil
 }
 func (s *delayedStore) Put(Key, []byte) (bool, error) { <-s.writes; return true, nil }
-func (*delayedStore) resident(Key) bool               { return true }
-func (*delayedStore) snapshot(*Stats)                 {}
-func (*delayedStore) Close() error                    { return nil }
+func (s *delayedStore) pin(k Key) func() ([]byte, error) {
+	return func() ([]byte, error) { return s.Get(k) }
+}
+func (*delayedStore) canFill(Key) bool { return true }
+func (*delayedStore) snapshot(*Stats)  {}
+func (*delayedStore) Close() error     { return nil }
 
 func fakeManager(t *testing.T, delay time.Duration) (*Manager, *delayedStore, Key) {
 	s := &delayedStore{delay: delay, writes: make(chan struct{})}
@@ -199,6 +204,138 @@ func TestTrialFillWatchdog(t *testing.T) {
 		close(s.writes)
 		m.jobs.Wait()
 		if stats := m.Stats(); !stats.Active || stats.Recoveries != 1 || stats.Buffers != 0 {
+			t.Fatal(stats)
+		}
+	})
+}
+
+func TestPinOnAdmission(t *testing.T) {
+	s := openStore(t, directory(t), 1<<20, 1)
+	m, _, k := fakeManager(t, 0)
+	m.store = s
+	put(t, s, k, []byte("index"))
+	j := m.admit(k, false)
+	if j == nil {
+		t.Fatal("read refused")
+	}
+	defer j.release()
+	data := []byte("other")
+	if ok, err := s.Put(key(t, scope(), "other", data), data); ok || err != nil {
+		t.Errorf("evicted admitted read: %t %v", ok, err)
+	}
+	got, err := j.read()
+	if err != nil || string(got) != "index" {
+		t.Fatalf("admitted read lost: %q %v", got, err)
+	}
+	put(t, s, key(t, scope(), "other", data), data)
+}
+
+func TestSkipIneligibleFill(t *testing.T) {
+	s := openStore(t, directory(t), 1<<20, 1)
+	m, _, k := fakeManager(t, 0)
+	m.store = s
+	put(t, s, k, []byte("index"))
+	if j := m.admit(k, true); j != nil {
+		j.release()
+		t.Error("admitted resident key")
+	}
+	if j := m.admit(key(t, scope(), "large", make([]byte, 2<<20)), true); j != nil {
+		j.release()
+		t.Error("admitted oversized fill")
+	}
+	s.frozen = true
+	if j := m.admit(key(t, scope(), "other", []byte("other")), true); j != nil {
+		j.release()
+		t.Error("admitted frozen fill")
+	}
+}
+
+func TestTerminalRecoveryStats(t *testing.T) {
+	dir := directory(t)
+	if err := os.WriteFile(filepath.Join(dir, "unknown"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Start(t.Context(), Config{Dir: dir, MaxBytes: 4096, MaxEntries: 2, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 100, Eviction: "lru"})
+	check(t, err)
+	defer m.Close()
+	select {
+	case <-m.done:
+	case <-time.After(time.Second):
+		t.Fatal("unsafe directory should stop recovery")
+	}
+	before := m.Stats()
+	m.started = m.started.Add(-time.Minute)
+	after := m.Stats()
+	if after.Stalled || after.Recovery != before.Recovery || after.Active || after.Errors != 1 {
+		t.Fatal(before, after)
+	}
+}
+
+func TestPendingProbeReservation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _, k := fakeManager(t, 0)
+		j := m.admit(k, false)
+		ch := make(chan result)
+		done := make(chan struct{})
+		go j.deliver(ch, done)
+		<-ch
+		synctest.Wait()
+		pending := m.Stats()
+		close(done)
+		m.jobs.Wait()
+		if after := m.Stats(); pending.Jobs != 1 || pending.Buffers != k.size || after.Jobs != 0 || after.Buffers != 0 {
+			t.Fatal(pending, after)
+		}
+	})
+}
+
+func TestLateTrialFillCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _, k := fakeManager(t, 0)
+		m.retry = time.Now()
+		j := m.admit(k, true)
+		time.Sleep(31 * time.Second)
+		j.finish(true, false, nil)
+		j.release()
+		if stats := m.Stats(); stats.Active || stats.Timeouts != 1 || stats.Recoveries != 0 {
+			t.Fatal(stats)
+		}
+	})
+}
+
+func TestDuplicateFill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, s, k := fakeManager(t, 0)
+		m.Fill(k, []byte("index"))
+		m.Fill(k, []byte("index"))
+		synctest.Wait()
+		pending := m.Stats()
+		close(s.writes)
+		m.jobs.Wait()
+		m.Fill(k, []byte("index"))
+		m.jobs.Wait()
+		if after := m.Stats(); pending.Fills != 1 || pending.Dropped != 1 || after.WrittenBytes != uint64(2*k.size) {
+			t.Fatal(pending, after)
+		}
+	})
+}
+
+func TestRecoveryBackoffStats(t *testing.T) {
+	dir := filepath.Join(directory(t), "missing")
+	synctest.Test(t, func(t *testing.T) {
+		m, err := Start(t.Context(), Config{Dir: dir, MaxBytes: 4096, MaxEntries: 2, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 100, Eviction: "lru"})
+		check(t, err)
+		defer m.Close()
+		synctest.Wait()
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		if stats := m.Stats(); stats.Stalled || stats.Active || stats.Retries != 1 || stats.Errors != 2 {
+			t.Fatal(stats)
+		}
+		check(t, os.Mkdir(dir, 0700))
+		time.Sleep(26 * time.Second)
+		synctest.Wait()
+		if stats := m.Stats(); !stats.Active || stats.Stalled || stats.Retries != 2 {
 			t.Fatal(stats)
 		}
 	})
