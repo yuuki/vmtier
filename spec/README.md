@@ -78,6 +78,24 @@ gives both packs the same content, so it checks the protocol of the
 replacement, not that the union keeps every stored sample (the Go tests of
 `internal/archive/backfill_test.go` check that).
 
+Compaction and backfill save the source digests before `RecordReplacement`
+records a fresh pending key. Even if retention removes the sources in
+between, recording can succeed. `CompactCommit` must reject a stale plan,
+leaving its key available for collection.
+
+A lost S3 completion reply ends the attempt with a stored object and
+no active multipart upload. The ledger retains the upload ID until
+publication or collection. The database reply budget does not limit S3
+reply loss. The SDK retry and abort that find no upload are implicit.
+
+A collector claims a batch atomically and deletes one key at a time.
+A late PUT can land after its delete while the collector works on another
+key. One transaction forgets all successful deletes, including the first
+key even if the object has reappeared. Failed or skipped keys stay deleting.
+A crash discards the whole in-memory batch. The default is one collector.
+The two-collector configuration also covers overlapping claims because
+PostgreSQL can return deleting rows to another pass without a lease.
+
 ## Properties
 
 | Property | Meaning |
@@ -115,6 +133,7 @@ the model does not pass vacuously.
 |---|---|---|
 | `VmtierPublication.cfg` | pass | The protocol as implemented, two streams of one window. Attempts record their keys and publication consumes them; garbage collection is off. |
 | `VmtierPublication_TwoWindows.cfg` | pass | The same with one stream of two windows, whose oldest window may be retired at any time. |
+| `VmtierPublication_TwoCollectors.cfg` | pass | Two collectors, two fresh keys and one stream. Both collectors can hold the same deleting row and finish independently. |
 | `VmtierPublication_Collect.cfg` | pass | The protocol with garbage collection and Cold retention acting at any time on two streams, within smaller attempt, clock and lost-reply bounds. |
 | `VmtierPublication_RetainCollect.cfg` | pass | The same on one stream of two windows, so that retirement and an attempt for the next window interleave. |
 | `VmtierPublication_Compact.cfg` | pass | Window compaction racing publication, two-archiver lease fencing, lost replies, and Cold retention. |
@@ -155,7 +174,12 @@ Two consequences for the design:
 - PostgreSQL failover. Replication, promotion and fencing of the old primary
   are outside the model, which treats the database as one serializable node.
 - Several packs per window, empty windows and the SQLite backend, whose
-  directory lock gives one owner without a lease.
+  directory lock gives one owner without a lease. An empty span has no
+  attempt key in its digest. Matching bounds and digest can acknowledge
+  a replay before `checkCompactionMatch` compares `ExpectedDigests`.
+  The model also follows the shipped compactor in selecting at least two
+  windows. It excludes direct catalog calls that replace one window with
+  fewer packs at unchanged bounds.
 - Readers. Garbage collection never deletes a published object, so the
   invariants on the catalog and objects imply that every plan a reader selects
   stays readable while its windows are published. A plan selected before a

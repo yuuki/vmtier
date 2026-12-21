@@ -570,6 +570,10 @@ The properties of the TLA+ model for these subjects:
 | `ReplayMatchesDigest` | No equivalent replay acknowledgment in the life-cycle model. |
 | Not stated | `LeaseExclusive` (S-LEASE-4) checks changes to the lease row. |
 
+`VmtierPublication_TwoCollectors.cfg` checks two independent collectors
+with overlapping batches. The Quint and Veil life-cycle models both
+forget a batch but have only one collector.
+
 The six configurations about the ledger, the collector, retention and the
 read back have their counterparts in the instances and variants of the first
 path, all without the lease:
@@ -1009,6 +1013,18 @@ found that no check showed a defect that only `ReferencedObjectsImmutable`
 sees; `lifecycle_retire_deletes_objects` is that check.
 
 ## Limits
+
+### Reload after an ambiguous publication
+
+Before the next stream attempt after an error, `archivePass.runStream`
+reloads the catalog generation and coverage. A failed reload stops the pass.
+`TestLostPublicationReplyDoesNotFailHealthyStream` and
+`TestLostPublicationReplyReloadFailureStopsPass` in
+[`lost_reply_test.go`](../internal/archive/lost_reply_test.go) test this rule.
+It is outside the model checks. The Quint pass has only one stream.
+TLA+ allows an archiver to abandon an ambiguous attempt and start another
+with stale coverage, so its catalog safety checks also cover that client
+behavior. They cannot detect a missing reload in the Go pass.
 
 ### Trusted, not checked
 
