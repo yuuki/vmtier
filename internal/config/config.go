@@ -86,12 +86,14 @@ type Config struct {
 	ArchiveNormalization                                string   `json:"archive_normalization,omitempty"`
 	ArchiveIndexEncoding                                string   `json:"archive_index_encoding,omitempty"`
 	QueryMemoryBytes                                    int64    `json:"query_memory_bytes,omitempty"`
+	OTLPMetrics                                         *OTLP    `json:"otlp_metrics,omitempty"`
 	age, retention, lateness, safety, window            time.Duration
 	archiveInterval                                     time.Duration
 	archiveLeaseTTL                                     time.Duration
 	orphanGCInterval, orphanGCMinAge                    time.Duration
 	compactionInterval, compactionWindow, compactionAge time.Duration
 	coldRetention                                       time.Duration
+	otlp                                                OTLPExport
 }
 
 func Read(path string) (*Config, error) {
@@ -159,7 +161,10 @@ func (c *Config) Validate() error {
 	if err := c.validateCompaction(); err != nil {
 		return err
 	}
-	return c.validateBudgets()
+	if err := c.validateBudgets(); err != nil {
+		return err
+	}
+	return c.validateOTLP()
 }
 
 // MinColdRetentionGCAge is the smallest garbage collection age with Cold

@@ -36,5 +36,6 @@ text format requires.
 - A new metric needs an entry in `metricFamilies`; without it the tests fail.
 - The order of the samples in an answer can differ from the order of the
   writers. The format gives the order no meaning.
-- OpenMetrics and OTLP are not served. An OpenTelemetry Collector can scrape
-  `/metrics` with its Prometheus receiver.
+- OpenMetrics is not served. An OpenTelemetry Collector can scrape
+  `/metrics` with its Prometheus receiver, or receive the same metrics over
+  OTLP ([ADR 0034](0034-otlp-metrics-export.md)).

@@ -140,6 +140,13 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_compaction_last_success_timestamp_seconds": {gauge, "Unix time of the last compaction pass without an error; zero before one."},
 	"vmtier_compaction_window_seconds":                 {gauge, "Configured compaction window."},
 
+	// OTLP export (otlp.go).
+	"vmtier_otlp_enabled":                        {gauge, "1 when otlp_metrics is configured, else 0."},
+	"vmtier_otlp_exports_total":                  {counter, "OTLP metric exports that this process started."},
+	"vmtier_otlp_failed_exports_total":           {counter, "OTLP metric exports that failed and were dropped."},
+	"vmtier_otlp_rejected_data_points_total":     {counter, "Data points that the OTLP receiver rejected in a partial success."},
+	"vmtier_otlp_last_success_timestamp_seconds": {gauge, "Unix time of the last OTLP export that the receiver accepted; zero before one."},
+
 	// Coverage and readiness (serve.go).
 	"vmtier_stream_coverage_end_ms":            {gauge, "End of the contiguous coverage in milliseconds, by tenant and source."},
 	"vmtier_stream_coverage_start_ms":          {gauge, "Start of the retained coverage in milliseconds, by tenant and source."},
