@@ -1,6 +1,11 @@
 {
   "defaults": { "backends": ["tlc"], "steps": 10, "simulateSteps": 40 },
   "checks": [
+    { "spec": "coldread.qnt", "main": "diskindex_impl", "property": "PersistentIndexSafe", "expect": "pass" },
+    { "spec": "coldread.qnt", "main": "diskindex_impl", "property": "NeverReused", "expect": "reachable" },
+    { "spec": "coldread.qnt", "main": "diskindex_unchecked", "property": "PersistentIndexSafe", "expect": "violation" },
+    { "spec": "coldread.qnt", "main": "diskindex_stale", "property": "PersistentIndexSafe", "expect": "violation" },
+    { "spec": "coldread.qnt", "main": "diskindex_unlock", "property": "PersistentIndexSafe", "expect": "violation" },
     { "spec": "s3budget.qnt", "main": "s3budget_impl", "property": "Safety", "expect": "pass",
       "backends": ["simulate", "apalache", "tlc"], "steps": 4,
       "note": "The budget as implemented" },

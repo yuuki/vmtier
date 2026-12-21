@@ -879,6 +879,26 @@
    "status": "checked"
   },
   {
+   "id": "S-CACHE-2",
+   "name": "PersistentIndexSafe",
+   "class": "invariant",
+   "statement": "Even after restart, a disk hit supplies only verified bytes for an index selected by the query plan. A live writer retains directory ownership until its work drains.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "PersistentIndexSafe"
+    }
+   ],
+   "code": [],
+   "methods": [
+    "model-checking"
+   ],
+   "tests": [],
+   "assumes": [],
+   "status": "checked"
+  },
+  {
    "id": "S-SHARE-1",
    "name": "SharedReadsIsolated",
    "class": "safety",

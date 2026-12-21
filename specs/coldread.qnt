@@ -956,3 +956,52 @@ module coldread_no_checksum {
     AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
   ).*
 }
+
+// ADR 0032. One persistent slot and two successive index identities.
+// The plan abstracts a successful catalog selection. A late fill can
+// publish the old key after replacement. 0 means absent, 3 is corruption.
+module diskindex {
+  const VERIFY: bool
+  const MATCH_PLAN: bool
+  const DRAIN: bool
+  var d: { owner: bool, current: int, pending: int, file: int,
+           bytes: int, wrong: bool, restarted: bool, reused: bool }
+
+  action init = d' = {owner: true, current: 1, pending: 0, file: 0,
+    bytes: 0, wrong: false, restarted: false, reused: false}
+
+  action step = any {
+    all { d.owner, d.pending == 0, d.current != 0,
+          d' = d.with("pending", d.current) },
+    all { d.owner, d.pending != 0,
+          d' = d.with("file", d.pending).with("bytes", d.pending)
+                .with("pending", 0).with("restarted", false) },
+    all { d.current == 1, d' = d.with("current", 2) },
+    all { d.current != 0, d' = d.with("current", 0) },
+    all { d.file != 0, d' = d.with("bytes", 3) },
+    // Crash discards the unpublished temporary and all in-process work.
+    all { d.owner, d' = d.with("owner", false).with("pending", 0) },
+    all { d.owner, not(DRAIN) or d.pending == 0, d' = d.with("owner", false) },
+    all { not(d.owner), d' = d.with("owner", true).with("restarted", true) },
+    all { d.owner, d.file != 0, not(MATCH_PLAN) or d.file == d.current,
+          not(VERIFY) or d.bytes == d.file,
+          d' = d.with("wrong", d.bytes != d.current).with("reused", d.restarted) },
+    d' = d,
+  }
+
+  val PersistentIndexSafe = not(d.wrong) and (d.owner or d.pending == 0)
+  val NeverReused = not(d.reused)
+}
+
+module diskindex_impl {
+  import diskindex(VERIFY = true, MATCH_PLAN = true, DRAIN = true).*
+}
+module diskindex_unchecked {
+  import diskindex(VERIFY = false, MATCH_PLAN = true, DRAIN = true).*
+}
+module diskindex_stale {
+  import diskindex(VERIFY = true, MATCH_PLAN = false, DRAIN = true).*
+}
+module diskindex_unlock {
+  import diskindex(VERIFY = true, MATCH_PLAN = true, DRAIN = false).*
+}
