@@ -1,9 +1,9 @@
 {
   "repository": "yuuki/vmtier/complexity",
   "ref": "refs/heads/main",
-  "commit": "129c91048aaf3606c6e7add66257447601cb9255",
+  "commit": "36634dbcc88dbfd7da33997c3d028db0b0e86c33",
   "base_ref": "refs/heads/main",
-  "timestamp": "2026-12-21T13:59:39.401574748Z",
+  "timestamp": "2026-12-21T15:12:00.684439111Z",
   "custom_metrics": [
     {
       "key": "code_complexity",
@@ -12,12 +12,12 @@
         {
           "key": "function_count",
           "name": "Function count",
-          "value": 965
+          "value": 1032
         },
         {
           "key": "cognitive_sum",
           "name": "Cognitive: total",
-          "value": 4047
+          "value": 4356
         },
         {
           "key": "cognitive_max",
@@ -37,7 +37,7 @@
         {
           "key": "cyclomatic_sum",
           "name": "Cyclomatic: total",
-          "value": 4501
+          "value": 4858
         },
         {
           "key": "cyclomatic_max",
