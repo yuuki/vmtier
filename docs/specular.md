@@ -252,10 +252,15 @@ of every mutant.
 
 | Verdict | Mutants | Meaning |
 | --- | --- | --- |
-| `rejected` | 25 | The model has no behavior for the failing run: detected |
-| `violation` | 1 | A behavior that follows the run breaks a canonical invariant (`collector-ignores-abort-error`: `MultipartUploadsAccounted`): detected |
+| `rejected` | 26 | The model has no behavior for the failing run: detected |
 | `unprojected` | 2 | The run has no projection onto the model (`record-after-put`, `swallow-record-error`: an object or an attempt whose key the ledger never had): detected |
 | `accepted` | 22 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
+
+For `collector-ignores-abort-error`, the failed abort leaves the upload
+in progress. The pending forget call already lists the key as deleted.
+Canonical `GcStep` requires an abort before `GcDelete` for that key, so
+the run is rejected at deletion, before forgetting the ledger entry
+could violate `MultipartUploadsAccounted`.
 
 28 of 50 are detected by the TLA+ model alone, from the recorded run and
 without the property checks of the Go tests. They include all mutants of

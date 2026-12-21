@@ -38,8 +38,8 @@
   },
   "collector-ignores-abort-error": {
    "suite": "s3",
-   "verdict": "violation",
-   "detail": "MultipartUploadsAccounted"
+   "verdict": "rejected",
+   "detail": "gcDelete ok"
   },
   "collector-skips-abort": {
    "suite": "s3",
