@@ -37,6 +37,10 @@ func (c Config) Validate() error {
 }
 
 type Stats struct {
+	EntryLimit, JobLimit, FillLimit         int
+	BufferLimit                             int64
+	EvictionReasons                         EvictionStats
+	SuccessfulFills                         uint64
 	Active, Stalled, Frozen                 bool
 	Jobs, Fills, Entries                    int
 	Buffers, Used, Reserved, Limit          int64
@@ -67,7 +71,8 @@ func (s *Store) snapshot(out *Stats) {
 	out.Entries = len(s.entries)
 	out.Used = s.used
 	out.Reserved = s.reserved
-	out.Evictions = s.evictions
+	out.EvictionReasons = s.evictions
+	out.Evictions = s.evictions.BytesOnly + s.evictions.EntriesOnly + s.evictions.Both
 	out.Frozen = s.frozen
 }
 
@@ -193,6 +198,10 @@ func (m *Manager) Stats() Stats {
 	defer m.mu.Unlock()
 	out := m.stats
 	out.Limit = m.cfg.MaxBytes
+	out.EntryLimit = m.cfg.MaxEntries
+	out.JobLimit = m.cfg.MaxIO
+	out.FillLimit = m.cfg.MaxFills
+	out.BufferLimit = m.cfg.MaxBufferBytes
 	if m.store != nil {
 		out.Active = m.retry.IsZero() && m.ctx.Err() == nil
 		m.store.snapshot(&out)
@@ -290,6 +299,20 @@ func (j *job) release() {
 	m.jobs.Done()
 }
 
+// A missing read is a miss, but a missing file during publication is
+// an I/O failure. A corrupt read can also carry a failed cleanup.
+func cacheIOError(err error, fill bool) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if cacheIOError(cause, fill) {
+				return true
+			}
+		}
+		return false
+	}
+	return err != nil && !errors.Is(err, ErrCorrupt) && (fill || !errors.Is(err, os.ErrNotExist))
+}
+
 // An old completion may release resources, but cannot reopen a newer circuit.
 func (j *job) finish(success, timeout bool, err error) {
 	m := j.m
@@ -303,15 +326,16 @@ func (j *job) finish(success, timeout bool, err error) {
 		m.stats.Timeouts++
 	}
 	corrupt := errors.Is(err, ErrCorrupt)
-	ioFailed := err != nil && !corrupt && !errors.Is(err, os.ErrNotExist)
+	trialIOFailure := err != nil && !corrupt && !errors.Is(err, os.ErrNotExist)
 	if corrupt {
 		m.stats.Corruptions++
 	}
-	if ioFailed {
+	if cacheIOError(err, j.fill) {
 		m.stats.Errors++
 	}
 	if success {
 		if j.fill {
+			m.stats.SuccessfulFills++
 			m.stats.WrittenBytes += uint64(j.key.size)
 		} else {
 			m.stats.Hits++
@@ -325,7 +349,7 @@ func (j *job) finish(success, timeout bool, err error) {
 	if j.generation != m.generation {
 		return
 	}
-	if timeout || j.trial && ioFailed {
+	if timeout || j.trial && trialIOFailure {
 		m.retry = time.Now().Add(30 * time.Second)
 		m.generation++
 	} else if j.trial && success {

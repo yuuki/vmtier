@@ -33,7 +33,7 @@ type Store struct {
 	lru         list.List
 	used        int64
 	reserved    int64
-	evictions   uint64
+	evictions   EvictionStats
 	frozen      bool
 	batchDone   func()
 }
@@ -286,16 +286,28 @@ func (s *Store) remove(e *entry) error {
 	return nil
 }
 
+// Preserve the pressure at selection time. Other removals can free space
+// between planning and unlinking a victim.
+type victim struct {
+	*entry
+	bytes, slots bool
+}
+
+type EvictionStats struct {
+	BytesOnly, EntriesOnly, Both uint64
+	ChargedBytes                 uint64
+}
+
 // plan reserves exclusive victims only when the whole fill fits. The single
 // writer owns the freed capacity through rename. Readers can only free more.
-func (s *Store) plan(name string, cost int64) ([]*entry, bool) {
+func (s *Store) plan(name string, cost int64) ([]victim, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.frozen || cost > s.limit || s.entries[name] != nil {
 		return nil, false
 	}
 	free, slots := s.limit-s.used, s.count-len(s.entries)
-	var victims []*entry
+	var victims []victim
 	node := s.lru.Back()
 	for scanned := 0; free < cost || slots < 1; scanned++ {
 		if node == nil || scanned == 64 {
@@ -306,7 +318,7 @@ func (s *Store) plan(name string, cost int64) ([]*entry, bool) {
 		if e.pins != 0 || e.unavailable {
 			continue
 		}
-		victims = append(victims, e)
+		victims = append(victims, victim{e, free < cost, slots < 1})
 		free += e.cost
 		slots++
 	}
@@ -360,7 +372,7 @@ func (s *Store) Put(k Key, b []byte) (bool, error) {
 
 // reserve runs under writer. A concurrent invalidation may freeze the
 // cache while an unlink is in flight. Leave all untouched victims in place.
-func (s *Store) reserve(name string, cost int64, victims []*entry) (*entry, error) {
+func (s *Store) reserve(name string, cost int64, victims []victim) (*entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
@@ -368,10 +380,18 @@ func (s *Store) reserve(name string, cost int64, victims []*entry) (*entry, erro
 		e := victims[0]
 		victims = victims[1:]
 		s.mu.Unlock()
-		err = s.remove(e)
+		err = s.remove(e.entry)
 		s.mu.Lock()
 		if err == nil {
-			s.evictions++
+			s.evictions.ChargedBytes += uint64(e.cost)
+			switch {
+			case e.bytes && e.slots:
+				s.evictions.Both++
+			case e.bytes:
+				s.evictions.BytesOnly++
+			default:
+				s.evictions.EntriesOnly++
+			}
 		}
 	}
 	if s.frozen {

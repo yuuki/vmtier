@@ -552,12 +552,73 @@ exhausted budget moves a shared probe to one source fetch. query_wait_ms
 one trial at a time. Workers blocked in the filesystem keep their slots.
 Recovery runs in the background. The service bypasses disk until ready.
 
-Check vmtier_disk_cache_active, stalled and frozen under the same prefix,
-plus hits_total, misses_total, bypasses_total, timeouts_total, io_errors_total,
-corruptions_total, evictions_total and dropped_fills_total. Compare index
-traffic and query latency with disk disabled. Investigate permissions,
-volume health and free space if writes freeze. Stop the service before
-cleaning its cache and restart after resolving the cause.
+### Monitoring the index cache
+
+When configured, each gateway exposes `vmtier_disk_cache_*` on `/metrics`.
+Counters restart with the process even when files survive. The following
+names omit the prefix. Existing `vmtier_cache_*` metrics describe RAM.
+
+**Measure reuse.** Count one outcome per shared leader probe. RAM hits and
+followers do not add disk lookups. `hits_total` counts accepted verified
+indexes. `misses_total` includes absent entries and reads that finish
+without an accepted result, including timeouts. `bypasses_total` counts
+probes skipped before admission. For the hit fraction among attempted
+lookups, use the following per gateway and check bypass rates alongside it.
+An idle interval has no defined hit fraction.
+
+```promql
+rate(vmtier_disk_cache_hits_total[5m])
+/
+(rate(vmtier_disk_cache_hits_total[5m]) + rate(vmtier_disk_cache_misses_total[5m]))
+```
+
+`read_bytes_total` and `written_bytes_total` count raw index bytes from
+accepted hits and reported successful fills. Compare their rates with
+object-store index traffic and query latency on the same workload with
+disk disabled. Physical I/O also depends on the OS page cache.
+
+**Size for the working set.** Estimate the number of distinct indexes
+revisited between scans and sum their individually rounded sizes. Set
+`max_entries` and `max_bytes` to cover both, allowing for new publications.
+Check inode and volume headroom separately. Compare `entries` with
+`entry_limit` and `used_bytes` with `limit_bytes`. Both gauges include
+pending files, so adding `reserved_bytes` to `used_bytes` double counts
+space. A frozen cache can retain a reservation after failed cleanup.
+
+```promql
+rate(vmtier_disk_cache_evictions_by_limit_total[5m])
+```
+
+Each LRU removal contributes once to `evictions_total` and once to the
+breakdown above. The `limit` label identifies the constraint when selecting
+that file. For `entries`, consider raising the entry cap if RAM and inodes
+permit. For `bytes`, increase disk capacity if the quota permits. For
+`both`, review both settings. A large fill may then need further byte-only
+evictions. `evicted_bytes_total` counts the rounded charges released even
+if the subsequent write fails. Startup cleanup and corrupt-file removals
+are excluded. High turnover with few hits can indicate a one-off scan.
+
+**Diagnose fallback.** Compare rates of `successful_fills_total` and
+`dropped_fills_total`. Drops include skipped and unsuccessful writes.
+Check `jobs`, `fills` and `buffer_bytes` against `job_limit`, `fill_limit`
+and `buffer_limit_bytes` before increasing concurrency. Short bursts and
+writer contention can cause drops between scrapes. Watch `wait_seconds_total`,
+`budget_exhaustions_total` and `timeouts_total` when tuning latency.
+
+- During startup, follow `recovery_seconds`, `recovery_batches_total` and
+  `retries_total`. `stalled=1` means 30 seconds without batch progress
+  during a scan. Check volume responsiveness and service logs.
+  Ordinary initialization failures retry after 30 seconds, doubling the
+  delay up to five minutes. An unsafe directory or file stops retries.
+  Correct the ownership, modes or contents and restart the service.
+- `active=0` also covers cooldown. Check `trials_total` and
+  `recoveries_total` for attempts and successful returns to normal admission.
+  `frozen=1` stops writes even if reads remain active.
+- Investigate increases in `io_errors_total` (including initialization
+  failures) or `corruptions_total`. Check ownership, permissions, free space,
+  inodes and volume health. Ensure the source is available before clearing
+  the cache. Stop the service, replace only its dedicated cache with an
+  empty private directory, then restart and confirm `active=1` and `frozen=0`.
 
 Retired index files can retain sensitive labels indefinitely even though
 they are no longer selectable. Stop every replica before disposing of its
