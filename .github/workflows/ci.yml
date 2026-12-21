@@ -21,6 +21,34 @@ concurrency:
       github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Names the jobs whose result this push or pull request can alter
+  # (scripts/ci_changes.py, docs/adr/0032-ci-jobs-by-changed-inputs.md). The
+  # model checks read only the models, their runners and the pinned tools,
+  # and the mutants only the Go code, its tests and their manifest. Every
+  # job is selected on the weekly run, on a run on demand, after a change to
+  # this file or the Makefile, and when the changed files cannot be
+  # determined. A job that is not selected is skipped, which a required
+  # status check counts as passed.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tla: ${{ steps.select.outputs.tla }}
+      veil: ${{ steps.select.outputs.veil }}
+      mutation: ${{ steps.select.outputs.mutation }}
+      quint: ${{ steps.select.outputs.quint }}
+      quint_run: ${{ steps.select.outputs.quint_run }}
+    steps:
+      # The whole history: a push can add any number of commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: select
+        run: python3 scripts/ci_changes.py --before "$BEFORE" --output "$GITHUB_OUTPUT"
+        env:
+          BEFORE: ${{ github.event.before }}
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -67,6 +95,8 @@ jobs:
   # Model-checks the publication protocol in spec/ with TLC, including the
   # variants that must fail, so that the model cannot pass vacuously.
   tla:
+    needs: changes
+    if: needs.changes.outputs.tla == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -83,21 +113,16 @@ jobs:
   # simulation, Apalache (bounded) and TLC (exhaustive), including the
   # variants that must fail and the situations that must be reachable.
   # specs/package-lock.json pins Quint and the Makefile pins Apalache.
+  # The matrix comes from scripts/ci_changes.py: every model and shard, or
+  # on a push or pull request only the models that it can affect.
   quint:
+    needs: changes
+    if: needs.changes.outputs.quint_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        spec: [admission.qnt, s3budget.qnt, sharedread.qnt]
-        include:
-          - {spec: lifecycle.qnt, shard: 1/4}
-          - {spec: lifecycle.qnt, shard: 2/4}
-          - {spec: lifecycle.qnt, shard: 3/4}
-          - {spec: lifecycle.qnt, shard: 4/4}
-          - {spec: coldread.qnt, shard: 1/3}
-          - {spec: coldread.qnt, shard: 2/3}
-          - {spec: coldread.qnt, shard: 3/3}
+      matrix: ${{ fromJSON(needs.changes.outputs.quint) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,8 +189,10 @@ jobs:
 
   # The two halves of make verify run independently on pushes and PRs.
   # Each mutation runner checks the unmodified code before its mutants.
+  # They are skipped when the change touches only documentation or models.
   mutation:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: changes
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') && needs.changes.outputs.mutation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -221,6 +248,8 @@ jobs:
   # checks the reconstructed proofs; two broken variants must be rejected.
   # lake-manifest.json pins Veil and its dependencies.
   veil:
+    needs: changes
+    if: needs.changes.outputs.veil == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -238,6 +267,28 @@ jobs:
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - run: make test-veil
+
+  # One result for the jobs that scripts/ci_changes.py selects, under a name
+  # that does not depend on the selection: a required status check can name
+  # this job. It fails when the selection or a selected job did not pass.
+  selected-checks:
+    name: Model and mutant checks
+    needs: [changes, tla, quint, veil, mutation]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the selection and every selected job to pass
+        run: |
+          echo "$RESULTS"
+          test "$SELECTION" = success
+          for result in $JOBS; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SELECTION: ${{ needs.changes.result }}
+          JOBS: ${{ needs.tla.result }} ${{ needs.quint.result }} ${{ needs.veil.result }} ${{ needs.mutation.result }}
 
   # Build once for all suites. Only this run's binaries cross runners.
   e2e-build:
