@@ -14,6 +14,7 @@ import (
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -34,6 +35,7 @@ type Reader struct {
 	LatenessMS         int64
 	Age, Window        time.Duration
 	MaxQueryBytes      int64
+	Disk               *indexdisk.Manager
 	CacheBytes         int64
 	cache              immutableCache
 	work               workCounters
@@ -174,51 +176,82 @@ func (r *Reader) Ready(ctx context.Context) (map[string]int64, error) {
 // size that the catalog records for a whole object; a store that can bound a
 // read refuses a larger object before it buffers the body.
 func (r *Reader) cached(ctx context.Context, key string, offset, length int64, sum string, maxBytes int64) ([]byte, error) {
+	return r.cachedBytes(ctx, key, offset, length, sum, maxBytes, indexdisk.Key{}, nil)
+}
+
+func (r *Reader) cachedBytes(ctx context.Context, key string, offset, length int64, sum string, maxBytes int64, diskKey indexdisk.Key, budget *time.Duration) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	ck := cacheKey(key, offset, length, sum)
+	if budget != nil {
+		ck = diskKey.String()
+	}
 	b, ok := r.cacheGet(ck)
 	if ok {
 		r.CacheHits.Add(1)
 		return b, nil
 	}
 	r.CacheMisses.Add(1)
-	return r.sharedRead(ctx, ck, func(readCtx context.Context) ([]byte, error) {
+	return r.flightRead(ctx, ck, budget, func(readCtx context.Context, group *indexdisk.Waiters) ([]byte, error) {
 		// A previous flight may have filled the cache after our first lookup.
 		if cached, ok := r.cacheGet(ck); ok {
 			return cached, nil
 		}
-		var data []byte
-		var err error
-		if length < 0 && maxBytes > 0 {
-			data, err = objectstore.GetAtMost(readCtx, r.Store, key, maxBytes)
-		} else if length < 0 {
-			data, err = r.Store.Get(readCtx, key)
-		} else {
-			data, err = r.Store.GetRange(readCtx, key, offset, length)
-		}
-		if err != nil {
-			// The range and the bound come from recorded sizes, so an object
-			// of another size is corrupt; a read under the general object
-			// limit only is not.
-			if (length >= 0 || maxBytes > 0) && errors.Is(err, objectstore.ErrSizeMismatch) {
-				r.CorruptReads.Add(1)
+		if group != nil {
+			data := r.Disk.Probe(readCtx, diskKey, group)
+			if err := readCtx.Err(); err != nil {
+				return nil, err
 			}
+			if data != nil {
+				r.cachePut(ck, data)
+				return data, nil
+			}
+		}
+		data, err := r.readVerifiedObject(readCtx, key, offset, length, sum, maxBytes)
+		if err != nil {
 			return nil, err
-		}
-		if length >= 0 && int64(len(data)) != length {
-			return nil, r.corrupt("Range GET length differs from directory")
-		}
-		if pack.Sum(data) != sum {
-			return nil, r.corrupt("immutable object checksum mismatch")
 		}
 		if err := readCtx.Err(); err != nil {
 			return nil, err
 		}
+		if group != nil {
+			if int64(len(data)) != maxBytes {
+				return nil, errors.New("index disagrees with committed pack descriptor")
+			}
+			r.Disk.Fill(diskKey, data)
+		}
 		r.cachePut(ck, data)
 		return data, nil
 	})
+}
+
+func (r *Reader) readVerifiedObject(readCtx context.Context, key string, offset, length int64, sum string, maxBytes int64) ([]byte, error) {
+	var data []byte
+	var err error
+	if length < 0 && maxBytes > 0 {
+		data, err = objectstore.GetAtMost(readCtx, r.Store, key, maxBytes)
+	} else if length < 0 {
+		data, err = r.Store.Get(readCtx, key)
+	} else {
+		data, err = r.Store.GetRange(readCtx, key, offset, length)
+	}
+	if err != nil {
+		// The range and the bound come from recorded sizes, so an object
+		// of another size is corrupt; a read under the general object
+		// limit only is not.
+		if (length >= 0 || maxBytes > 0) && errors.Is(err, objectstore.ErrSizeMismatch) {
+			r.CorruptReads.Add(1)
+		}
+		return nil, err
+	}
+	if length >= 0 && int64(len(data)) != length {
+		return nil, r.corrupt("Range GET length differs from directory")
+	}
+	if pack.Sum(data) != sum {
+		return nil, r.corrupt("immutable object checksum mismatch")
+	}
+	return data, nil
 }
 func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage.MetricBlock, error) {
 	a, p, e := gateway.Tenant(sq)
@@ -250,6 +283,9 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 	}
 	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit}
 	defer r.recordWork(&search.work)
+	if r.Disk != nil {
+		search.diskBudget = r.Disk.Budget()
+	}
 	for _, entry := range selected {
 		if e := ctx.Err(); e != nil {
 			return nil, e
@@ -267,10 +303,11 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 // packSearch collects the blocks of one Search, charging its logical work
 // against limit.
 type packSearch struct {
-	r       *Reader
-	sq      *storage.SearchQuery
-	tenant  string
-	matcher *gateway.Matcher
+	diskBudget time.Duration
+	r          *Reader
+	sq         *storage.SearchQuery
+	tenant     string
+	matcher    *gateway.Matcher
 	// predicates are the filters of matcher that a binary index can use to
 	// narrow a pack to candidate series.
 	predicates [][]pack.LabelPredicate
@@ -307,7 +344,13 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	if ref.IndexBytes > s.limit-s.work.used() {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
-	data, err := s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
+	var data []byte
+	var err error
+	if s.r.Disk == nil {
+		data, err = s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
+	} else {
+		data, err = s.r.cachedBytes(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey, &s.diskBudget)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -621,6 +664,7 @@ func loadGroup(ctx context.Context, result []storage.MetricBlock, idx *pack.Inde
 }
 
 type selectedPack struct {
+	diskKey    indexdisk.Key
 	Start, End int64
 	Ref        catalog.PackRef
 }
@@ -647,9 +691,22 @@ func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.Sea
 	if err != nil {
 		return nil, 0, err
 	}
+	if plan.ID != state.ID {
+		return nil, 0, errors.New("catalog identity changed during selection")
+	}
+	b := state.Blob
+	scope := indexdisk.Scope{StoreType: b.Type, Path: b.Path, Endpoint: b.Endpoint, Region: b.Region, Bucket: b.Bucket, Prefix: b.Prefix, CatalogID: plan.ID, Tenant: tenant, Format: pack.FormatVersion}
 	for _, window := range plan.Windows {
+		scope.Generation, scope.SourceID = window.Generation, window.SourceID
 		for _, ref := range window.Packs {
-			out = append(out, selectedPack{Start: window.Start, End: window.End, Ref: ref})
+			entry := selectedPack{Start: window.Start, End: window.End, Ref: ref}
+			if r.Disk != nil {
+				entry.diskKey, err = scope.Key(ref.IndexKey, ref.IndexBytes, ref.IndexSHA256)
+				if err != nil {
+					return nil, 0, err
+				}
+			}
+			out = append(out, entry)
 		}
 	}
 	return out, plan.CoverageEnd, nil

@@ -367,6 +367,26 @@ The cache holds only immutable, checksum-verified bytes, and every byte string r
 - Checked by: `model-checking`, `unit-test`
 - Tests: `TestCacheChecksumIdentityAndCorruption`
 
+### S-CACHE-2 PersistentIndexSafe
+
+Even after restart, a disk hit supplies only verified bytes for an index selected by the query plan. A live writer retains directory ownership until its work drains.
+
+- Status: **checked**
+- Formal statement: `PersistentIndexSafe` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
+- Code: `Key` (`internal/cold/indexdisk/files.go`), `read` (`internal/cold/indexdisk/files.go`), `Get` (`internal/cold/indexdisk/store.go`), `pin` (`internal/cold/indexdisk/store.go`), `validateDiskCache` (`internal/config/config.go`), `Close` (`internal/cold/indexdisk/store.go`), `selectPacks` (`internal/cold/reader.go`), `cachedBytes` (`internal/cold/reader.go`)
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`, `TestPersistentIndexReader`, `TestDiskIndexInFlightBackfill`, `TestBinaryDiskIndexOutage`, `TestServeDiskCacheOwnership`, `TestDiskCacheRejectsAliasedParent`, `TestResolveServicePath`
+
+### S-CACHE-3 ProbeIsolation
+
+A zero-budget waiter permits no further disk wait or hit. The worker and any pending result retain their reservation through handoff. A detached probe cannot supply a hit after source handoff.
+
+- Status: **checked**
+- Formal statement: `ProbeIsolation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
+- Code: `Probe` (`internal/cold/indexdisk/probe.go`), `deliver` (`internal/cold/indexdisk/probe.go`), `finish` (`internal/cold/indexdisk/manager.go`), `admit` (`internal/cold/indexdisk/manager.go`), `flightRead` (`internal/cold/cache.go`)
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestCumulativeDiskBudget`, `TestProbeHandoff`, `TestProbeCooldown`, `TestTrialFillWatchdog`, `TestCanceledLastWaiterAtHandoff`, `TestCanceledFollowerDoesNotCutShortProbe`, `TestFillKeepsReadCapacity`, `TestPinOnAdmission`, `TestPendingProbeReservation`, `TestSkipIneligibleFill`, `TestDuplicateFill`, `TestLateTrialFillCompletion`, `TestTerminalRecoveryStats`, `TestRecoveryBackoffStats`
+
 ### S-SHARE-2 SharedReadsCounted
 
 The waiter count of a shared read is exact, misses of one key share one read, and backend reads stay within the configured number.

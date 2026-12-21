@@ -879,6 +879,88 @@
    "status": "checked"
   },
   {
+   "id": "S-CACHE-2",
+   "name": "PersistentIndexSafe",
+   "class": "invariant",
+   "statement": "Even after restart, a disk hit supplies only verified bytes for an index selected by the query plan. A live writer retains directory ownership until its work drains.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/coldread.qnt",
+     "name": "PersistentIndexSafe"
+    }
+   ],
+   "code": [
+    "internal/cold/indexdisk/files.go:Key",
+    "internal/cold/indexdisk/files.go:read",
+    "internal/cold/indexdisk/store.go:Get",
+    "internal/cold/indexdisk/store.go:pin",
+    "internal/config/config.go:validateDiskCache",
+    "internal/cold/indexdisk/store.go:Close",
+    "internal/cold/reader.go:selectPacks",
+    "internal/cold/reader.go:cachedBytes"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold/indexdisk:TestRestartAndIdentity",
+    "internal/cold/indexdisk:TestCorruption",
+    "internal/cold/indexdisk:TestCloseDrainsWriter",
+    "internal/cold:TestPersistentIndexReader",
+    "internal/cold:TestDiskIndexInFlightBackfill",
+    "internal/cold:TestBinaryDiskIndexOutage",
+    "cmd/vmtier:TestServeDiskCacheOwnership",
+    "internal/config:TestDiskCacheRejectsAliasedParent",
+    "internal/config:TestResolveServicePath"
+   ],
+   "assumes": [],
+   "status": "checked"
+  },
+  {
+   "id": "S-CACHE-3",
+   "name": "ProbeIsolation",
+   "class": "invariant",
+   "statement": "A zero-budget waiter permits no further disk wait or hit. The worker and any pending result retain their reservation through handoff. A detached probe cannot supply a hit after source handoff.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "ProbeIsolation"
+    }
+   ],
+   "code": [
+    "internal/cold/indexdisk/probe.go:Probe",
+    "internal/cold/indexdisk/probe.go:deliver",
+    "internal/cold/indexdisk/manager.go:finish",
+    "internal/cold/indexdisk/manager.go:admit",
+    "internal/cold/cache.go:flightRead"
+   ],
+   "methods": [
+    "model-checking",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold/indexdisk:TestCumulativeDiskBudget",
+    "internal/cold/indexdisk:TestProbeHandoff",
+    "internal/cold/indexdisk:TestProbeCooldown",
+    "internal/cold/indexdisk:TestTrialFillWatchdog",
+    "internal/cold/indexdisk:TestCanceledLastWaiterAtHandoff",
+    "internal/cold/indexdisk:TestCanceledFollowerDoesNotCutShortProbe",
+    "internal/cold/indexdisk:TestFillKeepsReadCapacity",
+    "internal/cold/indexdisk:TestPinOnAdmission",
+    "internal/cold/indexdisk:TestPendingProbeReservation",
+    "internal/cold/indexdisk:TestSkipIneligibleFill",
+    "internal/cold/indexdisk:TestDuplicateFill",
+    "internal/cold/indexdisk:TestLateTrialFillCompletion",
+    "internal/cold/indexdisk:TestTerminalRecoveryStats",
+    "internal/cold/indexdisk:TestRecoveryBackoffStats"
+   ],
+   "assumes": [],
+   "status": "checked"
+  },
+  {
    "id": "S-SHARE-1",
    "name": "SharedReadsIsolated",
    "class": "safety",

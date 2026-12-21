@@ -633,11 +633,11 @@ def metrics(port):
 
 
 def check_metadata(reference_port, tiered_port, metrics_port, tenants, start, end,
-                   phase, cache_bytes, measurements):
+                   phase, cache_bytes, measurements, *, selector='{__name__!=""}'):
     """Measure exact metadata comparisons with immutable-cache state explicit."""
     for tenant in tenants:
         for path in ['labels', 'label/cold_label/values', 'label/__name__/values', 'series']:
-            params = {'start': start / 1000, 'end': end / 1000, 'match[]': '{__name__!=""}'}
+            params = {'start': start / 1000, 'end': end / 1000, 'match[]': selector}
             expected = api(reference_port, tenant, path, params)
             before = metrics(metrics_port)
             observation = {'tenant': tenant, 'path': path, 'phase': phase,

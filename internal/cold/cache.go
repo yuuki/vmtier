@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
+
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 
 	"github.com/yuuki/vmtier/internal/querylimit"
 )
@@ -25,6 +28,7 @@ type cacheEntry struct {
 }
 
 type sharedRead struct {
+	disk    *indexdisk.Waiters
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
@@ -105,11 +109,17 @@ func (r *Reader) cachePut(key string, b []byte) {
 }
 
 func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.Context) ([]byte, error)) ([]byte, error) {
-	flight, err := r.joinFlight(ctx, key, read)
+	return r.flightRead(ctx, key, nil, func(ctx context.Context, _ *indexdisk.Waiters) ([]byte, error) { return read(ctx) })
+}
+
+type flightFunc func(context.Context, *indexdisk.Waiters) ([]byte, error)
+
+func (r *Reader) flightRead(ctx context.Context, key string, budget *time.Duration, read flightFunc) ([]byte, error) {
+	flight, leave, err := r.joinFlight(ctx, key, budget, read)
 	if err != nil {
 		return nil, err
 	}
-	defer r.releaseFlight(flight)
+	defer r.releaseFlight(flight, leave)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -121,14 +131,14 @@ func (r *Reader) sharedRead(ctx context.Context, key string, read func(context.C
 	}
 }
 
-func (r *Reader) joinFlight(ctx context.Context, key string, read func(context.Context) ([]byte, error)) (*sharedRead, error) {
+func (r *Reader) joinFlight(ctx context.Context, key string, budget *time.Duration, read flightFunc) (*sharedRead, func(), error) {
 	for {
 		r.cache.mu.Lock()
 		// Check on every iteration: a caller whose context ended while it
 		// waited for an abandoned read must not start or join another one.
 		if err := ctx.Err(); err != nil {
 			r.cache.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		flight := r.cache.flights[key]
 		if flight != nil && flight.waiters == 0 {
@@ -138,28 +148,31 @@ func (r *Reader) joinFlight(ctx context.Context, key string, read func(context.C
 			r.cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			case <-flight.done:
 				continue
 			}
 		}
+		var leave func()
 		if flight == nil {
 			var err error
-			flight, err = r.startFlightLocked(ctx, key, read)
+			flight, leave, err = r.startFlightLocked(ctx, key, budget, read)
 			if err != nil {
 				r.cache.mu.Unlock()
-				return nil, err
+				return nil, nil, err
 			}
+		} else if budget != nil {
+			leave = flight.disk.Join(ctx, budget)
 		}
 		flight.waiters++
 		r.cache.mu.Unlock()
-		return flight, nil
+		return flight, leave, nil
 	}
 }
 
-func (r *Reader) startFlightLocked(ctx context.Context, key string, read func(context.Context) ([]byte, error)) (*sharedRead, error) {
+func (r *Reader) startFlightLocked(ctx context.Context, key string, budget *time.Duration, read flightFunc) (*sharedRead, func(), error) {
 	if len(r.cache.flights) >= maxSharedReads {
-		return nil, querylimit.Errorf(querylimit.SharedReads, "query shared-read limit exceeded")
+		return nil, nil, querylimit.Errorf(querylimit.SharedReads, "query shared-read limit exceeded")
 	}
 	if r.cache.flights == nil {
 		r.cache.flights = make(map[string]*sharedRead)
@@ -170,9 +183,14 @@ func (r *Reader) startFlightLocked(ctx context.Context, key string, read func(co
 	// buffers are separate from the caller's query-work reservation.
 	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	flight := &sharedRead{done: make(chan struct{}), cancel: cancel}
+	var leave func()
+	if budget != nil {
+		flight.disk = &indexdisk.Waiters{}
+		leave = flight.disk.Join(ctx, budget)
+	}
 	r.cache.flights[key] = flight
 	go func() {
-		data, err := read(readCtx)
+		data, err := read(readCtx, flight.disk)
 		cancel()
 		r.cache.mu.Lock()
 		flight.data, flight.err = data, err
@@ -180,14 +198,17 @@ func (r *Reader) startFlightLocked(ctx context.Context, key string, read func(co
 		close(flight.done)
 		r.cache.mu.Unlock()
 	}()
-	return flight, nil
+	return flight, leave, nil
 }
 
-func (r *Reader) releaseFlight(flight *sharedRead) {
+func (r *Reader) releaseFlight(flight *sharedRead, leave func()) {
 	r.cache.mu.Lock()
 	flight.waiters--
 	if flight.waiters == 0 {
 		flight.cancel()
+	}
+	if leave != nil {
+		leave()
 	}
 	r.cache.mu.Unlock()
 }

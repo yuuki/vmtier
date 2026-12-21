@@ -15,6 +15,8 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -195,5 +197,25 @@ func TestPostgresCapacityMetricsOmitOnlyLocalFiles(t *testing.T) {
 	output = scrape()
 	if !strings.Contains(output, "vmtier_catalog_capacity_available 0\n") || strings.Contains(output, "vmtier_catalog_committed_object_bytes") || strings.Contains(output, "vmtier_catalog_windows") || strings.Contains(output, "vmtier_stream_committed_object_bytes") || strings.Contains(output, "vmtier_stream_windows") {
 		t.Fatalf("unavailable catalog published false or stale capacity: %s", output)
+	}
+}
+
+func TestDiskCacheMetrics(t *testing.T) {
+	var out bytes.Buffer
+	reader := new(cold.Reader)
+	writeDiskCacheMetrics(&out, reader)
+	if out.Len() != 0 {
+		t.Fatal("disabled cache emitted metrics")
+	}
+	dir := t.TempDir()
+	m, err := indexdisk.Start(t.Context(), indexdisk.Config{Dir: dir, MaxBytes: 4096, MaxEntries: 1, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 100, QueryWaitMS: 500, Eviction: "lru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	reader.Disk = m
+	writeDiskCacheMetrics(&out, reader)
+	if !strings.Contains(out.String(), "vmtier_disk_cache_limit_bytes 4096\n") || !strings.Contains(out.String(), "vmtier_disk_cache_hits_total 0\n") || strings.Contains(out.String(), dir) {
+		t.Fatal(out.String())
 	}
 }
