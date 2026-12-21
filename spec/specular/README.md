@@ -9,37 +9,29 @@ never edited from here: every module below `EXTENDS` it, and
 
 | File | What it is |
 | --- | --- |
-| [`VmtierPublicationImpl.tla`](VmtierPublicationImpl.tla) | The canonical model with two added steps of the code (D-1, D-2 below) |
+| [`VmtierPublicationImpl.tla`](VmtierPublicationImpl.tla) | Reachability witnesses for two canonical behaviors (D-1 and D-2) |
 | `VmtierPublicationImpl_*.cfg` | TLC configurations of it: the canonical invariants, two witnesses and three negative controls. `make specular-model` |
 | [`VmtierPublicationTrace.tla`](VmtierPublicationTrace.tla) | Trace validation: asks TLC for a behavior of the model that passes through the states that a run of the code observed. `make test-specular`, `make test-specular-traces` |
 | [`guidance.md`](guidance.md) | The guidance of every Specular run: goal, scope, the questions to answer, what the supplied files are, and the rules for changing a model |
 | [`mutants.json`](mutants.json) | The verdict of the trace validation on the failing run of every deliberate defect of `specs/mutants.json`. `make test-specular-mutants` |
 
-## Differences from the canonical model
+## Canonical behavior and regression witnesses
 
-Every difference has an identifier, a reason and the evidence that it is not
-a weaker check. Nothing of the canonical model is removed, guarded or
-bounded: its `Init`, its `Next`, every invariant and every action property
-are used as they are. A new difference needs a new row here, a witness that
-reaches the added behavior, and negative controls that still fail
-(AGENTS.md, "Verification rules"); it goes in its own commit.
+PR #130 moved both behaviors identified by the first trace checks into
+`VmtierPublication`. The two derived modules now extend it independently.
+`VmtierPublicationImpl` takes every canonical step and only records an
+observation for the second witness. Neither module adds a transition.
+The following witnesses must fail under their existing bounds.
 
-| Id | Difference | Reason | Evidence |
-| --- | --- | --- | --- |
-| D-1 | `BatchForget(k)`: the collector forgets a key that it deleted earlier and still holds as deleting, without deleting it again. A history variable `deleted` holds the keys that the collector deleted and has not forgotten | The canonical collector holds one key at a time. `Collector.RunPass` (`internal/archive/gc.go`) deletes the objects of a whole batch and forgets them in one call. A late PUT that lands between the deletion of a key and that call, while the collector deletes another key, leaves an object under a forgotten key. The canonical model has no behavior for it. Found by trace validation: seed 2 of `TestLifecycleSimulation`, run with compaction and backfill, call 71 | `VmtierPublicationImpl_Collect.cfg`, `_RetainCollect.cfg`, `_Multipart.cfg`, `_CompactReplay.cfg` pass with every canonical property. `_Reached.cfg` shows that the step is reached with an object under the key (`NeverBatchForgetsStored` violated) |
-| D-2 | `StaleStart(p, s)`: a compactor or a backfiller records a fresh key for an attempt that can no longer commit | `StartCompact` and `StartBackfill` select the source windows and record the key in one step. `Compactor.RunPass` and `Backfiller.Run` select, read the source objects, and record afterwards. A retirement or a replacement in between leaves a recorded key whose expected digests name windows that are gone. Found by trace validation: the same run, call 114 (`bfRecord` after the only window was retired) | The same four configurations. `_StaleReached.cfg` shows that the step is reached (`NeverStartsStale` violated) |
+| Original gap | Regression witness |
+| --- | --- |
+| D-1, seed 2 with compaction and backfill, call 71 | `NeverBatchForgetsStored` fails when `GcForget` forgets a batch of at least two successful deletes and a late PUT has restored one of the objects. The keys come from the same collector's `deleted` set. |
+| D-2, the same run, call 114 | `NeverStartsStale` fails when `RecordReplacement` records a key after its selected source digests have changed. `recordedStale` tracks the transition from `selected` to `staged` so a retirement after recording cannot satisfy the witness. |
 
-`_NoPendingCheck.cfg`, `_RetireUnrecorded.cfg` and `_CompactUnrecorded.cfg`
-are negative controls: the defects of the canonical configurations of the
-same names are still caught with the added steps.
-
-What the evidence means: TLC explored every reachable state of each
-configuration. That is a result for those finite instances (two archivers,
-one or two streams, at most four attempts), and not for larger ones. Both
-differences are abstraction gaps of the model, and neither is a defect of
-the code: in both, the added behavior ends in a state that the canonical
-model also reaches (an orphan object that is in `strays`; a pending key that
-garbage collection claims).
+`_Collect`, `_RetainCollect`, `_Multipart` and `_CompactReplay` check the
+canonical properties. `_NoPendingCheck`, `_RetireUnrecorded` and
+`_CompactUnrecorded` must still catch their respective defects.
+All results are limited to the finite configurations checked by TLC.
 
 ## Trace validation
 
@@ -63,8 +55,8 @@ whose projection passes through the observations in order.
 | The two objects of attempt `a` | `objects[k]`, through the index: absent until the index is stored; then the verified span when both objects are good and `Corrupt` otherwise. While the key is `deleting` only "present" or "absent" is compared, because the collector deletes the two objects one by one |
 | Parts of the index's multipart upload, the recorded upload ID | `mpu[k]` (`none`, `created`, `parts`), `ledgerUpload[k]` |
 | The lease row and the tokens held | `lease.owner`, `lease.token`, the predicate `Live`, `held` |
-| The program counter of each process | `stage[p]`: no attempt, or the key of the attempt in progress |
-| The collector's list of deleted keys | The keys that `BatchForget` may forget (D-1) |
+| The program counter of each process | `stage[p].key`: zero while idle or selecting sources, then the recorded key |
+| The collector's list of deleted keys | The observed index deletes must belong to the single collector’s deleted set |
 
 Attempts get the keys 1, 2, ... of the model in the order in which the
 ledger first holds them. The archivers of the model are numbers: an
@@ -86,13 +78,20 @@ model that the code does not show can be anywhere. Between two observations
 the model may take any number of steps as long as every observed component
 has its value of the observation before or of the observation after.
 
-The search is first made with the canonical steps alone, and then with D-1
-and D-2. The result names which of the two accepted the run.
+The search uses only canonical steps. The trace has one collector.
+The separate `TwoCollectors` configuration covers overlapping collectors.
+When no observation contains a `deleting` row, the trace configuration
+omits GC. The first claim would have to create such a row. Both `Matches`
+and `Between` exclude that transition, so enumerating every possible batch
+would yield no successors. A partial claim of an index and payload pair
+already projects to `deleting` and keeps GC enabled.
 
-Two restrictions make the search finite in practice. They only leave out
-behaviors of the model, so an accepted run is a behavior of the model with
-or without them; a run could be rejected because of them.
+The following restrictions reduce the search. They may exclude a valid
+behavior, so inspect a rejection before attributing it to the code.
 
+- A selected plan must have a possible future replacement record by the
+  same process. A selection has no key yet and can span observations,
+  including the retirement of its sources.
 - An idle archiver reads the catalog state (`LoadStatus`) only immediately
   before its next attempt.
 - On a run without the lease, the archivers become leaders in the order of

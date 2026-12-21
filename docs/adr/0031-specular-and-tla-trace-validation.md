@@ -58,9 +58,9 @@ agent's provider.
   `make test-specular-traces`. This is testing of recorded runs, not a
   proof about the code.
 - Two abstraction gaps of the TLA+ model were found by the first runs and
-  are recorded as D-1 and D-2. The canonical model keeps its coarser steps;
-  whether to move the two steps into it is a separate decision with its own
-  commit ([docs/specular.md](../specular.md)).
+  are recorded as D-1 and D-2. PR #130 added both behaviors to the
+  canonical model. The derived module retains their reachability checks.
+  Trace validation uses only the canonical transitions.
 - The projection from the code's state to the model's is new trusted code.
   Negative controls and the mutant verdicts (`spec/specular/mutants.json`)
   check that it rejects defects, and they show which defects it cannot see.

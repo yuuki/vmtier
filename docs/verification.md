@@ -513,10 +513,10 @@ simulation records, and the kept traces, are also checked against the TLA+
 model: `scripts/specular_trace.py` projects each observed state onto the
 model's variables, and TLC searches for a behavior of the canonical `Next`
 that passes through them
-([`spec/specular`](../spec/specular/README.md)). The first runs found two
-steps of the code that the TLA+ model lacks (a collector that forgets a
-batch, and a replacement recorded after its sources were retired); they are
-in a derived module, with the canonical model unchanged. [specular.md](specular.md)
+([`spec/specular`](../spec/specular/README.md)). The first runs exposed two gaps.
+PR #130 added batch collection and separate replacement selection and
+recording to the canonical model. The derived module retains witnesses
+for both behaviors. [specular.md](specular.md)
 has the commands, the results, the limits, and how a run of
 [Specular](https://github.com/specular-org/Specular) with coding agents
 starts from the same files.

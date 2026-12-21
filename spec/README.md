@@ -46,8 +46,8 @@ backfill. The [property registry](../docs/properties.md) names both statements
 of a property under one identifier.
 
 Recorded runs of the Go code are checked against this model too:
-[`specular/`](specular/README.md) has the trace validation, and a derived
-module with two steps of the code that this model has no step for
+[`specular/`](specular/README.md) checks traces against canonical steps and
+keeps reachability witnesses for batch forgetting and stale replacement plans
 ([ADR 0031](../docs/adr/0031-specular-and-tla-trace-validation.md)).
 
 ## What corresponds to what

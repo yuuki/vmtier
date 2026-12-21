@@ -19,7 +19,7 @@ starts agents and is started only on purpose.
 
 | Part | What it does | Command | AI |
 | --- | --- | --- | --- |
-| Derived model | The canonical model with two steps of the code that it lacks, and its TLC configurations | `make specular-model` | no |
+| Derived model | Reachability checks for batch forgetting and stale replacement records | `make specular-model` | no |
 | Trace validation against TLA+ | Asks TLC whether the canonical model has a behavior for each recorded run of the Go code | `make test-specular`, `make test-specular-traces` | no |
 | Negative controls | The same check on kept runs with a defect written into them, and on runs of deliberately broken code | `make test-specular` (controls), `make test-specular-mutants` | no |
 | BYOM input | The directory that Specular takes: byte copies of the models with digests, recorded runs, replay instructions | `make specular-byom` | no |
@@ -36,10 +36,8 @@ Cold retention, multipart uploads and backfill.
 
 ```
 spec/VmtierPublication.tla + *.cfg          canonical, never edited from here
-        |  EXTENDS
-spec/specular/VmtierPublicationImpl.tla     + D-1 BatchForget, D-2 StaleStart
-        |  EXTENDS                             (model-checked: make specular-model)
-spec/specular/VmtierPublicationTrace.tla    observations of a run constrain Next
+        |--- VmtierPublicationImpl.tla      observes two canonical behaviors
+        |--- VmtierPublicationTrace.tla     observations of a run constrain Next
         ^
         |  scripts/specular_trace.py: projection, TLC run, verdict
         |
@@ -49,7 +47,7 @@ recorded runs of the code                   internal/simtest, TestLifecycleSimul
 scripts/specular.py byom  ->  .cache/specular/byom/  ->  specular run --byom ... --guidance spec/specular/guidance.md
 ```
 
-Existing parts that are reused without change: the TLA+ model and its 24
+Existing parts that are reused without change: the TLA+ model and its 25
 configurations, the TLC runner `scripts/tlc.py` and the pinned
 `tla2tools.jar`, the simulation harness `internal/simtest` with its fault
 injection, the recorded-trace format, the 52 kept traces, the mutants of
@@ -129,10 +127,7 @@ The verdicts of `scripts/specular.py check`:
 
 - `accepted by the canonical model`: the canonical steps alone have a
   behavior for the run.
-- `accepted by the derived model`: only with D-1 or D-2
-  ([`spec/specular/README.md`](../spec/specular/README.md)). The run shows a
-  step of the code that the canonical model lacks.
-- `rejected at call n`: no behavior of either model shows the state after
+- `rejected at call n` means no behavior in the canonical search shows the state after
   call n. The command prints the observation before and after. Decide from
   the requirement whether the code, the model or the projection is wrong
   (AGENTS.md, "Verification rules"); do not change the model to accept it.
@@ -209,6 +204,15 @@ below records what a separate analysis of the code found.
    `ASSUME`. It cannot judge a changed definition: read
    `model-audit.diff`.
 
+## Changes since the first runs
+
+PR #130 added batch collection (D-1), separate selection and recording
+(D-2), overlapping collectors and lost multipart completion replies to
+the canonical model. Both derived modules extend that model directly.
+Trace validation no longer retries a rejected trace with extra actions.
+The two witnesses check the canonical behaviors that replaced those actions.
+The measurements below describe the original experiment.
+
 ## Results of the first runs
 
 Run on 2026-12-20 at commit `28f9ad4` plus this change, on four cores with
@@ -278,15 +282,15 @@ code.
 
 | # | Finding | Class | Found by | State |
 | --- | --- | --- | --- | --- |
-| F-1 | After a publication that failed (for example a commit whose reply was lost), `archivePass.runStream` kept the generation that the pass read at its start and used it for the next stream. That stream was exported, uploaded and read back in full, and then refused with a generation conflict; it left two pending keys per pack and got a retry delay. AGENTS.md: "after an ambiguous commit, reload coverage first" | **Implementation bug** (cost and progress; no safety property broken) | Code analysis; the TLA+ model has the same behavior and no property about it | Reproduced by `TestLostPublicationReplyDoesNotFailHealthyStream` (`internal/archive/lost_reply_test.go`), which failed before the correction. Corrected: the pass reads the generation again before its next attempt after a failed one |
-| F-2 | The TLA+ model has no property for the rule of F-1: `Publish` with a lost reply leaves `localGen`, and `StartAttempt` does not require a reload. Model and code agreed, so no check could fail | **Abstraction too coarse** (a rule without a formal statement) | The same analysis | Open. The model has one attempt per archiver and no pass over several streams |
-| F-3 | The canonical collector holds one key; the code forgets a batch. A late PUT between the deletion of a key and the batch's forgetting has no behavior in the canonical model (D-1) | **Abstraction too coarse** | Trace validation, seed 2 with compaction and backfill, call 71 | Recorded as D-1 in the derived module; model-checked with the canonical properties |
-| F-4 | The canonical model selects sources and records the key in one step; the code records later, after a retirement may have removed the sources (D-2) | **Abstraction too coarse** | Trace validation, the same run, call 114 | Recorded as D-2 in the derived module; model-checked |
+| F-1 | After a publication that failed (for example a commit whose reply was lost), `archivePass.runStream` kept the generation that the pass read at its start and used it for the next stream. That stream was exported, uploaded and read back in full, and then refused with a generation conflict; it left two pending keys per pack and got a retry delay. AGENTS.md: "after an ambiguous commit, reload coverage first" | **Implementation bug** (cost and progress; no safety property broken) | Code analysis; the TLA+ model has the same behavior and no property about it | Reproduced by `TestLostPublicationReplyDoesNotFailHealthyStream` (`internal/archive/lost_reply_test.go`), which failed before the correction. Fixed in #126. The pass reloads generation and coverage before the next attempt |
+| F-2 | The TLA+ model has no property for the rule of F-1: `Publish` with a lost reply leaves `localGen`, and `StartAttempt` does not require a reload. Model and code agreed, so no check could fail | **Abstraction too coarse** (a rule without a formal statement) | The same analysis | The Go tests cover reloading. The TLA+ model permits stale clients (#120) |
+| F-3 | The original collector model held one key; the code forgets a batch. A late PUT between deleting a key and forgetting the batch could fall outside that model (D-1) | **Abstraction too coarse** | Trace validation, seed 2 with compaction and backfill, call 71 | Covered by canonical batch collection since #130 |
+| F-4 | The original model selected sources and recorded the key in one step. The code records later, after a retirement may have removed the sources (D-2) | **Abstraction too coarse** | Trace validation, the same run, call 114 | Covered by canonical selection and recording since #130 |
 | F-5 | Cold retention and the collector take no lease. A stale leader with a shorter `cold_retention` can retire windows that the current leader's configuration keeps. `Retire` in the model has no lease either | **Environment assumption** (replicas have the same configuration; ADR 0007 states it as an operating rule) | Code analysis | Not changed |
 | F-6 | `consumePending` (`internal/catalog/postgres.go`) accepts a pending record of another database incarnation, while the claim does not. If a claim's commit is lost in a failover after the object was deleted, a late attempt can publish the key | **Environment assumption** (A-CAT-1: a committed transaction is durable; failover is outside the model) | Code analysis | Not changed; not reproduced |
 | F-7 | The collector treats "not found" from the store as done. After a change of bucket, prefix or endpoint it forgets records of objects that still exist in the old place | **Environment assumption** (one store per catalog) | Code analysis | Not changed |
-| F-8 | Two collectors (a stale leader and its successor) can hold the same `deleting` key; the model has one collector | **Abstraction too coarse**; harmless (deletes are idempotent, keys are fresh). Tested with 300 rounds on PostgreSQL | Code analysis | Not changed |
-| F-9 | A completed multipart upload whose reply is lost is reported as a failure: the client's abort finds no upload, the attempt is abandoned, and the collector later deletes a complete object | **Abstraction too coarse** (`CompleteMultipart` has no lost reply); equals `CompleteMultipart` then `Abandon`. Costs one more export | Code analysis, with a test on the S3 endpoint of `internal/simtest` | Not changed |
+| F-8 | Two collectors (a stale leader and its successor) can hold the same `deleting` key; the original model had one collector | **Abstraction too coarse**; harmless (deletes are idempotent, keys are fresh). Tested with 300 rounds on PostgreSQL | Code analysis | Covered by the two-collector configuration in #130 |
+| F-9 | A completed multipart upload whose reply is lost is reported as a failure: the client's abort finds no upload, the attempt is abandoned, and the collector later deletes a complete object | **Abstraction too coarse** (`CompleteMultipart` originally had no lost reply); equals `CompleteMultipart` then `Abandon`. Costs one more export | Code analysis, with a test on the S3 endpoint of `internal/simtest` | Covered by #130 |
 | F-10 | A replay of an empty span is acknowledged without a check of `ExpectedDigests`, because the digest of a span without packs has no attempt key. `CompactWindows` also accepts a same-bounds replacement of one window with fewer packs, which no caller sends | **Abstraction too coarse** (the model has no window without a key) | Code analysis, with two tests on SQLite | Not changed |
 | F-11 | On PostgreSQL the settling of retired keys runs in a second transaction after the replacement committed. Its error is returned, so a committed replacement is reported as failed | **Abstraction too coarse**; safe (the next claim settles) | Code analysis | Not changed; no fault was injected |
 | F-12 | `RecordPendingObjects` on PostgreSQL could leave a key both published and pending if the same key were recorded twice across a publication | **Unconfirmed candidate**: no caller records a key twice | Code analysis | Not reproduced |
