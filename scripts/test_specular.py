@@ -2,6 +2,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import specular
 import specular_trace
@@ -103,10 +104,29 @@ class TlcInputTest(unittest.TestCase):
             self.assertIn(name, without)
 
     def test_the_data_module_states_the_switches(self):
-        text = specular_trace.data_module(self.plain, batch=True)
-        self.assertIn("Derived == TRUE", text)
+        text = specular_trace.data_module(self.plain)
+        self.assertNotIn("Derived ==", text)
         self.assertIn("HasLease == FALSE", text)
         self.assertIn("Locate == FALSE", text)
+
+    def test_rejection_only_retries_to_locate_the_call(self):
+        rejected = "Model checking completed. No error has been found."
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp)
+            modes = []
+
+            def run(*args):
+                data = (work / "VmtierTraceData.tla").read_text()
+                modes.append("Locate == TRUE" in data)
+                self.assertNotIn("Derived ==", data)
+                return 0, rejected + '\n<<"reached", 2>>', 0.1
+
+            with patch.object(specular_trace, "run_tlc", side_effect=run):
+                result = specular_trace.check(self.plain, work, "java", work / "tools.jar")
+            self.assertEqual(modes, [False, True])
+            _, first = specular_trace.observations(self.plain)
+            self.assertEqual((result["outcome"], result["model"], result["step"]),
+                             ("rejected", "canonical", first[2]))
 
     def test_outcomes(self):
         accepted = "Error: Invariant TraceUnfinished is violated."
@@ -151,9 +171,13 @@ class AuditTest(unittest.TestCase):
         _, weaker = self.audit("VmtierPublication_Collect.cfg", lambda t: t.replace("MaxAttempts = 2", "MaxAttempts = 1"))
         self.assertEqual(weaker, ["VmtierPublication_Collect.cfg: the constant MaxAttempts changed from 2 to 1"])
 
+    def test_removing_the_second_collector_is_weaker(self):
+        name = "VmtierPublication_TwoCollectors.cfg"
+        _, weaker = self.audit(name, lambda t: t.replace("    Collectors <- TwoCollectors\n", ""))
+        self.assertEqual(weaker, [f"{name}: the constant Collectors changed from TwoCollectors to None"])
+
     def test_a_removed_step_or_an_added_assumption_is_weaker(self):
-        _, weaker = self.audit("VmtierPublication.tla", lambda t: t.replace("    \\/ GcAbort \\/ GcDelete \\/ GcForget \\/ GcAbandon\n",
-                                                                         "    \\/ GcAbort \\/ GcDelete \\/ GcForget\n"))
+        _, weaker = self.audit("VmtierPublication.tla", lambda t: t.replace(" \\/ GcAbandon(c)", ""))
         self.assertEqual(weaker, ["VmtierPublication.tla: Next no longer has the step GcAbandon"])
         _, weaker = self.audit("VmtierPublication.tla", lambda t: t.replace("Indexes == ", "ASSUME ~Collect\nIndexes == "))
         self.assertEqual(weaker, ["VmtierPublication.tla: an ASSUME was added"])

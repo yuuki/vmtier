@@ -507,9 +507,11 @@ def config_checks(text: str) -> dict[str, set[str]]:
 
 
 def next_actions(text: str) -> set[str]:
-    """The names that the definition of Next applies."""
-    match = re.search(r"^Next ==\n(.*?)\n\n", text, re.S | re.M)
-    return set(re.findall(r"\b([A-Z]\w*)\b(?=\(|\s|$)", match.group(1))) - {"E", "Archivers", "Streams", "Keys"} if match else set()
+    """Steps dispatched by Next, including the collector's nested dispatch."""
+    actions = set()
+    for match in re.finditer(r"^(?:Next|GcStep\(c\)) ==\n(.*?)\n\n", text, re.S | re.M):
+        actions.update(re.findall(r"\b([A-Z]\w*)\b(?=\(|\s|$)", match.group(1)))
+    return actions - {"E", "Archivers", "Streams", "Keys", "Collectors", "IF", "THEN", "ELSE"}
 
 
 def weakenings(canonical: pathlib.Path, candidate: pathlib.Path) -> list[str]:
@@ -525,8 +527,8 @@ def weakenings(canonical: pathlib.Path, candidate: pathlib.Path) -> list[str]:
         for section in old:
             for name in sorted(old[section] - new[section]):
                 out.append(f"{section} no longer has {name}")
-        old_constants = dict(re.findall(r"^\s+(\w+)\s*=\s*(.+?)\s*$", before, re.M))
-        new_constants = dict(re.findall(r"^\s+(\w+)\s*=\s*(.+?)\s*$", after, re.M))
+        old_constants = dict(re.findall(r"^\s+(\w+)\s*(?:=|<-)\s*(.+?)\s*$", before, re.M))
+        new_constants = dict(re.findall(r"^\s+(\w+)\s*(?:=|<-)\s*(.+?)\s*$", after, re.M))
         for name, value in sorted(old_constants.items()):
             if new_constants.get(name) != value:
                 out.append(f"the constant {name} changed from {value} to {new_constants.get(name)}")

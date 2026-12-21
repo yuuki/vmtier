@@ -46,7 +46,6 @@ import tlc as tlc_runner  # noqa: E402  (scripts/tlc.py)
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CANONICAL = REPO / "spec" / "VmtierPublication.tla"
-IMPL_SPEC = REPO / "spec" / "specular" / "VmtierPublicationImpl.tla"
 TRACE_SPEC = REPO / "spec" / "specular" / "VmtierPublicationTrace.tla"
 DATA_MODULE = "VmtierTraceData"
 
@@ -346,7 +345,7 @@ def observations(projected: dict) -> tuple[list[dict], list[int]]:
     return out, first
 
 
-def data_module(projected: dict, batch: bool = False, locate: bool = False) -> str:
+def data_module(projected: dict, *, locate: bool = False) -> str:
     config = projected["config"]
     obs, _ = observations(projected)
     starters = [a["starter"] for a in config["attempts"]]
@@ -361,7 +360,6 @@ def data_module(projected: dict, batch: bool = False, locate: bool = False) -> s
         f"Replaces == {tla(replaces)}",
         f"Upto == {len(obs)}",
         f"Locate == {tla(locate)}",
-        f"Derived == {tla(batch)}",
         "Observations == <<\n    " + rows + "\n>>",
         "====", ""])
 
@@ -419,42 +417,37 @@ def outcome_of(returncode: int, output: str) -> tuple[str, str]:
     return "error", "\n".join(output.splitlines()[-40:])
 
 
-def prepare(work: pathlib.Path, projected: dict, batch: bool = False, locate: bool = False) -> None:
+def prepare(work: pathlib.Path, projected: dict, *, locate: bool = False) -> None:
     work.mkdir(parents=True, exist_ok=True)
     # The canonical module is copied byte for byte; TLC reads the modules of
     # one directory.
     shutil.copyfile(CANONICAL, work / CANONICAL.name)
-    shutil.copyfile(IMPL_SPEC, work / IMPL_SPEC.name)
     shutil.copyfile(TRACE_SPEC, work / TRACE_SPEC.name)
-    (work / (DATA_MODULE + ".tla")).write_text(data_module(projected, batch, locate))
+    (work / (DATA_MODULE + ".tla")).write_text(data_module(projected, locate=locate))
     (work / "Trace.cfg").write_text(trace_config(projected))
 
 
 def check(projected: dict, work: pathlib.Path, java: str, jar: pathlib.Path,
           workers: str = "auto", heap: str = "4g") -> dict:
-    """Check one run, first against the canonical steps alone and, when
-    they have no behavior for it, with the batch collector's added step
-    (`model` says which accepted it). For a rejected run the result names
-    the call after which no behavior of the model shows the code's state."""
+    """Search canonical Next and locate the first unreachable observation on rejection."""
     obs, first = observations(projected)
-    result = {"observations": len(obs), "steps": len(projected["events"]), "seconds": 0.0}
-    for model, batch in (("canonical", False), ("derived", True)):
-        prepare(work, projected, batch=batch)
-        code, output, seconds = run_tlc(java, jar, work, workers, heap)
-        outcome, detail = outcome_of(code, output)
-        states = tlc_runner.STATES_RE.findall(output)
-        result.update(outcome=outcome, detail=detail, model=model, seconds=round(result["seconds"] + seconds, 1),
-                      states=int(states[-1][1].replace(",", "")) if states else None)
-        (work / f"tlc-{model}.out").write_text(output)
-        if outcome != "rejected":
-            return result
+    prepare(work, projected)
+    code, output, seconds = run_tlc(java, jar, work, workers, heap)
+    outcome, detail = outcome_of(code, output)
+    states = tlc_runner.STATES_RE.findall(output)
+    result = dict(observations=len(obs), steps=len(projected["events"]), model="canonical",
+                  outcome=outcome, detail=detail, seconds=round(seconds, 1),
+                  states=int(states[-1][1].replace(",", "")) if states else None)
+    (work / "tlc-canonical.out").write_text(output)
+    if outcome != "rejected":
+        return result
     # The furthest observation that a behavior reaches, from the lines that
     # the trace specification prints. Observation 1 is the initial state.
-    prepare(work, projected, batch=True, locate=True)
+    prepare(work, projected, locate=True)
     _, output, seconds = run_tlc(java, jar, work, workers, heap)
     result["seconds"] = round(result["seconds"] + seconds, 1)
     low = max([1] + [int(n) for n in REACHED_RE.findall(output)])
-    prepare(work, projected, batch=True)
+    prepare(work, projected)
     step = first[low]  # the observation after observation `low`, counted from 1
     event = projected["events"][step - 1]
     result.update(step=step, event=event["name"] + (" " + event["outcome"] if event.get("outcome") else ""),
