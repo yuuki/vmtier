@@ -894,6 +894,8 @@
     "internal/cold/indexdisk/files.go:Key",
     "internal/cold/indexdisk/files.go:read",
     "internal/cold/indexdisk/store.go:Get",
+    "internal/cold/indexdisk/store.go:pin",
+    "internal/config/config.go:validateDiskCache",
     "internal/cold/indexdisk/store.go:Close",
     "internal/cold/reader.go:selectPacks",
     "internal/cold/reader.go:cachedBytes"
@@ -907,7 +909,10 @@
     "internal/cold/indexdisk:TestCorruption",
     "internal/cold/indexdisk:TestCloseDrainsWriter",
     "internal/cold:TestPersistentIndexReader",
-    "internal/cold:TestBinaryDiskIndexOutage"
+    "internal/cold:TestBinaryDiskIndexOutage",
+    "cmd/vmtier:TestServeDiskCacheOwnership",
+    "internal/config:TestDiskCacheRejectsAliasedParent",
+    "internal/config:TestResolveServicePath"
    ],
    "assumes": [],
    "status": "checked"
@@ -926,6 +931,8 @@
    ],
    "code": [
     "internal/cold/indexdisk/probe.go:Probe",
+    "internal/cold/indexdisk/probe.go:deliver",
+    "internal/cold/indexdisk/manager.go:finish",
     "internal/cold/indexdisk/manager.go:admit",
     "internal/cold/cache.go:flightRead"
    ],
@@ -940,7 +947,14 @@
     "internal/cold/indexdisk:TestTrialFillWatchdog",
     "internal/cold/indexdisk:TestCanceledLastWaiterAtHandoff",
     "internal/cold/indexdisk:TestCanceledFollowerDoesNotCutShortProbe",
-    "internal/cold/indexdisk:TestFillKeepsReadCapacity"
+    "internal/cold/indexdisk:TestFillKeepsReadCapacity",
+    "internal/cold/indexdisk:TestPinOnAdmission",
+    "internal/cold/indexdisk:TestPendingProbeReservation",
+    "internal/cold/indexdisk:TestSkipIneligibleFill",
+    "internal/cold/indexdisk:TestDuplicateFill",
+    "internal/cold/indexdisk:TestLateTrialFillCompletion",
+    "internal/cold/indexdisk:TestTerminalRecoveryStats",
+    "internal/cold/indexdisk:TestRecoveryBackoffStats"
    ],
    "assumes": [],
    "status": "checked"

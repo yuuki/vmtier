@@ -373,9 +373,9 @@ Even after restart, a disk hit supplies only verified bytes for an index selecte
 
 - Status: **checked**
 - Formal statement: `PersistentIndexSafe` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
-- Code: `Key` (`internal/cold/indexdisk/files.go`), `read` (`internal/cold/indexdisk/files.go`), `Get` (`internal/cold/indexdisk/store.go`), `Close` (`internal/cold/indexdisk/store.go`), `selectPacks` (`internal/cold/reader.go`), `cachedBytes` (`internal/cold/reader.go`)
+- Code: `Key` (`internal/cold/indexdisk/files.go`), `read` (`internal/cold/indexdisk/files.go`), `Get` (`internal/cold/indexdisk/store.go`), `pin` (`internal/cold/indexdisk/store.go`), `validateDiskCache` (`internal/config/config.go`), `Close` (`internal/cold/indexdisk/store.go`), `selectPacks` (`internal/cold/reader.go`), `cachedBytes` (`internal/cold/reader.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`, `TestPersistentIndexReader`, `TestBinaryDiskIndexOutage`
+- Tests: `TestRestartAndIdentity`, `TestCorruption`, `TestCloseDrainsWriter`, `TestPersistentIndexReader`, `TestBinaryDiskIndexOutage`, `TestServeDiskCacheOwnership`, `TestDiskCacheRejectsAliasedParent`, `TestResolveServicePath`
 
 ### S-CACHE-3 ProbeIsolation
 
@@ -383,9 +383,9 @@ A zero-budget waiter permits no further disk wait or hit. The worker and any pen
 
 - Status: **checked**
 - Formal statement: `ProbeIsolation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `Probe` (`internal/cold/indexdisk/probe.go`), `admit` (`internal/cold/indexdisk/manager.go`), `flightRead` (`internal/cold/cache.go`)
+- Code: `Probe` (`internal/cold/indexdisk/probe.go`), `deliver` (`internal/cold/indexdisk/probe.go`), `finish` (`internal/cold/indexdisk/manager.go`), `admit` (`internal/cold/indexdisk/manager.go`), `flightRead` (`internal/cold/cache.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestCumulativeDiskBudget`, `TestProbeHandoff`, `TestProbeCooldown`, `TestTrialFillWatchdog`, `TestCanceledLastWaiterAtHandoff`, `TestCanceledFollowerDoesNotCutShortProbe`, `TestFillKeepsReadCapacity`
+- Tests: `TestCumulativeDiskBudget`, `TestProbeHandoff`, `TestProbeCooldown`, `TestTrialFillWatchdog`, `TestCanceledLastWaiterAtHandoff`, `TestCanceledFollowerDoesNotCutShortProbe`, `TestFillKeepsReadCapacity`, `TestPinOnAdmission`, `TestPendingProbeReservation`, `TestSkipIneligibleFill`, `TestDuplicateFill`, `TestLateTrialFillCompletion`, `TestTerminalRecoveryStats`, `TestRecoveryBackoffStats`
 
 ### S-SHARE-2 SharedReadsCounted
 
