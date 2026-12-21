@@ -1,7 +1,13 @@
+import argparse
+import contextlib
+import io
 import json
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 import spectrace
 
@@ -110,6 +116,39 @@ class ITFTest(unittest.TestCase):
         self.assertEqual((params["NUM_WINDOWS"], params["BATCH"]), (1, 1))
         with self.assertRaises(spectrace.TraceError):
             spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "no_such_module")
+
+
+class GenerateTest(unittest.TestCase):
+    """How `generate` reads the end of a Quint run."""
+
+    def run_generate(self, returncode, stdout=""):
+        done = subprocess.CompletedProcess([], returncode, stdout, "")
+        with tempfile.TemporaryDirectory() as out:
+            args = argparse.Namespace(spec="lifecycle.qnt", main="lifecycle_replace", seed="357", steps=60,
+                                      step="sampleStep", witness=None, samples=10, traces=10, invariant="Safety",
+                                      name=None, out=pathlib.Path(out), npm="npm")
+            err = io.StringIO()
+            with mock.patch.object(spectrace, "quint_env", return_value=(pathlib.Path("quint"), {})), \
+                    mock.patch.object(spectrace.subprocess, "run", return_value=done), \
+                    contextlib.redirect_stderr(err):
+                status = spectrace.generate(args)
+        return status, err.getvalue()
+
+    def test_a_crash_of_quint_is_not_a_violation_of_the_model(self):
+        # The weekly verify run of 2026-12-17: Node.js ran out of heap and
+        # was stopped by SIGABRT, and the report said the model violates Safety.
+        status, err = self.run_generate(-6, "FATAL ERROR: ... JavaScript heap out of memory")
+        self.assertEqual(status, 1)
+        self.assertIn("lifecycle_replace: quint was stopped by signal 6 and reported no violation", err)
+        self.assertNotIn("violates", err)
+        status, err = self.run_generate(1)
+        self.assertEqual(status, 1)
+        self.assertIn("quint failed with exit status 1 and reported no violation", err)
+
+    def test_a_violation_is_reported_as_one(self):
+        status, err = self.run_generate(1, "[violation] Found an issue")
+        self.assertEqual(status, 1)
+        self.assertIn("lifecycle_replace: the model violates Safety", err)
 
 
 class ValidationTest(unittest.TestCase):
