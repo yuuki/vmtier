@@ -74,12 +74,11 @@ coverage, a plan or a negative answer.
    promote it to RAM and complete the flight. Retain per-query decoding,
    header checks, matching, clipping and work charges on every cache hit.
    A digest-valid but malformed index still fails normal validation.
-3. Limit the leader's wait from submission through verification to
-   read_timeout_ms or flight cancellation, whichever comes first. Use a
-   single atomic handoff so a late completion cannot publish data or block
-   on a departed leader. On timeout bypass disk for the rest of this
-   process, including new fills. Existing workers retain their permits,
-   pins and buffers until done. On cancellation return without starting S3.
+3. Limit the wait through verification by both the probe timer and each
+   request's remaining disk budget below. Use a single atomic handoff so
+   a late completion cannot publish data or block on a departed leader.
+   Detached workers retain permits, pins and buffers through cleanup.
+   If the last waiter cancels, abandon the flight without starting S3.
 4. For a miss, saturation, timeout, I/O error or corruption, a live flight
    uses the ordinary GetAtMost path once with existing S3 budgets and
    retries. Invalidate corrupt files before allowing another lookup.
@@ -91,6 +90,50 @@ coverage, a plan or a negative answer.
    supplies only the index. Any required uncached block or unavailable
    index fails the query without partial success. A disk hit may mask
    source index loss until eviction. Keep independent object verification.
+
+### Cumulative wait and shared flights
+
+Give each Cold request (including metadata) one query_wait_ms allowance
+across all its packs. Use monotonic elapsed time. Charge each waiter only
+for the overlap between its membership and the flight's disk phase, from
+submission through verification or fallback. A follower pays from join,
+even when it joins a flight already probing. RAM, S3 and time before joining
+consume none of this allowance. Request deadlines and cancellation always
+apply. The allowance bounds scheduled disk waits, not total query latency.
+
+Under the flight lock, record disk phase start and end and each waiter's
+remaining allowance. Wake the leader to recompute the earliest live budget
+expiry on join or departure. A canceled waiter leaves independently.
+At the first live budget expiry, atomically switch the entire flight to
+one shared source fetch if still probing. A zero-budget caller skips new
+probes and requests the same switch on joining an existing probe. Recheck
+live waiters and deadlines at handoff, including when timer delivery is
+late. Once switched, ignore late disk results. Never split the S3 flight.
+This can cost other waiters a disk hit during an outage. It keeps source
+concurrency bounded and preserves independent cancellation.
+
+For example, 400 sequential 80 ms hits would take 32 seconds despite a
+100 ms probe timeout. With a 500 ms allowance, six hits spend 480 ms,
+the seventh gets at most 20 ms and later misses go directly to S3.
+
+### Temporary bypass and retry
+
+A read that reaches read_timeout_ms from submission opens a 30-second
+cooldown for new probes and fills. A shorter query budget, cancellation,
+corruption or lack of permits alone never trips it. Keep the timeout
+independent of new joins. Existing jobs remain counted. At cooldown end
+admit one trial at a time. Use the next eligible resident read or, for
+a miss, an asynchronous fill from an ordinary verified source response.
+This allows recovery even if the working set has changed completely.
+Other flights bypass. A timely verified hit or successful trial publication
+restores admission. No synthetic S3 requests. A trial read uses the normal
+probe timeout. A trial fill has a 30-second watchdog and never delays the
+caller. Timeout or I/O error restarts cooldown. Cancellation, query budget
+expiry, corruption and skipped fills release the trial slot immediately.
+Detached jobs still consume permits and buffers. A late fill must finish
+accounting for any file it published but cannot restore admission.
+Use a state generation so stale completions cannot change newer decisions.
+Neither retry nor success may override shutdown or unsafe accounting.
 
 ### Proposed configuration and resources
 
@@ -106,31 +149,41 @@ Omit the top-level disk_cache to disable. Example values are experimental.
     "max_fills": 2,
     "max_buffer_bytes": 67108864,
     "read_timeout_ms": 100,
+    "query_wait_ms": 500,
     "eviction": "lru"
   }
 }
 ```
 
 Require all fields, positive integers with checked arithmetic, max_entries
-at most one million, max_fills < max_io <= 16, max_buffer_bytes at most
-256 MiB, read_timeout_ms at most 1000 and only lru. Reject invalid settings.
+at most one million, max_fills < max_io <= 16, max_buffer_bytes from
+32 to 256 MiB, read_timeout_ms at most 1000, query_wait_ms at most 5000
+and only lru. Reject invalid settings.
 Keep cache_bytes independent, including zero. Size both limits from observed
 index sizes. At 64 KiB per index the example reaches its entry limit at
 8 GiB. Report which limit caused eviction.
 
 - Admit disk jobs only under a separate supervisor. No pending job queue.
   Reserve one of max_io slots for each job including its cleanup. At most
-  max_fills jobs can write. Reserve buffer capacity before copying a fill
+  max_fills jobs can write. Leave at least 16 MiB of max_buffer_bytes
+  unavailable to fills so one maximum-size read can run even at full
+  write admission. Reads may borrow all unused capacity. Count detached
+  fills against both limits. Reserve buffer capacity before copying a fill
   into an exact-size owned allocation or allocating a read. Skip if full.
   Include timed-out jobs until completion. On successful transfer the
   read buffer becomes the ordinary flight buffer. Metadata and flight
   buffers are separate from this worker allowance. Measure RSS as well.
 - A fill claims its digest exclusively. Skip resident, pending, deleting
-  or oversized entries. A worker selects unpinned LRU victims and deletes
-  them outside the mutex. Keep charges and digest ownership until all
-  handles close and unlink succeeds. Recheck and atomically reserve one
-  entry and the length rounded up to filesystem allocation units before
-  creating a temporary file. Drop the fill on contention or lack of space.
+  or oversized entries. Round the length up to filesystem allocation units.
+  Under the metadata lock plan enough unpinned LRU victims to cover both
+  deficits. Limit the search to 64 entries. If insufficient, drop the fill
+  without deleting anything. Otherwise mark victims unavailable and grant
+  this fill exclusive rights to their freed capacity plus any free space
+  it needs. Other admissions cannot spend those credits. Delete outside
+  the lock, retaining each charge until close and successful unlink.
+  Convert credits to one entry and the rounded byte reservation before
+  creating a temporary file. On failure stop eviction, release unused
+  claims and restore untouched victims. Already deleted files are lost.
   Count pending reservations, temporary, resident, pinned and deleting
   files exactly once. Use a volume quota for a physical ceiling including
   filesystem overhead. Keep cache storage separate from the catalog volume
@@ -156,9 +209,13 @@ Under lock stream the versioned directory in bounded batches. Remove owned
 abandoned temporaries. Rebuild a fixed-capacity digest and size table with
 cold recency, trimming owned files to both limits as the scan proceeds.
 Never allocate from an unchecked file size. Enable only after a complete
-scan. After 30 seconds abandon recovery for this process, stop scheduling
-new work and reject late activation. A blocked call retains ownership.
-Export state and recovery duration even while bypassing.
+scan. After 30 seconds without a completed batch, report stalled recovery
+and keep serving in bypass. A slow scan making progress may take longer
+than 30 seconds. Never start a second scan while a call is blocked. Resume
+on progress. On transient scan failure discard the partial table and
+retry from scratch under the lock after 30 seconds, then 60 seconds,
+doubling up to five minutes. Stop retries on shutdown or unsafe directory
+state. Report elapsed time, batch progress and retries in bypass.
 
 Serialize shutdown with admission and activation. First close admission
 permanently, wake waiting leaders to bypass or cancel and stop recovery.
@@ -180,8 +237,8 @@ where deletion deadlines require automatic purge.
 1. Register requirements in specs/properties.json before production code.
    Extend coldread.qnt and sharedread.qnt to separate untrusted files from
    verified values and model handoff, timeout, late completion, restart,
-   reservations and lock ownership. Preserve S-READ-4, S-CACHE-1,
-   S-SHARE-1 and S-SHARE-2. Add negative controls for stale references,
+   reservations, waiter budgets, cooldown trials and lock ownership.
+   Preserve S-READ-4, S-CACHE-1, S-SHARE-1 and S-SHARE-2. Add negative controls for stale references,
    skipped verification and early unlock. Update checks and run
    make test-quint in a separate verification change.
 2. Test both catalog backends and encodings under the race detector.
@@ -189,9 +246,15 @@ where deletion deadlines require automatic purge.
    pins, shrink, short writes, ENOSPC, corruption and crashes around rename.
    Stall recovery, reads, writes and cleanup independently. Assert bounded
    workers and bytes, live S3 fallback, follower cancellation isolation,
-   no late promotion and no second owner during shutdown. One logical
-   fetch per identical cold flight. After fills finish and recovery succeeds,
-   an isolated repeat with all indexes resident and timely probes must
+   no late promotion and no second owner during shutdown. Use a fake clock
+   for the 400-pack case, a late zero-budget join, departure of the earliest
+   waiter, simultaneous timeout and completion, and a stale trial finishing
+   after a successful retry. Test recovery with only new keys.
+   Exercise a scan exceeding 30 seconds, stalled
+   recovery, saturated fill buffers and competing evictions with pinned
+   victims. Assert one logical fetch per identical cold flight. After fills
+   finish and recovery succeeds, an isolated repeat with resident indexes,
+   timely probes, sufficient cumulative budget and available workers must
    make zero index GETs. Assert range GETs still occur for cold blocks.
 3. Disable stock result caching and deny partial responses. Compare exact
    samples and metadata with stock VM before and after compaction, backfill
@@ -201,13 +264,19 @@ where deletion deadlines require automatic purge.
 4. Preserve vmtier_cache_* semantics. Under vmtier_disk_cache_ expose hits
    and misses per leader probe, bypasses, timeouts, dropped fills, I/O
    errors, corruption, bytes read/written, evictions, recovery, state,
-   entries, charged and reserved bytes, buffer usage, jobs and limits.
+   entries, charged and reserved bytes, buffer usage, jobs, limits,
+   cumulative wait, exhausted budgets, trial outcomes and state transitions.
    Use bounded operation and reason labels only.
 5. Replay identical packs with RAM only, larger RAM and RAM plus disk.
    Include repeated long queries, cold start, warm restart, point queries
    mixed with scans larger than disk and both OS page-cache states.
    Report index GETs and bytes separately from ranges, retries, p50/p95/p99,
-   disk allocation, writes, recovery, RSS and page-cache usage. Record
+   disk allocation, writes, recovery, RSS and page-cache usage. Also pair
+   runs under the same total memory limit including disk metadata, worker
+   buffers and charged OS page cache. Hold query limits and concurrency
+   fixed, reduce RAM cache capacity to fit, and report actual peaks,
+   refusals and timeouts. Report infeasible configurations explicitly.
+   Show this comparison separately from the equal-RAM-cache gate. Record
    hardware, concurrency and limits. Proposed prototype gate over five
    paired runs using median per-run results against equal RAM cache_bytes:
    reduce index GETs and index bytes by at least 50% on a repeated working
