@@ -268,8 +268,8 @@ func TestCacheChecksumIdentityAndCorruption(t *testing.T) {
 	if r.CacheStats().Entries != 0 {
 		t.Fatal("corrupt response retained")
 	}
-	if got := r.ChecksumMismatches.Load(); got != 1 {
-		t.Fatalf("checksum mismatches=%d want 1", got)
+	if got := r.CorruptReads.Load(); got != 1 {
+		t.Fatalf("corrupt reads=%d want 1", got)
 	}
 	if _, err := r.cached(ctx, e.IndexKey, 0, -1, e.IndexSHA256, 0); err != nil {
 		t.Fatalf("correct checksum retry failed: %v", err)

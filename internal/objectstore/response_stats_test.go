@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/aws/smithy-go"
 )
 
 type statusTransport struct {
@@ -45,5 +47,41 @@ func TestCountedTransportCountsResponsesByClass(t *testing.T) {
 	}
 	if s := stats.snapshot(); s.Puts != 8 || s.DownloadedBytes != 7*4 {
 		t.Fatalf("attempt counters changed: %+v", s)
+	}
+}
+
+// A read whose object has another size than the read expects is marked with
+// ErrSizeMismatch and keeps its message; a missing object is not marked.
+func TestSizeMismatchMarksReadsWithoutChangingMessages(t *testing.T) {
+	s, err := NewLocal(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	if err := s.Put(ctx, "k", []byte("abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	_, rangeErr := s.GetRange(ctx, "k", 4, 4)
+	_, boundErr := s.GetBounded(ctx, "k", 5)
+	_, missingErr := s.GetRange(ctx, "absent", 0, 1)
+	for _, tc := range []struct {
+		err     error
+		message string
+		marked  bool
+	}{
+		{rangeErr, "range exceeds object length", true},
+		{boundErr, "invalid or oversized object", true},
+		{missingErr, ErrNotFound.Error(), false},
+		{s3Error(&smithy.GenericAPIError{Code: "InvalidRange", Message: "range"}), "api error InvalidRange: range", true},
+	} {
+		if tc.err == nil || tc.err.Error() != tc.message || errors.Is(tc.err, ErrSizeMismatch) != tc.marked {
+			t.Fatalf("err=%v, want message %q marked=%v", tc.err, tc.message, tc.marked)
+		}
+	}
+	var oversized strings.Builder
+	oversized.WriteString("abc")
+	if _, err := readBounded(strings.NewReader(oversized.String()), 2); err == nil || err.Error() != "object exceeds 2 byte limit" || !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("readBounded: %v", err)
 	}
 }

@@ -57,8 +57,11 @@ func (s *Local) get(key string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > max {
+	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("invalid or oversized object")
+	}
+	if fi.Size() > max {
+		return nil, sizeError("invalid or oversized object")
 	}
 	b, err := readBounded(f, max)
 	if err != nil {
@@ -113,8 +116,11 @@ func (s *Local) GetRange(ctx context.Context, key string, offset, length int64) 
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || offset > fi.Size() || length > fi.Size()-offset {
+	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("range exceeds object length")
+	}
+	if offset > fi.Size() || length > fi.Size()-offset {
+		return nil, sizeError("range exceeds object length")
 	}
 	b := make([]byte, int(length))
 	n, err := f.ReadAt(b, offset)

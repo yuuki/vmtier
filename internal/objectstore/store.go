@@ -187,13 +187,33 @@ func checkRange(offset, length, max int64) error {
 	return nil
 }
 
+// ErrSizeMismatch marks a read whose object does not have the size that the
+// read expects: it is larger than the bound of a whole read, or too short for
+// the requested range. When the bound or the range comes from the recorded
+// size of an immutable object, the object is not the one that was recorded.
+var ErrSizeMismatch = errors.New("object size differs from the read")
+
+// sizeError keeps the message of a size mismatch and matches ErrSizeMismatch
+// with errors.Is.
+type sizeError string
+
+func (e sizeError) Error() string        { return string(e) }
+func (e sizeError) Is(target error) bool { return target == ErrSizeMismatch }
+
+// sizeWrap marks err, keeping its message and its chain, as a size mismatch.
+type sizeWrap struct{ err error }
+
+func (e sizeWrap) Error() string        { return e.err.Error() }
+func (e sizeWrap) Unwrap() error        { return e.err }
+func (e sizeWrap) Is(target error) bool { return target == ErrSizeMismatch }
+
 func readBounded(r io.Reader, max int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(b)) > max {
-		return nil, fmt.Errorf("object exceeds %d byte limit", max)
+		return nil, sizeError(fmt.Sprintf("object exceeds %d byte limit", max))
 	}
 	return b, nil
 }

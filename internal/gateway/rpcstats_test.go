@@ -58,8 +58,8 @@ func TestRPCStatsCountCallsErrorsAndDurations(t *testing.T) {
 	if _, err := a.InitSearch(ctx, nil, sq); err == nil {
 		t.Fatal("backend failure was not returned")
 	}
-	if _, err := a.TSDBStatus(ctx, nil, sq, "", 10); err == nil {
-		t.Fatal("tsdbStatus was not refused")
+	if _, err := a.TSDBStatus(ctx, nil, sq, "", 10); err == nil || err.Error() != "vmtier read-only gateway: unsupported RPC tsdbStatus" {
+		t.Fatalf("tsdbStatus refusal changed: %v", err)
 	}
 	if _, err := a.Tenants(ctx, nil, storage.TimeRange{}); err == nil {
 		t.Fatal("tenants was not refused")
@@ -77,7 +77,7 @@ func TestRPCStatsCountCallsErrorsAndDurations(t *testing.T) {
 	refused := a.UnsupportedRPCCalls()
 	for i, name := range UnsupportedRPCs {
 		want := uint64(0)
-		if name == "tsdbStatus" || name == "tenants" {
+		if name == "tsdb_status" || name == "tenants" {
 			want = 1
 		}
 		if refused[i] != want {

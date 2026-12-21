@@ -24,18 +24,30 @@ disagreed were counted as ordinary errors.
   `label_names`, `label_values`) has request, error and duration metrics. A
   `search` ends when its iterator closes, so its duration includes the
   transfer to vmselect, and an iterator that ends with an error (a
-  cancellation or the request deadline) counts as an error. The existing
+  cancellation or the request deadline) counts as an error. A failure to send
+  the blocks is not visible: stock vmselect closes the iterator in the same way
+  after a broken connection, and vmtier does not patch it. The existing
   `vmtier_query_requests_total` and `vmtier_query_errors_total` keep their
-  meaning. Refused RPCs have their own counter with a fixed `rpc` label list.
+  meaning: they sum all supported RPCs. Refused RPCs have their own counter
+  with a fixed `rpc` label list. All `rpc` label values are snake_case; the
+  refusal errors keep their camelCase names.
 - **S3 outcomes.** Every HTTP attempt, SDK retries included, counts once by
-  status class or as `transport_error`. 429 and 503 also count as throttled,
+  status class or as `transport_error`, which also holds canceled requests and
+  a status outside 200-599. Upload bytes count every request body, multipart
+  request bodies included. 429 and 503 also count as throttled,
   because S3 services answer 503 SlowDown to slow a client.
-- **Lease.** Acquisitions, renewal failures and acquisition errors other than
-  `ErrLeaseHeld` are counters. Failures during shutdown are not counted. The
-  counters do not change the lease protocol.
-- **Integrity.** The reader counts each read whose bytes differ from the
-  recorded SHA-256, once per object read, also when several queries share the
-  read. The archiver marks data disagreements with `ErrVerificationMismatch`:
+- **Lease.** Acquisitions, renewal failures, losses found by a pass (the
+  fencing token is no longer current) and acquisition errors other than
+  `ErrLeaseHeld` are counters, so each end of a leadership before shutdown is
+  counted. Failures during shutdown are not counted. The counters do not change
+  the lease protocol. Only the lease holder runs passes, so a standby reports
+  zero for the time of the last successful pass.
+- **Integrity.** The reader counts each read whose bytes are not the recorded
+  object, once per object read, also when several queries share the read: a
+  SHA-256 or length that differs, an object larger than its recorded size or
+  too short for its recorded range (`objectstore.ErrSizeMismatch`, which keeps
+  the error messages), or a directory header that disagrees with the catalog.
+  A missing object is not counted. The archiver marks data disagreements with `ErrVerificationMismatch`:
   the raw source, the oracle counts or the normalized row count differ from the
   native export, or an uploaded object reads back other bytes. The message of
   the error does not change. `vmtier_archive_failed_windows_total` gets the

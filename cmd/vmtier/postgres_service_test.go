@@ -97,6 +97,9 @@ func TestArchiveLeaseFailureAndShutdownDrainBeforeRelease(t *testing.T) {
 			if got := stats.leaseRenewalFailures.Load(); got != want {
 				t.Fatalf("lease renewal failures=%d want %d", got, want)
 			}
+			if got := stats.leaseLosses.Load(); got != 0 {
+				t.Fatalf("a renewal failure or shutdown counted as a lease loss: %d", got)
+			}
 		})
 	}
 }
@@ -131,5 +134,23 @@ func TestArchiveLeaseAcquireErrorsExcludeAnotherHolder(t *testing.T) {
 		if got := stats.leaseAcquireErrors.Load(); got != tc.want || stats.leaseAcquisitions.Load() != 0 {
 			t.Fatalf("%v: acquire errors=%d want %d, acquisitions=%d", tc.err, got, tc.want, stats.leaseAcquisitions.Load())
 		}
+	}
+}
+
+type leaseLostWorker struct{}
+
+func (leaseLostWorker) RunPass(context.Context, time.Time) (*archive.Result, error) {
+	return nil, catalog.ErrLeaseLost
+}
+
+// A pass that finds the lease lost ends the leadership and counts as a lease
+// loss, not as a renewal failure.
+func TestArchiveLeaseLossInAPassIsCounted(t *testing.T) {
+	leases := &testLeaseCoordinator{worker: &drainingArchiveWorker{}}
+	leases.worker.drained.Store(true)
+	var stats serviceStats
+	runArchiveLeadership(context.Background(), leases, func(catalog.Repository) archivePassRunner { return leaseLostWorker{} }, catalog.Lease{Owner: "test", Token: 1}, time.Hour, time.Hour, &stats)
+	if stats.leaseLosses.Load() != 1 || stats.leaseRenewalFailures.Load() != 0 || stats.leader.Load() || leases.releases.Load() != 1 {
+		t.Fatalf("losses=%d renewal failures=%d leader=%v releases=%d", stats.leaseLosses.Load(), stats.leaseRenewalFailures.Load(), stats.leader.Load(), leases.releases.Load())
 	}
 }

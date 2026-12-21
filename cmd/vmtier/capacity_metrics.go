@@ -87,7 +87,7 @@ func writeCapacityMetrics(ctx context.Context, w io.Writer, reader *cold.Reader,
 	fmt.Fprintf(w, "vmtier_query_memory_limit_bytes %d\nvmtier_query_work_bytes %d\nvmtier_query_memory_reserved_bytes %d\n", admission.LimitBytes, admission.WorkBytes, admission.ReservedBytes)
 	cache := reader.CacheStats()
 	fmt.Fprintf(w, "vmtier_cache_used_bytes %d\nvmtier_cache_limit_bytes %d\nvmtier_cache_entries %d\nvmtier_cache_inflight_reads %d\n", cache.UsedBytes, cache.LimitBytes, cache.Entries, cache.Inflight)
-	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\nvmtier_cold_checksum_mismatches_total %d\n", cache.Evictions, reader.ChecksumMismatches.Load())
+	fmt.Fprintf(w, "vmtier_cache_evictions_total %d\nvmtier_cold_corrupt_reads_total %d\n", cache.Evictions, reader.CorruptReads.Load())
 	work := reader.WorkStats()
 	fmt.Fprintf(w, "vmtier_query_read_bytes_total %d\nvmtier_query_decoded_bytes_total %d\nvmtier_query_result_estimate_bytes_total %d\nvmtier_query_index_estimate_peak_bytes %d\nvmtier_query_work_peak_bytes %d\n", work.ReadBytes, work.DecodedBytes, work.ResultEstimateBytes, work.IndexEstimatePeakBytes, work.PeakBytes)
 	jsonIndexes, binaryIndexes := reader.IndexReads()

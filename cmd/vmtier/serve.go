@@ -266,9 +266,10 @@ type serviceStats struct {
 	// passDuration observes each pass of the worker, with the compaction and
 	// garbage collection that it runs; windowDuration each published window.
 	passDuration, windowDuration *telemetry.Histogram
-	// The PostgreSQL archive lease: acquisitions, renewals that failed, and
-	// acquisitions that failed for a reason other than another holder.
-	leaseAcquisitions, leaseRenewalFailures, leaseAcquireErrors atomic.Uint64
+	// The PostgreSQL archive lease: acquisitions, renewals that failed,
+	// passes that found the lease lost, and acquisitions that failed for a
+	// reason other than another holder.
+	leaseAcquisitions, leaseRenewalFailures, leaseLosses, leaseAcquireErrors atomic.Uint64
 }
 
 func newServiceStats() *serviceStats {
@@ -507,7 +508,7 @@ func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, rea
 		leader = 1
 	}
 	fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
-	fmt.Fprintf(w, "vmtier_archive_lease_acquisitions_total %d\nvmtier_archive_lease_renewal_failures_total %d\nvmtier_archive_lease_acquire_errors_total %d\n", stats.leaseAcquisitions.Load(), stats.leaseRenewalFailures.Load(), stats.leaseAcquireErrors.Load())
+	fmt.Fprintf(w, "vmtier_archive_lease_acquisitions_total %d\nvmtier_archive_lease_renewal_failures_total %d\nvmtier_archive_lease_acquire_errors_total %d\nvmtier_archive_lease_losses_total %d\n", stats.leaseAcquisitions.Load(), stats.leaseRenewalFailures.Load(), stats.leaseAcquireErrors.Load(), stats.leaseLosses.Load())
 	writeObjectStoreMetrics(w, blobs)
 	writeCapacityMetrics(ctx, w, reader, api, stats)
 	writeCatalogMetrics(ctx, w, c, reader)

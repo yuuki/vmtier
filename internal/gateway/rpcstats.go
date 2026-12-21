@@ -30,8 +30,15 @@ const (
 )
 
 // UnsupportedRPCs are the names of the RPCs that the gateway refuses, as the
-// metrics label them.
+// metrics label them, in the snake_case of RPCs.
 var UnsupportedRPCs = [...]string{
+	"tag_value_suffixes", "series_count", "tsdb_status", "delete_series", "register_metric_names",
+	"tenants", "metric_names_usage_stats", "reset_metric_names_usage_stats", "search_metadata",
+}
+
+// unsupportedOperations are the names that the refusal errors give, in the
+// order of UnsupportedRPCs. The errors keep these names.
+var unsupportedOperations = [len(UnsupportedRPCs)]string{
 	"tagValueSuffixes", "seriesCount", "tsdbStatus", "deleteSeries", "registerMetricNames",
 	"tenants", "metricNamesUsageStats", "resetMetricNamesUsageStats", "searchMetadata",
 }
@@ -90,5 +97,5 @@ func (a *API) UnsupportedRPCCalls() [len(UnsupportedRPCs)]uint64 {
 // refuse counts a call of a refused RPC and returns its error.
 func (a *API) refuse(rpc int) error {
 	a.unsupported[rpc].Add(1)
-	return unsupported(UnsupportedRPCs[rpc])
+	return unsupported(unsupportedOperations[rpc])
 }

@@ -21,8 +21,8 @@ const (
 // name is missing here is written without metadata, and the tests fail.
 var metricFamilies = map[string]metricFamily{
 	// Gateway queries (main.go).
-	"vmtier_query_requests_total":                 {counter, "Search requests that the gateway received."},
-	"vmtier_query_errors_total":                   {counter, "Search requests that the gateway answered with an error."},
+	"vmtier_query_requests_total":                 {counter, "Calls of all supported vmselect RPCs (search and metadata) that the gateway received."},
+	"vmtier_query_errors_total":                   {counter, "Calls of all supported vmselect RPCs that failed before the gateway returned their result."},
 	"vmtier_blocks_total":                         {counter, "Blocks that the gateway returned to vmselect."},
 	"vmtier_cache_hits_total":                     {counter, "Reads of immutable index and block bytes that the cache answered."},
 	"vmtier_cache_misses_total":                   {counter, "Reads of immutable index and block bytes that the cache did not answer."},
@@ -46,6 +46,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_archive_lease_acquisitions_total":       {counter, "PostgreSQL archive lease acquisitions by this process."},
 	"vmtier_archive_lease_renewal_failures_total":   {counter, "PostgreSQL archive lease renewals that failed and ended the leadership of this process."},
 	"vmtier_archive_lease_acquire_errors_total":     {counter, "PostgreSQL archive lease acquisitions that failed for a reason other than another holder."},
+	"vmtier_archive_lease_losses_total":             {counter, "Archive passes that found the PostgreSQL lease of this process lost, which ended its leadership."},
 	"vmtier_archive_last_success_timestamp_seconds": {gauge, "Unix time of the last archive pass without an error; zero before one."},
 	"vmtier_archive_pass_duration_seconds":          {histogram, "Duration of each archive pass, with the compaction and garbage collection that it runs."},
 	"vmtier_archive_window_duration_seconds":        {histogram, "Time from the start of a window attempt to its publication, for each published window."},
@@ -61,7 +62,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_object_get_requests_total":                {counter, "Object GET requests of this process."},
 	"vmtier_object_range_requests_total":              {counter, "Object range GET requests of this process."},
 	"vmtier_object_download_bytes_total":              {counter, "Object bytes that this process downloaded."},
-	"vmtier_object_upload_bytes_total":                {counter, "Object bytes that this process uploaded, including SDK retries for S3."},
+	"vmtier_object_upload_bytes_total":                {counter, "Request body bytes sent to the object store, including S3 SDK retries and multipart request bodies."},
 	"vmtier_object_put_requests_total":                {counter, "Single-object PUT requests of this process."},
 	"vmtier_object_delete_requests_total":             {counter, "Object DELETE requests of this process."},
 	"vmtier_object_multipart_create_requests_total":   {counter, "S3 multipart upload create attempts, including SDK retries."},
@@ -75,7 +76,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_s3_canceled_requests_total":               {counter, "S3 attempts canceled while they waited for the request budget."},
 	"vmtier_s3_in_flight_requests":                    {gauge, "S3 attempts that hold a request budget permit now."},
 	"vmtier_s3_queued_requests":                       {gauge, "S3 attempts that wait for the request budget now."},
-	"vmtier_s3_responses_total":                       {counter, "S3 HTTP attempts, including SDK retries, by response status class or transport error."},
+	"vmtier_s3_responses_total":                       {counter, "S3 HTTP attempts, including SDK retries, by status class; transport_error has no 2xx-5xx response, also when the request was canceled."},
 	"vmtier_s3_throttled_responses_total":             {counter, "S3 HTTP responses with status 429 or 503, which ask the client to slow down."},
 
 	// Query admission, cache and runtime memory (capacity_metrics.go).
@@ -87,7 +88,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_cache_entries":                     {gauge, "Entries in the immutable cache."},
 	"vmtier_cache_inflight_reads":              {gauge, "Shared object reads in progress."},
 	"vmtier_cache_evictions_total":             {counter, "Entries that the immutable cache evicted."},
-	"vmtier_cold_checksum_mismatches_total":    {counter, "Cold object reads whose bytes differ from the recorded SHA-256: corrupt Cold data."},
+	"vmtier_cold_corrupt_reads_total":          {counter, "Cold object reads whose bytes are not the recorded object (SHA-256, length or directory header differs): corrupt Cold data."},
 	"vmtier_query_read_bytes_total":            {counter, "Logical encoded index and payload bytes charged to searches."},
 	"vmtier_query_decoded_bytes_total":         {counter, "Decoded row work charged to searches, at 32 bytes per row."},
 	"vmtier_query_result_estimate_bytes_total": {counter, "Estimated result bookkeeping bytes charged to searches."},

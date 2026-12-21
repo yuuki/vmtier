@@ -43,9 +43,17 @@ type Reader struct {
 	indexReads, indexNanos [2]atomic.Uint64
 	CacheHits              atomic.Uint64
 	CacheMisses            atomic.Uint64
-	// ChecksumMismatches counts object reads whose bytes differ from the
-	// SHA-256 that the catalog or the pack directory records: corrupt Cold data.
-	ChecksumMismatches atomic.Uint64
+	// CorruptReads counts object reads whose bytes are not the recorded
+	// object: a SHA-256 or a length that differs from the catalog or the pack
+	// directory, an object larger than its recorded size, or a directory whose
+	// header disagrees with the catalog.
+	CorruptReads atomic.Uint64
+}
+
+// corrupt counts a read of corrupt Cold data and returns its error.
+func (r *Reader) corrupt(message string) error {
+	r.CorruptReads.Add(1)
+	return errors.New(message)
 }
 
 func (r *Reader) RequiredEnd(now time.Time) int64 {
@@ -191,14 +199,19 @@ func (r *Reader) cached(ctx context.Context, key string, offset, length int64, s
 			data, err = r.Store.GetRange(readCtx, key, offset, length)
 		}
 		if err != nil {
+			// The range and the bound come from recorded sizes, so an object
+			// of another size is corrupt; a read under the general object
+			// limit only is not.
+			if (length >= 0 || maxBytes > 0) && errors.Is(err, objectstore.ErrSizeMismatch) {
+				r.CorruptReads.Add(1)
+			}
 			return nil, err
 		}
 		if length >= 0 && int64(len(data)) != length {
-			return nil, errors.New("Range GET length differs from directory")
+			return nil, r.corrupt("Range GET length differs from directory")
 		}
 		if pack.Sum(data) != sum {
-			r.ChecksumMismatches.Add(1)
-			return nil, errors.New("immutable object checksum mismatch")
+			return nil, r.corrupt("immutable object checksum mismatch")
 		}
 		if err := readCtx.Err(); err != nil {
 			return nil, err
@@ -304,7 +317,7 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
 	if int64(len(data)) != ref.IndexBytes {
-		return nil, errors.New("index disagrees with committed pack descriptor")
+		return nil, s.r.corrupt("index disagrees with committed pack descriptor")
 	}
 	var idx *pack.Index
 	encoding, started := indexEncoding(data), time.Now()
@@ -325,10 +338,10 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 // and pack descriptor.
 func (s *packSearch) checkHeader(idx *pack.Index, entry selectedPack) error {
 	if idx.Tenant.String() != s.tenant || idx.Start != entry.Start || idx.End != entry.End {
-		return errors.New("index disagrees with committed catalog")
+		return s.r.corrupt("index disagrees with committed catalog")
 	}
 	if idx.Size != entry.Ref.DataBytes || idx.SHA256 != entry.Ref.DataSHA256 {
-		return errors.New("index disagrees with committed pack descriptor")
+		return s.r.corrupt("index disagrees with committed pack descriptor")
 	}
 	return nil
 }
@@ -553,10 +566,13 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 		}
 		data, err := r.Store.GetRange(readCtx, key, start, length)
 		if err != nil {
+			if errors.Is(err, objectstore.ErrSizeMismatch) {
+				r.CorruptReads.Add(1)
+			}
 			return nil, err
 		}
 		if int64(len(data)) != length {
-			return nil, errors.New("Range GET length differs from directory")
+			return nil, r.corrupt("Range GET length differs from directory")
 		}
 		// Verify the entire combined response before publishing any cache
 		// entries or waking followers. Native decoding remains per query.
@@ -564,8 +580,7 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 			ref := selected.ref
 			offset := ref.Offset - start
 			if pack.Sum(data[offset:offset+ref.Length]) != ref.SHA256 {
-				r.ChecksumMismatches.Add(1)
-				return nil, errors.New("immutable object checksum mismatch")
+				return nil, r.corrupt("immutable object checksum mismatch")
 			}
 		}
 		if err := readCtx.Err(); err != nil {

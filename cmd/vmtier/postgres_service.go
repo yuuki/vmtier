@@ -57,6 +57,11 @@ leadership:
 		case <-ctx.Done():
 			break leadership
 		case <-done:
+			// The archive loop ends before shutdown only when a pass lost the
+			// lease: the fencing token of this process is no longer current.
+			if ctx.Err() == nil {
+				stats.leaseLosses.Add(1)
+			}
 			break leadership
 		case <-ticker.C:
 			renewCtx, stop := context.WithTimeout(ctx, renewInterval)

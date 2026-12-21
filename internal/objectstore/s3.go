@@ -251,6 +251,8 @@ func s3Error(err error) error {
 			return fmt.Errorf("%w: %s", ErrNotFound, api.ErrorCode())
 		case "NoSuchUpload":
 			return fmt.Errorf("%w: %s", ErrUploadNotFound, api.ErrorCode())
+		case "InvalidRange":
+			return sizeWrap{err}
 		}
 	}
 	return err
@@ -277,8 +279,11 @@ func (s *S3) get(ctx context.Context, key string, offset, length, max int64) ([]
 		return nil, s3Error(err)
 	}
 	defer out.Body.Close()
-	if out.ContentLength == nil || *out.ContentLength < 0 || *out.ContentLength > max {
+	if out.ContentLength == nil || *out.ContentLength < 0 {
 		return nil, fmt.Errorf("invalid or oversized S3 Content-Length")
+	}
+	if *out.ContentLength > max {
+		return nil, sizeError("invalid or oversized S3 Content-Length")
 	}
 	if length > 0 {
 		if err := validateS3RangeResponse(out, offset, length); err != nil {
@@ -296,8 +301,11 @@ func (s *S3) get(ctx context.Context, key string, offset, length, max int64) ([]
 }
 
 func validateS3RangeResponse(out *s3.GetObjectOutput, offset, length int64) error {
-	if out.ContentLength == nil || *out.ContentLength != length {
+	if out.ContentLength == nil {
 		return fmt.Errorf("truncated S3 range")
+	}
+	if *out.ContentLength != length {
+		return sizeError("truncated S3 range")
 	}
 	var first, last, total int64
 	if out.ContentRange == nil {

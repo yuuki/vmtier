@@ -25,10 +25,10 @@ Start on both hosts with distinct listeners reachable by the proxies:
 Both instances serve reads. Only the holder of the PostgreSQL archiver lease
 publishes windows; the fencing token is checked inside the publication
 transaction. A replacement waits for lease expiry after an ungraceful failure.
-`vmtier_archive_leader` identifies the current local lease holder;
-`vmtier_archive_lease_acquisitions_total` and
-`vmtier_archive_lease_renewal_failures_total` show a lease that moves between
-the instances between two scrapes. Both gateways report the same
+`vmtier_archive_leader` identifies the current local lease holder. A lease
+that moves between two scrapes shows as `vmtier_archive_lease_acquisitions_total`
+on the new holder and as `vmtier_archive_lease_renewal_failures_total` or
+`vmtier_archive_lease_losses_total` on the old one. Both gateways report the same
 coverage-based `/ready` state regardless of archiver role.
 
 ## One logical Cold endpoint

@@ -226,26 +226,41 @@ func TestReaderFiltersBeforeRangeGet(t *testing.T) {
 	}
 }
 func TestReaderCorruptionAndAbsentObjectsFailClosed(t *testing.T) {
-	for _, target := range []string{"data", "index"} {
+	for _, target := range []string{"data", "index", "index-oversized"} {
 		t.Run(target, func(t *testing.T) {
 			f := fixture(t)
 			r := f.reader
 			r.CacheBytes = 0
 			key := f.refs[0].DataKey
-			if target == "index" {
+			if target != "data" {
 				key = f.refs[0].IndexKey
 			}
-			if err := os.WriteFile(filepath.Join(f.blobDir, key), []byte("corrupt"), 0600); err != nil {
+			corrupt := []byte("corrupt")
+			if target == "index-oversized" {
+				original, err := os.ReadFile(filepath.Join(f.blobDir, key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				corrupt = append(original, 0)
+			}
+			if err := os.WriteFile(filepath.Join(f.blobDir, key), corrupt, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.Search(ctx, query()); err == nil {
 				t.Fatal("corrupt object became success")
+			}
+			if got := r.CorruptReads.Load(); got != 1 {
+				t.Fatalf("corrupt reads=%d want 1", got)
 			}
 			if err := os.Remove(filepath.Join(f.blobDir, key)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.Search(ctx, query()); err == nil {
 				t.Fatal("absent object became success")
+			}
+			// An absent object is an error, but not corrupt data.
+			if got := r.CorruptReads.Load(); got != 1 {
+				t.Fatalf("absent object counted as corrupt: %d", got)
 			}
 		})
 	}
