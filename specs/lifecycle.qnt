@@ -576,10 +576,15 @@ module lifecycle {
     drained(s, a),
     allowed(s, o, Set("ok", "fail", "lost")),
     val mine = s.lease.token == s.held.get(a) and (s.lease.owner == a or s.lease.owner == 0)
-    s' = stepTo({ ...leaseChanged(charge(s, o), a, if (o != "fail" and mine) { ...s.lease, owner: 0, live: false } else s.lease),
-      held: s.held.set(a, 0),
-      draining: s.draining.exclude(Set(a)) }),
-    last' = did("leaseRelease", a, o, 0),
+    all {
+      // A lost reply needs a release to lose: the catalog refuses the
+      // release of a lease that is not this process's (ErrLeaseLost).
+      o == "lost" implies mine,
+      s' = stepTo({ ...leaseChanged(charge(s, o), a, if (o != "fail" and mine) { ...s.lease, owner: 0, live: false } else s.lease),
+        held: s.held.set(a, 0),
+        draining: s.draining.exclude(Set(a)) }),
+      last' = did("leaseRelease", a, o, 0),
+    },
   }
 
   // RunPass reads the generation and the coverage, and takes the next window.
@@ -672,12 +677,16 @@ module lifecycle {
   // RecordMultipartUpload requires a pending record without an upload ID (the
   // variant: any record). A part and the completion require the upload to
   // exist; the completion finds both parts, because only this process adds
-  // them.
+  // them. An abort takes effect only on an upload that exists: S3 refuses the
+  // abort of an upload that is gone (NoSuchUpload), and a refusal has no
+  // reply to lose. A lost reply of that refusal is the outcome fail: no
+  // effect and an error.
   def mpTakes(st: State, k: int, call: str): bool =
     if (call == "record")
       (if (UPLOAD_NEEDS_PENDING) st.ledger.get(k) == Pending else st.ledger.get(k) != NoRec) and not(st.uploads.contains(k))
     else if (call == "part") st.mpu.get(k) >= 0
     else if (call == "complete") st.mpu.get(k) == 2
+    else if (call == "abort") st.mpu.get(k) >= 0
     else true
 
   def setMpu(st: State, k: int, n: int): State = { ...st, mpu: st.mpu.set(k, n) }
@@ -873,6 +882,9 @@ module lifecycle {
     s.gc.pc == GDeleting,
     (if (ABORT_BEFORE_DELETE) firstCall(s.gc) else secondCall(s.gc)).size() > 0,
     allowed(s, o, Set("ok", "fail", "lost")),
+    // A lost reply needs an upload to abort, as mpTakes says: the abort of
+    // an upload that is gone is refused, and the client sees the refusal.
+    o == "lost" implies nextKey(s.gc).exists(j => s.mpu.get(j) >= 0),
     val g = s.gc
     val k = nextKey(g)
     // The key leaves the pass after its second call, and after an error.
@@ -1659,6 +1671,14 @@ module lifecycle {
   // not deleted and not forgotten.
   val NeverCollectorAbortFailed =
     not(last.name == "gcAbort" and last.outcome == "fail" and KEYS.exists(k => s.mpu.get(k) > 0 and s.gc.failed.contains(k)))
+  // The collector's abort found no upload, and the key goes on to its
+  // deletion: the upload had completed, so S3 refused the abort
+  // (NoSuchUpload), which is no error (ADR 0018). Seed 357 of the weekly
+  // model-based test had a lost reply of this abort, which the model then
+  // allowed and the code cannot see (ADR 0026).
+  val NeverCollectorAbortFoundNoUpload =
+    not(last.name == "gcAbort" and last.outcome == "ok"
+        and KEYS.exists(k => s.gc.aborted.contains(k) and s.gc.todo.contains(k) and s.objects.get(k) != Absent))
   // A later pass aborted an upload with parts that an earlier pass had
   // claimed: the key was deferred with its upload ID.
   val NeverAbortedOnSecondPass =

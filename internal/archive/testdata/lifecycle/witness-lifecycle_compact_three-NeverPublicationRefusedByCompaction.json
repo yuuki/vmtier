@@ -110,42 +110,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
@@ -334,42 +298,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archRecord",
    "who": 1,
    "outcome": "ok",
@@ -463,52 +391,6 @@
   {
    "name": "archPutIndex",
    "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "compLoad",
    "outcome": "ok",
    "state": {
     "generation": 1,
@@ -1089,62 +971,6 @@
    }
   },
   {
-   "name": "archPutIndex",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RSelected",
-     "next": 4
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "compGet",
    "outcome": "ok",
    "state": {
@@ -1170,7 +996,6 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
-     "5": "Good",
      "6": "Good"
     },
     "ledger": {
@@ -1184,62 +1009,7 @@
      ]
     ],
     "arch": {
-     "1": "APutIndex"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RStaged"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "archGetData",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 2,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     },
-     {
-      "lo": 1,
-      "hi": 2,
-      "att": 2,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good",
-     "5": "Good",
-     "6": "Good"
-    },
-    "ledger": {
-     "5": "Pending",
-     "6": "Pending"
-    },
-    "order": [
-     [
-      5,
-      6
-     ]
-    ],
-    "arch": {
-     "1": "AGotData"
+     "1": "APutData"
     },
     "gc": {
      "pc": "GIdle"
@@ -1279,7 +1049,6 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
-     "5": "Good",
      "6": "Good"
     },
     "ledger": {
@@ -1299,7 +1068,7 @@
      ]
     ],
     "arch": {
-     "1": "AGotData"
+     "1": "APutData"
     },
     "gc": {
      "pc": "GIdle"
@@ -1339,7 +1108,6 @@
      "2": "Good",
      "3": "Good",
      "4": "Good",
-     "5": "Good",
      "6": "Good",
      "8": "Good"
     },
@@ -1360,7 +1128,7 @@
      ]
     ],
     "arch": {
-     "1": "AGotData"
+     "1": "APutData"
     },
     "gc": {
      "pc": "GIdle"
@@ -1376,6 +1144,68 @@
   },
   {
    "name": "compPutIndex",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "6": "Good",
+     "7": "Good",
+     "8": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending",
+     "7": "Pending",
+     "8": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ],
+     [
+      7,
+      8
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RPutIndex"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archPutIndex",
+   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 2,
@@ -1422,7 +1252,7 @@
      ]
     ],
     "arch": {
-     "1": "AGotData"
+     "1": "APutIndex"
     },
     "gc": {
      "pc": "GIdle"
@@ -1484,7 +1314,7 @@
      ]
     ],
     "arch": {
-     "1": "AGotData"
+     "1": "APutIndex"
     },
     "gc": {
      "pc": "GIdle"
@@ -1500,6 +1330,69 @@
   },
   {
    "name": "compGetIndex",
+   "outcome": "ok",
+   "state": {
+    "generation": 2,
+    "coverage": 2,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     },
+     {
+      "lo": 1,
+      "hi": 2,
+      "att": 2,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good",
+     "3": "Good",
+     "4": "Good",
+     "5": "Good",
+     "6": "Good",
+     "7": "Good",
+     "8": "Good"
+    },
+    "ledger": {
+     "5": "Pending",
+     "6": "Pending",
+     "7": "Pending",
+     "8": "Pending"
+    },
+    "order": [
+     [
+      5,
+      6
+     ],
+     [
+      7,
+      8
+     ]
+    ],
+    "arch": {
+     "1": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RGotIndex"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archGetData",
+   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 2,

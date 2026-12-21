@@ -502,6 +502,53 @@
    }
   },
   {
+   "name": "gcClaim",
+   "outcome": "fail",
+   "upto": 3,
+   "state": {
+    "generation": 1,
+    "coverage": 1,
+    "start": 0,
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RRecorded"
+    },
+    "late": [
+     0
+    ]
+   }
+  },
+  {
    "name": "bfPutData",
    "outcome": "ok",
    "state": {
@@ -693,54 +740,6 @@
    }
   },
   {
-   "name": "gcClaim",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GForget"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RGotIndex"
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
    "name": "bfCommit",
    "outcome": "lost",
    "state": {
@@ -777,57 +776,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GForget"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [
-     0
-    ]
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 2,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 2,
-      "fill": [
-       0
-      ]
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDefer"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -879,7 +828,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDefer"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -929,7 +878,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDefer"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -980,7 +929,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDefer"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -1031,7 +980,7 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GDefer"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"

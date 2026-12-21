@@ -250,6 +250,7 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverBadIndexCaught", "expect": "reachable", "backends": ["trace"] },
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverCollectorAbortFailed", "expect": "reachable", "backends": ["trace"] },
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverAbortedOnSecondPass", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_multipart", "property": "NeverCollectorAbortFoundNoUpload", "expect": "reachable", "backends": ["trace"] },
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_compact", "property": "NeverMultipartCompacted", "expect": "reachable", "backends": ["trace"] },
     { "spec": "lifecycle.qnt", "main": "lifecycle_multipart_unrecorded", "property": "MultipartUploadsAccounted", "expect": "violation",
       "note": "As VmtierPublication_MultipartUnrecorded.cfg" },
