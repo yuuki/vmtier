@@ -33,7 +33,8 @@ The configuration names the catalog: every command except
 
 `status` prints the stored status and then compares it with the configuration;
 on a difference it exits unsuccessfully after printing. `plan` does not compare
-them. `status` is cheap; `verify` reads every referenced object.
+them. `status` is cheap; `verify` reads every referenced object and fails when a
+window is missing inside the committed coverage.
 
 Stop `serve` before opening its SQLite directory with any maintenance command.
 PostgreSQL `status`, `plan` and `verify` can run online, with a reserved share of

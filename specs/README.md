@@ -132,6 +132,7 @@ of `acquire`, a wake-up with the next loop iteration, the base round trip,
 | A retirement commits late | coldread `retireBegin` and `retireCommit` are separate steps with any steps, ticks included, in between |
 | A process stops after a retirement commits, before it settles the keys | coldread `settle` happens at any later time (in the code, in the next claim) |
 | An object is lost or corrupted outside vmtier | coldread `storageFault` |
+| A window row is lost or shortened outside vmtier while the coverage stays | coldread `catalogFault`, only in the `coldread_damaged_catalog*` checks |
 | The collector crashes or a deletion fails | coldread `gcAbandon` (the key stays claimed) |
 | The catalog clock steps ahead of the gateway's | coldread `jump`, only in the `coldread_clock_jump*` checks |
 | Cache eviction | coldread and sharedread `evict` |
@@ -186,7 +187,7 @@ future edit of the model, not of the code.
 | coldread | `SuccessFresh` | A successful query includes every window of its range that was published when it began and is still published. |
 | coldread | `SuccessPlannedFromCatalog` | A successful query planned from the available catalog during the query, never from an earlier plan. |
 | coldread | `CacheVerified` | The cache holds only verified bytes. |
-| coldread | `CatalogContiguous`, `GcSparesPublished`, `PublishedObjectsExist` | By construction: they restate what the TLA+ model checks about the catalog and garbage collection (only a retirement puts a key in the ledger, and keys are never reused). |
+| coldread | `CatalogContiguous`, `GcSparesPublished`, `PublishedObjectsExist` | By construction: they restate what the TLA+ model checks about the catalog and garbage collection (only a retirement puts a key in the ledger, and keys are never reused). `CatalogContiguous` is not checked in the `coldread_damaged_catalog*` configurations, whose `catalogFault` breaks it on purpose. |
 | sharedread | `LiveWaitersNotCanceled` | A caller counted on a flight never sits on a canceled flight. |
 | sharedread | `NoSpuriousCancellation` | No caller receives the flight's cancellation error. |
 | sharedread | `NoReadForCanceledCaller` | A caller whose context ended never starts a backend read. |
@@ -268,6 +269,9 @@ retirement order control. See the CI logs for the current state counts.
 | `coldread_clock_jump` `PlanObjectsReadable` | violation | | | counterexample (see below) |
 | `coldread_clock_jump_within_margin` `PlanObjectsReadable` | pass | | | 5,262,546 distinct states, no violation |
 | `coldread_no_snapshot_code_order` `PlanComplete` | pass | | | 2,974,582 distinct states, no violation |
+| `coldread_damaged_catalog` the five query properties (all of `Safety` that is about a query) | pass | no violation | not run | 3,738,232 distinct states, no violation |
+| `coldread_damaged_catalog_streams` the same | pass | no violation | not run | 1,354,480 distinct states, no violation |
+| `coldread_damaged_catalog_unchecked` `PlanComplete`, `SuccessFresh` | violation | | | counterexamples (753 and 2,356 distinct states): the query succeeds without the lost window |
 | 21 variants that remove a mechanism (22 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
 | `admission_client_ignores_cancel` `NoTruncatedSuccess` | violation | | | counterexample: the client's own check is needed |
 | 30 witnesses | reachable | | | each situation is reachable |
@@ -373,6 +377,7 @@ reuse.
 | `coldread_cap_exceeds_age` | `PlanObjectsReadable` | A request cap longer than the retired minimum age. | `MaxRequestDuration` is not configurable (30 s); `MinRetiredObjectAge` is 10 minutes | none (constants) |
 | `coldread_windows_before_coverage` | `PlanComplete` | Without a snapshot, `Select` reads the windows, a publication commits, then `Select` reads the coverage: the plan claims a window it lacks. | `Select` runs in one read snapshot, and reads the coverage first: `coldread_no_snapshot_code_order` shows that this order alone keeps `PlanComplete` | none (database isolation) |
 | `coldread_stale_plan` | `SuccessPlannedFromCatalog` | A query reuses the last plan while the catalog is down. | `CatalogStatus` and `Select` on every query | `TestSQLiteReaderWarmCacheStillRequiresAuthority`, `TestCatalogOutageFailsClosedEvenWithWarmBlobCache` (the observable rule: a warm-cache query fails when the catalog is unavailable) |
+| `coldread_damaged_catalog_unchecked` | `PlanComplete`, `SuccessFresh` | A window row disappears outside vmtier while the coverage stays; the query succeeds without it. The code before [ADR 0037](../docs/adr/0037-selection-requires-complete-coverage.md). | `planReader.checkCoverage` in `Select` | `TestSelectRefusesMissingWindows`, `TestReaderRefusesMissingWindows` |
 | `coldread_missing_as_empty` | `SuccessMatchesPlan` | A missing object is skipped and the query succeeds without its window. | `ErrNotFound` is returned as an error | `TestReaderCorruptionAndAbsentObjectsFailClosed` |
 | `coldread_no_checksum` | `CacheVerified` | Corrupt bytes are used and cached. | Checksum checks in `cached` and `readRange` | `TestCacheChecksumIdentityAndCorruption` |
 

@@ -444,7 +444,11 @@ func (p *planReader) build(
 			if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
 				continue
 			}
+			first := len(p.selected)
 			if err := selectWindows(ctx, p, source.ID, selStart, upper); err != nil {
+				return out, err
+			}
+			if err := p.checkCoverage(source.ID, p.selected[first:]); err != nil {
 				return out, err
 			}
 		}
