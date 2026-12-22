@@ -106,13 +106,15 @@ not have:
   - A pass goes on after a failed candidate, and after a failed half of a span
     that the sample limit divided. It returns the joined errors, so it counts in
     `vmtier_compaction_failed_passes_total`. A failed candidate counts against
-    `MaxSpans`, so `MaxSpans` times `SpanTimeout` still bounds the compaction
-    attempts of a pass.
+    `MaxSpans`. A timeout also ends the rest of a divided span, so a pass has at
+    most `MaxSpans` attempts that time out, `SpanTimeout` each. The halves that
+    succeed have their own `SpanTimeout`, as before.
   - The search for candidates isolates streams in the same way. When the
     selection of one stream fails, for example because its catalog rows are
     damaged, the pass keeps what it found before, searches the other streams and
-    returns the error at the end. The part of that stream behind the damage
-    waits until the catalog is repaired.
+    returns the error at the end. The search reads up to 512 base windows of a
+    stream at once. The part of the stream from the read that holds the damage
+    on waits until the catalog is repaired, also the healthy spans in that read.
   - A pass stops at once when its context ends or the archiver lease is lost:
     no further work can commit, so it also drops the candidates that it found.
   - A catalog that is not available as a whole ends the pass at its first call,
@@ -123,6 +125,10 @@ not have:
     selection per stream, and one more for the stream where the search starts.
     Nothing is written for them, and the pass reports the first eight errors
     and the number of the others.
+  - Archiving waits for a compaction pass. The search therefore ends when the
+    streams that failed took `SpanTimeout` in all, and the next pass starts
+    behind the last of them, so slow failures cannot hide the streams behind
+    them.
   - Each pass starts behind the last candidate that the previous one tried and
     wraps around. Every candidate gets its turn in each round, so `MaxSpans` or
     more failing spans cannot hide the ones behind them, and a failed span is

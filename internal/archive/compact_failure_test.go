@@ -436,3 +436,64 @@ func TestCompactorBoundsSearchErrors(t *testing.T) {
 		t.Fatalf("%d errors reported, want 8 and the number of the others: %v", got, err)
 	}
 }
+
+// A span whose halves failed is not marked as too large: it is tried again.
+func TestCompactorRetriesDividedSpanAfterRecovery(t *testing.T) {
+	ctx := context.Background()
+	f := newCompactFailureFixture(t, 2)
+	broken := errors.New("broken half")
+	repo := &failingCompactRepo{SQLite: f.db, fail: func(catalog.Compaction) error { return broken }}
+	comp := f.compactor(repo, 0)
+	comp.TargetWindow, comp.MaxSamples = 4*time.Hour, 3
+	if _, err := comp.RunPass(ctx); !errors.Is(err, broken) || len(repo.commits) != 2 {
+		t.Fatalf("commits %v, err=%v, want both halves to fail", repo.commits, err)
+	}
+	repo.fail = nil
+	if res, err := comp.RunPass(ctx); err != nil || res.Spans != 2 {
+		t.Fatalf("after the recovery: %+v %v, want both halves", res, err)
+	}
+}
+
+// A timeout ends the candidate that the sample limit divided: a store or a
+// catalog that hangs costs one SpanTimeout, not one for every half.
+func TestCompactorTimeoutEndsDividedSpan(t *testing.T) {
+	f := newCompactFailureFixture(t, 8, 1)
+	repo := &failingCompactRepo{SQLite: f.db, fail: func(c catalog.Compaction) error {
+		if c.Tenant == "1:0" {
+			return fmt.Errorf("commit: %w", context.DeadlineExceeded)
+		}
+		return nil
+	}}
+	comp := f.compactor(repo, 0)
+	comp.TargetWindow, comp.MaxSamples = 16*time.Hour, 2
+	_, err := comp.RunPass(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || len(repo.commits) != 1 {
+		t.Fatalf("commits %v, err=%v, want one attempt", repo.commits, err)
+	}
+}
+
+// Failed selections that take long end the search, so that archiving does not
+// wait for all streams. The next pass starts behind them.
+func TestCompactorBoundsTimeOfFailedSearch(t *testing.T) {
+	ctx := context.Background()
+	f := newCompactFailureFixture(t, 1, 1, 1, 1, 1)
+	slow := errors.New("slow failure")
+	repo := &failingCompactRepo{SQLite: f.db, failSelect: func(s catalog.Selection) error {
+		if s.Tenant == "1:0" || s.Tenant == "5:0" {
+			return nil
+		}
+		time.Sleep(1100 * time.Millisecond)
+		return slow
+	}}
+	comp := f.compactor(repo, 0)
+	comp.SpanTimeout = 2 * time.Second
+	// Streams 2 and 3 use up the time; the candidate before them is compacted.
+	res, err := comp.RunPass(ctx)
+	if !errors.Is(err, slow) || repo.selects != 3 || res.Spans != 1 || len(f.windows(t, "1:0")) != 1 {
+		t.Fatalf("selects=%d result=%+v err=%v", repo.selects, res, err)
+	}
+	// The next pass starts at stream 4 and reaches stream 5.
+	if res, err = comp.RunPass(ctx); !errors.Is(err, slow) || res.Spans != 1 || len(f.windows(t, "5:0")) != 1 {
+		t.Fatalf("second pass: %+v %v, want the stream behind the slow ones", res, err)
+	}
+}
