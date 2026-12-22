@@ -740,7 +740,7 @@
    "id": "S-READ-2",
    "name": "PlanComplete",
    "class": "safety",
-   "statement": "A plan holds every window of its range between the start and the coverage end that it reports.",
+   "statement": "A plan holds every window of its range between the start and the coverage end that it reports. When the catalog lacks such a window, the selection is an error.",
    "formal": [
     {
      "tool": "quint",
@@ -749,16 +749,26 @@
     }
    ],
    "code": [
-    "internal/catalog/sqlite.go:Select"
+    "internal/catalog/sqlite.go:Select",
+    "internal/catalog/postgres.go:Select",
+    "internal/catalog/coverage.go:checkCoverage"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "unit-test"
    ],
-   "tests": [],
+   "tests": [
+    "internal/catalog:TestSelectRefusesMissingWindows",
+    "internal/catalog:TestSelectRefusesMissingWindowsOfOneStream",
+    "internal/catalog:TestSelectAcceptsCompleteCoverage",
+    "internal/cold:TestReaderRefusesMissingWindows",
+    "cmd/vmtier:TestVerifyRefusesMissingWindow"
+   ],
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0036). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code."
   },
   {
    "id": "S-READ-3",
