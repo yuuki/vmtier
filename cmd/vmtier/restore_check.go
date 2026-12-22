@@ -14,6 +14,10 @@ import (
 	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
+// checkProgressObjects is how many checked objects pass between two progress
+// reports of a long check.
+const checkProgressObjects = 5000
+
 // maxReportedMissingRanges bounds the ranges that a failed check names.
 const maxReportedMissingRanges = 20
 
@@ -50,7 +54,7 @@ func (o *objectCheck) err() error {
 	}
 	advice := "restore a newer backup, or omit -check-objects to accept the loss"
 	if o.missing == o.objects {
-		advice = "no object was found, so check first that the store is available and holds this catalog's objects"
+		advice = "none of the checked objects was found, so check first that the store is available and holds this catalog's objects; otherwise " + advice
 	}
 	return fmt.Errorf("%d of %d checked objects that the backup references do not exist, so queries would fail over %s; %s: %w", o.missing, o.objects, list, advice, objectstore.ErrNotFound)
 }
@@ -115,7 +119,7 @@ func checkRestoredObjects(ctx context.Context, c *config.Config, db catalog.Repo
 	if err := out.err(); err != nil {
 		return err
 	}
-	slog.Info("every referenced object exists", "objects", out.objects, "windows_past_cold_retention", out.expiredWindows)
+	slog.Info("no checked object is missing", "objects", out.objects, "windows_past_cold_retention", out.expiredWindows)
 	return nil
 }
 
@@ -127,16 +131,35 @@ func (o *objectCheck) checkWindow(ctx context.Context, blobs objectstore.BlobSto
 		}
 	}()
 	for _, ref := range w.Packs {
-		for _, key := range []string{ref.IndexKey, ref.DataKey} {
-			_, err := blobs.GetRange(ctx, key, 0, 1)
-			if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
-				return fmt.Errorf("check object %s: %w", key, err)
-			}
-			o.objects++
-			if err != nil {
-				o.missing++
-			}
+		if err := o.checkObject(ctx, blobs, ref.IndexKey, ref.IndexBytes); err != nil {
+			return err
 		}
+		if err := o.checkObject(ctx, blobs, ref.DataKey, ref.DataBytes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *objectCheck) checkObject(ctx context.Context, blobs objectstore.BlobStore, key string, size int64) error {
+	var err error
+	if size == 0 {
+		// A window imported from a JSON v2 catalog can reference an empty data
+		// pack, and an empty object has no byte to request.
+		_, err = objectstore.GetAtMost(ctx, blobs, key, 0)
+	} else {
+		_, err = blobs.GetRange(ctx, key, 0, 1)
+	}
+	missing := errors.Is(err, objectstore.ErrNotFound)
+	if err != nil && !missing {
+		return fmt.Errorf("check object %s: %w", key, err)
+	}
+	o.objects++
+	if missing {
+		o.missing++
+	}
+	if o.objects%checkProgressObjects == 0 {
+		slog.Info("checking referenced objects", "objects", o.objects, "missing", o.missing)
 	}
 	return nil
 }

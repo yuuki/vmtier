@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,8 +211,128 @@ func TestCatalogRestoreCheckSuspectsTheStore(t *testing.T) {
 	if err := os.Mkdir(c.Store.Path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(args); !errors.Is(err, objectstore.ErrNotFound) || !strings.Contains(err.Error(), "check first that the store is available") {
+	if err := run(args); !errors.Is(err, objectstore.ErrNotFound) || !strings.Contains(err.Error(), "check first that the store is available") || !strings.Contains(err.Error(), "restore a newer backup") {
 		t.Fatalf("restore with an empty store: %v", err)
+	}
+}
+
+// A compacted span is checked until its whole interval is past the retention,
+// and only its own objects count, not the ones that it superseded.
+func TestObjectCheckOfACompactedSpan(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	c, _ := sqliteCLIConfig(t, root, false)
+	c.ColdRetention = "480h"
+	c.Service.OrphanGCInterval = "1h"
+	_, blobs := restoreCheckFixture(t, root, c, 4)
+	file, dir := sqliteCatalogConfig(t, root, c, "original", "original")
+	loaded, err := config.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := catalog.OpenSQLite(ctx, dir, "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	start, end := c.CoverageStart, c.CoverageStart+4*hourMS
+	status, err := db.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := db.Select(ctx, catalog.Selection{Tenant: "1:2", SourceID: "hot", Start: start, End: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction := catalog.Compaction{Tenant: "1:2", SourceID: "hot", Start: start, End: end}
+	for _, w := range plan.Windows {
+		digest, err := catalog.PublicationDigest(status.Contract, w.Publication)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compaction.ExpectedDigests = append(compaction.ExpectedDigests, digest)
+		for _, ref := range w.Packs {
+			deleteObjects(t, blobs, ref.DataKey, ref.IndexKey)
+		}
+	}
+	span := catalog.PackRef{
+		DataKey: "tenants/1:2/attempts/span/x.pack", IndexKey: "tenants/1:2/attempts/span/x.json",
+		DataSHA256: strings.Repeat("c", 64), IndexSHA256: strings.Repeat("d", 64), DataBytes: 4, IndexBytes: 4,
+	}
+	compaction.Packs = []catalog.PackRef{span}
+	if err := db.RecordPendingObjects(ctx, "1:2", []catalog.PendingObject{{Key: span.DataKey, Bytes: 4}, {Key: span.IndexKey, Bytes: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{span.DataKey, span.IndexKey} {
+		if err := blobs.Put(ctx, key, []byte("data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.CompactWindows(ctx, compaction); err != nil {
+		t.Fatal(err)
+	}
+
+	at := func(boundary int64) time.Time { return time.UnixMilli(boundary + hourMS).Add(480 * time.Hour) }
+	if err := checkRestoredObjects(ctx, loaded, db, at(start)); err != nil {
+		t.Fatalf("superseded objects: %v", err)
+	}
+	deleteObjects(t, blobs, span.DataKey)
+	err = checkRestoredObjects(ctx, loaded, db, at(end-hourMS))
+	if !errors.Is(err, objectstore.ErrNotFound) || !strings.Contains(err.Error(), fmt.Sprintf("1 of 2 checked objects that the backup references do not exist, so queries would fail over tenant 1:2 source hot [%d,%d);", start, end)) {
+		t.Fatalf("span that straddles the boundary: %v", err)
+	}
+	if err := checkRestoredObjects(ctx, loaded, db, at(end)); err != nil {
+		t.Fatalf("span past the retention: %v", err)
+	}
+}
+
+// emptyObjectS3 serves one empty object and answers as S3 does: a range of it
+// is not satisfiable, and other keys do not exist.
+func emptyObjectS3(t *testing.T, key string) *objectstore.S3 {
+	t.Helper()
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.URL.Path != "/bucket/"+key:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, "<Error><Code>NoSuchKey</Code></Error>")
+		case r.Header.Get("Range") != "":
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			fmt.Fprint(w, "<Error><Code>InvalidRange</Code></Error>")
+		default:
+			w.Header().Set("Content-Length", "0")
+		}
+	}))
+	t.Cleanup(server.Close)
+	s3, err := objectstore.NewS3(objectstore.S3Config{Endpoint: server.URL, Bucket: "bucket", Region: "us-east-1", MaxObjectBytes: 1024, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s3
+}
+
+// A window imported from a JSON v2 catalog can reference an empty data pack.
+func TestObjectCheckAcceptsAnEmptyObject(t *testing.T) {
+	const empty, absent = "tenants/1:2/attempts/empty/x.pack", "tenants/1:2/attempts/absent/x.pack"
+	ctx := context.Background()
+	local, err := objectstore.NewLocal(t.TempDir(), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if err := local.Put(ctx, empty, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range map[string]objectstore.BlobStore{"local": local, "s3": emptyObjectS3(t, empty)} {
+		var o objectCheck
+		if err := o.checkObject(ctx, store, empty, 0); err != nil || o.objects != 1 || o.missing != 0 {
+			t.Fatalf("%s: existing empty object: %+v %v", name, o, err)
+		}
+		if err := o.checkObject(ctx, store, absent, 0); err != nil || o.objects != 2 || o.missing != 1 {
+			t.Fatalf("%s: missing empty object: %+v %v", name, o, err)
+		}
 	}
 }
 
@@ -260,9 +382,10 @@ func TestCatalogRestoreCheckSkipsWindowsPastColdRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// At now the boundary is the end of window 1.
+	// The boundary is the end of window 1 until the last millisecond of the
+	// hour, although window 2 is then older than the retention, too.
 	boundary := c.CoverageStart + 2*hourMS
-	now := time.UnixMilli(boundary + hourMS).Add(480 * time.Hour)
+	now := time.UnixMilli(boundary + 2*hourMS - 1).Add(480 * time.Hour)
 	check := func(name string) error {
 		s, err := catalog.RestoreSQLiteChecked(context.Background(), backup, filepath.Join(filepath.Dir(dir), name), name, func(ctx context.Context, s *catalog.SQLite) error {
 			return checkRestoredObjects(ctx, loaded, s, now)
