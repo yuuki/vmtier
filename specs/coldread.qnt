@@ -110,7 +110,7 @@ module coldread {
   // pack of the same bounds that holds its samples and added ones (ADR 0023).
   const BACKFILL: bool
   // Select fails when the windows it read leave a part of the query's range
-  // inside a stream's [start, coverage) uncovered (ADR 0036).
+  // inside a stream's [start, coverage) uncovered (ADR 0037).
   const CHECK_COVERAGE: bool
   // Bound of the window rows lost or shortened outside vmtier. With 0 the
   // catalog is what the TLA+ model checks (CatalogContiguous).
@@ -1020,7 +1020,7 @@ module coldread_no_checksum {
 
 // A window row is lost or shortened outside vmtier while the coverage stays.
 // CatalogContiguous does not hold here; a query over the damage must fail
-// instead of returning less (ADR 0036). The second run of the query meets the
+// instead of returning less (ADR 0037). The second run of the query meets the
 // cache that the first one filled. Two ticks reach the deadline but not the
 // minimum age of garbage collection, which coldread_compact_impl covers.
 module coldread_damaged_catalog {
@@ -1046,7 +1046,7 @@ module coldread_damaged_catalog_streams {
   ).*
 }
 
-// The code before ADR 0036: Select returns the windows that it found.
+// The code before ADR 0037: Select returns the windows that it found.
 module coldread_damaged_catalog_unchecked {
   import coldread(
     CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,

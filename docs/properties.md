@@ -164,7 +164,7 @@ A plan holds every window of its range between the start and the coverage end th
 - Checked by: `model-checking`, `unit-test`
 - Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`
 - Assumes: A-CAT-1
-- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0036). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code.
+- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code.
 
 ### S-READ-3 SuccessFresh
 

@@ -1,4 +1,4 @@
-# ADR 0036: A selection requires windows for the whole committed coverage
+# ADR 0037: A selection requires windows for the whole committed coverage
 
 ## Status
 
@@ -52,8 +52,10 @@ run in normal service. `verify` skipped the range.
   that does not need the damaged range still succeeds.
 - `plan` cannot print a plan over the damaged range; its error names the stream
   and the first missing time. `status` still works.
-- A compaction pass that reaches the damaged range fails, also for the streams
-  after it, as for other invalid stored windows. Archiving continues.
+- A compaction pass searches all streams for candidates before it compacts. A
+  search that reaches the damaged range fails, and the pass then compacts
+  nothing in any stream, as for other invalid stored windows. Archiving
+  continues. The failed pass counts in `vmtier_compaction_failed_passes_total`.
 - The check looks for missing ranges only. A row whose bounds changed without
   leaving a gap is the subject of the publication digest and of the comparison
   of each pack index with its window.

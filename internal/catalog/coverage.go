@@ -12,7 +12,7 @@ import (
 // overlap the selection in start order, to cover the selection inside the
 // stream's committed range [start_ms,end_ms) of the same snapshot. A window
 // row that is lost or shortened while the coverage stays would otherwise make
-// a query return less without an error (ADR 0036). A window without packs
+// a query return less without an error (ADR 0037). A window without packs
 // covers its range. The range outside the committed one is not required: it
 // lies before the stream's origin or retained start, or is not archived yet.
 func (p *planReader) checkCoverage(sourceID string, windows []selectedWindow) error {
