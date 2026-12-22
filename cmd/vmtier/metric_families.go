@@ -179,9 +179,9 @@ var metricFamilies = map[string]metricFamily{
 	// OTLP export (otlp.go).
 	"vmtier_otlp_enabled":                        {gauge, "1 when otlp_metrics is configured, else 0."},
 	"vmtier_otlp_exports_total":                  {counter, "OTLP metric exports that this process started."},
-	"vmtier_otlp_failed_exports_total":           {counter, "OTLP metric exports that failed and were dropped."},
-	"vmtier_otlp_rejected_data_points_total":     {counter, "Data points that the OTLP receiver rejected in a partial success."},
-	"vmtier_otlp_last_success_timestamp_seconds": {gauge, "Unix time of the last OTLP export that the receiver accepted; zero before one."},
+	"vmtier_otlp_failed_exports_total":           {counter, "OTLP metric exports that failed and were dropped, without exports that the shutdown canceled."},
+	"vmtier_otlp_rejected_data_points_total":     {counter, "Data points that the OTLP receiver reported as rejected."},
+	"vmtier_otlp_last_success_timestamp_seconds": {gauge, "Unix time of the last OTLP export that the receiver accepted, completely or in part; zero before one."},
 
 	// Coverage and readiness (serve.go).
 	"vmtier_stream_coverage_end_ms":            {gauge, "End of the contiguous coverage in milliseconds, by tenant and source."},

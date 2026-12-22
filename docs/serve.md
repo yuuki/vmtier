@@ -468,11 +468,10 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_compaction_last_success_timestamp_seconds`, `vmtier_compaction_window_seconds` | Last compaction pass without an error (zero before one) and configured `service.compaction_window` |
 | `vmtier_catalog_retired_windows`, `vmtier_stream_coverage_start_ms{tenant,source}` | Base windows retired over the catalog's lifetime, and each stream's retained start |
 | `vmtier_stream_committed_object_bytes{tenant,source,kind}`, `vmtier_stream_windows{tenant,source}`, `vmtier_stream_packs{tenant,source}` | Committed objects per stream, with the catalog totals in [capacity accounting](operations.md#service-capacity-and-failure-accounting); omitted when the catalog cannot be read |
-
 | `vmtier_otlp_enabled` | 1 when `otlp_metrics` is configured |
-| `vmtier_otlp_exports_total`, `vmtier_otlp_failed_exports_total` | [OTLP exports](#otlp-export) that this process started, and exports that failed and were dropped |
-| `vmtier_otlp_rejected_data_points_total` | Data points that the receiver rejected in a partial success |
-| `vmtier_otlp_last_success_timestamp_seconds` | Last export that the receiver accepted; zero before one |
+| `vmtier_otlp_exports_total`, `vmtier_otlp_failed_exports_total` | [OTLP exports](#otlp-export) that this process started, and exports that failed and were dropped, without exports that the shutdown canceled |
+| `vmtier_otlp_rejected_data_points_total` | Data points that the receiver reported as rejected |
+| `vmtier_otlp_last_success_timestamp_seconds` | Last export that the receiver accepted, completely or in part; zero before one |
 
 Counters reset on process restart; persisted coverage does not. Keep these HTTP and
 RPC endpoints on a trusted network with suitable access controls/TLS termination.
@@ -501,28 +500,29 @@ stays available either way. Add the section to the full configuration:
 
 | Field | Meaning and constraints |
 | --- | --- |
-| `endpoint` | Required `http` or `https` URL of the OTLP/HTTP receiver. An empty path or `/` becomes `/v1/metrics`; another path is used as it is. User information, a query and a fragment are refused. gRPC is not supported. |
+| `endpoint` | Required `http` or `https` URL of the OTLP/HTTP receiver. An empty path or `/` becomes `/v1/metrics`; another path is used as it is. User information, a query and a fragment are refused. Do not put a token in the path: the log of a failed export shows the URL. Use `https` when `headers_env` holds a secret and the receiver is not on this host. gRPC is not supported. |
 | `interval` | Time between exports; default `60s`, from `1s` to `24h`. |
-| `timeout` | Bound of one export: the wait for the scrape turn, the catalog reads, the connection and the answer. Default `10s` or the interval if shorter; from `100ms` to the interval. |
+| `timeout` | Bound of one export: the wait for the scrape turn, the catalog reads, the connection and the answer. The wait and the reads may use half of it. Default `10s` or the interval if shorter; from `100ms` to the interval. |
 | `compression` | `gzip` (default) or `none`. |
-| `headers_env` | Map from an HTTP header name to the name of the environment variable that holds its value, for example an `Authorization` token. Startup fails when a variable is unset or empty; the error names the variable, not the value. There is no field for a literal header value. |
+| `headers_env` | Map from an HTTP header name to the name of the environment variable that holds its value, for example an `Authorization` token. Startup fails when a variable is unset or empty or its value has a control character; the error names the variable, not the value. There is no field for a literal header value, and `User-Agent` and the content headers cannot be set. |
 | `ca_file`, `cert_file`, `key_file` | PEM files for an `https` endpoint: a CA bundle that replaces the system roots, and a client certificate and key (both or neither) for mutual TLS. TLS 1.2 is the minimum. Startup fails when a file cannot be read. |
 | `resource_attributes` | Up to 32 string attributes added to the resource. `service.name` (default `vmtier`) and `service.instance.id` (default: a random UUID for each start) can be replaced; `service.version` and `vmtier.catalog.id` are set by vmtier. |
 
 Each export renders one scrape: the metric names, help, labels and values are
 those of `/metrics`. Counters are monotonic sums and histograms have explicit
 buckets, both cumulative from the start of the process; gauges are gauges.
-Labels become attributes. An export takes the turn of the scrapes, so it reads
+Labels become attributes. Metrics in `_seconds` and `_bytes` have a unit. An export takes the turn of the scrapes, so it reads
 the catalog like one scrape, once per interval.
 
 The exporter never queues or retries. A failed export (receiver down, a status
-other than 2xx, or the timeout) is counted in `vmtier_otlp_failed_exports_total`
+other than 2xx, an HTML page as the answer, every data point rejected, or the timeout) is counted in `vmtier_otlp_failed_exports_total`
 and dropped; the next export carries the cumulative totals again. A `429` or
 `503` answer with `Retry-After` in seconds delays the next export, for at most
-one hour. Failures are logged at most once a minute. The exporter connects
-directly: it ignores `HTTP_PROXY`/`HTTPS_PROXY` and follows no redirect. Queries
-and archive work do not wait for it. At shutdown it sends one last export, after
-the archive work has stopped and before the catalog closes. With the
+one hour. At most one warning a minute is logged. The exporter connects
+directly with HTTP/1.1: it ignores `HTTP_PROXY`/`HTTPS_PROXY` and follows no redirect. Queries
+and archive work do not wait for it. A shutdown cancels an export in
+progress. One last export follows after the archive work and both listeners have
+stopped and before the catalog closes; it adds at most 5 seconds to the shutdown. With the
 [systemd unit](../examples/systemd/vmtier.service), put the header variables in
 `vmtier.env`.
 

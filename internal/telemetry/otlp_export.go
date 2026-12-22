@@ -33,7 +33,9 @@ type ExporterConfig struct {
 }
 
 // Exporter sends ExportMetricsServiceRequest messages over OTLP/HTTP with
-// binary protobuf. It follows no redirect, ignores proxy variables and reads
+// binary protobuf. It uses HTTP/1.1, where a request that times out also
+// closes its connection: an HTTP/2 connection that went silent would stay in
+// use and fail every later export. It follows no redirect, ignores proxy variables and reads
 // at most 64 KiB of an answer. It does not retry: the caller sends the next
 // cumulative state at its next interval.
 type Exporter struct {
@@ -55,6 +57,8 @@ func (e *ExportError) Error() string { return fmt.Sprintf("OTLP receiver answere
 
 // NewExporter returns an exporter for cfg.
 func NewExporter(cfg ExporterConfig) *Exporter {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -65,7 +69,7 @@ func NewExporter(cfg ExporterConfig) *Exporter {
 		MaxConnsPerHost:       1,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
-		ForceAttemptHTTP2:     true,
+		Protocols:             protocols,
 		DisableCompression:    true,
 	}
 	client := &http.Client{
@@ -129,7 +133,17 @@ func (e *Exporter) Export(ctx context.Context, message []byte) (ExportResult, er
 	if len(answer) > maxResponseBytes {
 		return ExportResult{}, errors.New("OTLP answer is larger than 64 KiB")
 	}
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	return parseAnswer(resp.Header.Get("Content-Type"), answer)
+}
+
+// parseAnswer reads the body of a 2xx answer. Only protobuf can hold a
+// partial success; receivers also answer with no body or with another type.
+func parseAnswer(contentType string, answer []byte) (ExportResult, error) {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if mediaType == "text/html" {
+		// A login or error page of another server, not a receiver.
+		return ExportResult{}, errors.New("OTLP endpoint answered with an HTML page")
+	}
 	if len(answer) == 0 || mediaType != "application/x-protobuf" {
 		return ExportResult{}, nil
 	}

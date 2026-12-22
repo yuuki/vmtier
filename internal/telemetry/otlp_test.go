@@ -2,13 +2,17 @@ package telemetry
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,7 +126,8 @@ func TestEncodeMetricsGroupsSamplesAndUnescapesLabels(t *testing.T) {
 	if file, _ := otlptest.Attr(x.Points[0].Attributes, "file"); file != "a\"b\\c\nd" {
 		t.Fatalf("label value %q", file)
 	}
-	if got.Metrics[1].Unit != "ms" || got.Metrics[2].Unit != "s" || got.Metrics[2].Kind != "sum" {
+	// A name in _ms has no unit: a receiver would append _milliseconds to it.
+	if got.Metrics[1].Unit != "" || got.Metrics[2].Unit != "s" || got.Metrics[2].Kind != "sum" {
 		t.Fatalf("units or kinds %+v", got.Metrics)
 	}
 }
@@ -229,6 +234,10 @@ func TestExporterFailures(t *testing.T) {
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(make([]byte, maxResponseBytes+1))
 			return
+		case "/html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html>login</html>"))
+			return
 		case "/redirect":
 			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 			return
@@ -266,7 +275,11 @@ func TestExporterFailures(t *testing.T) {
 	if _, err := export("/large"); err == nil {
 		t.Error("an answer over 64 KiB was accepted")
 	}
-	started := time.Now()
+	var started time.Time
+	if _, err := export("/html"); err == nil {
+		t.Error("an HTML page was accepted as an answer")
+	}
+	started = time.Now()
 	if _, err := export("/slow"); !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 5*time.Second {
 		t.Errorf("slow receiver: %v after %s", err, time.Since(started))
 	}
@@ -277,5 +290,53 @@ func TestExporterFailures(t *testing.T) {
 	defer e.Close()
 	if _, err := e.Export(context.Background(), nil); err == nil {
 		t.Error("a closed receiver accepted the export")
+	}
+}
+
+// A request that times out closes its connection, so that a connection that
+// went silent fails one export only. HTTP/2 would keep it in use.
+func TestExporterLeavesASilentConnection(t *testing.T) {
+	var mu sync.Mutex
+	var remotes, protocols []string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		remotes, protocols = append(remotes, r.RemoteAddr), append(protocols, r.Proto)
+		first := len(remotes) == 1
+		mu.Unlock()
+		if first {
+			<-r.Context().Done()
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	e := NewExporter(ExporterConfig{Endpoint: server.URL, TLS: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}})
+	defer e.Close()
+	export := func(timeout time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, err := e.Export(ctx, []byte("x"))
+		return err
+	}
+	if err := export(300 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("silent connection: %v", err)
+	}
+	if err := export(5 * time.Second); err != nil {
+		t.Fatalf("export after a silent connection: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(remotes) != 2 || remotes[0] == remotes[1] || protocols[0] != "HTTP/1.1" || protocols[1] != "HTTP/1.1" {
+		t.Fatalf("connections %v, protocols %v", remotes, protocols)
+	}
+}
+
+func TestExporterIgnoresProxyVariables(t *testing.T) {
+	e := NewExporter(ExporterConfig{Endpoint: "http://collector.example:4318"})
+	if transport, ok := e.client.Transport.(*http.Transport); !ok || transport.Proxy != nil {
+		t.Fatal("the exporter uses a proxy")
 	}
 }

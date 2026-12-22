@@ -149,6 +149,11 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 		}
 		defer reader.Disk.Close()
 	}
+	// Deferred calls run in reverse order: the last OTLP export runs after the
+	// archive worker and both listeners have stopped, so that it holds the
+	// final counters and delays no client, and before the catalog closes.
+	stopExport := func() {}
+	defer func() { cancel(); stopExport() }()
 	api := gateway.NewWithContext(ctx, serviceBackend{ctx, reader}, c.GatewayLimits())
 	rpc, err := newRPCServer(rpcAddr, api)
 	if err != nil {
@@ -176,15 +181,11 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	}()
 	webDone := make(chan error, 1)
 	go func() { webDone <- web.Serve(ln) }()
-	// The exporter stops after the archive worker has stopped (deferred
-	// calls run in reverse order) and before the catalog closes, so its last
-	// export holds the final counters.
-	stopExport := export.start(ctx, mux.renderMetrics, &stats.otlp)
-	defer stopExport()
 	newArchiver, err := archiveWorkers(c, blobs, stats)
 	if err != nil {
 		return err
 	}
+	stopExport = export.start(ctx, mux.renderMetrics, &stats.otlp)
 	archiveDone := startServiceArchiver(ctx, db, newArchiver, c, stats)
 	defer func() { cancel(); <-archiveDone }()
 	slog.Info("service started", "catalog_type", c.Catalog.Type, "catalog_id", c.Catalog.ID, "rpc", rpcAddr, "http", ln.Addr().String())

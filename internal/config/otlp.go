@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,7 +52,7 @@ var (
 	httpHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
 	attributeKey   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,127}$`)
 	// The exporter sets these headers itself, or net/http owns them.
-	reservedOTLPHeaders = map[string]bool{"Content-Type": true, "Content-Encoding": true, "Content-Length": true, "Host": true, "Transfer-Encoding": true, "Connection": true, "Te": true, "Trailer": true, "Upgrade": true}
+	reservedOTLPHeaders = map[string]bool{"Content-Type": true, "Content-Encoding": true, "Content-Length": true, "Host": true, "Transfer-Encoding": true, "Connection": true, "Te": true, "Trailer": true, "Upgrade": true, "User-Agent": true}
 	// vmtier sets these resource attributes from the build and the catalog.
 	reservedOTLPAttributes = map[string]bool{"service.version": true, "vmtier.catalog.id": true}
 )
@@ -149,6 +150,11 @@ func otlpEndpoint(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.Opaque != "" {
 		return "", errors.New(message)
 	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("otlp_metrics.endpoint must have a port between 1 and 65535")
+		}
+	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path, u.RawPath = "/v1/metrics", ""
 	}
@@ -181,8 +187,8 @@ func (e OTLPExport) Headers() (http.Header, error) {
 		if strings.TrimSpace(value) == "" {
 			return nil, fmt.Errorf("OTLP header %s: environment variable %s is unset or empty", name, env)
 		}
-		if strings.ContainsAny(value, "\r\n\x00") {
-			return nil, fmt.Errorf("OTLP header %s: environment variable %s holds a line break or NUL", name, env)
+		if strings.ContainsFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			return nil, fmt.Errorf("OTLP header %s: environment variable %s holds a line break or another control character", name, env)
 		}
 		out.Set(name, value)
 	}

@@ -39,8 +39,9 @@ sample lines of `/metrics`, and the two copies could drift.
   cannot exist on one path and not on the other.
 - **Mapping.**
   - The metric name is the Prometheus name, unchanged (`vmtier_archive_passes_total`),
-    so that dashboards and alerts work for both paths. The description is the
-    HELP line.
+    so that dashboards and alerts work for both paths, also behind a receiver
+    that writes Prometheus names and appends the word of a missing unit. The
+    description is the HELP line.
   - `counter` is a monotonic Sum and `histogram` is a Histogram with explicit
     bounds, both with cumulative temporality and the process start as the start
     time: a restart is a reset, as it is for Prometheus. `gauge` is a Gauge.
@@ -49,8 +50,10 @@ sample lines of `/metrics`, and the two copies could drift.
     `_sum` and `_count` give the sum and the count.
   - Labels become string attributes; `le` is not an attribute.
   - Values are doubles (`as_double`), as in the text format.
-  - The unit comes from the name: `_seconds` is `s`, `_bytes` is `By`, `_ms`
-    is `ms` (before `_total`); other metrics have no unit.
+  - The unit comes from the name: `_seconds` is `s` and `_bytes` is `By`
+    (before `_total`); other metrics have no unit. A name in `_ms` has none
+    either: with the unit `ms`, such a receiver would rename
+    `vmtier_coverage_end_ms` to `vmtier_coverage_end_ms_milliseconds`.
   - All data points of one export have the same time, the time of the render.
 - **Resource.** `service.name` (default `vmtier`), `service.version` (the build
   version that `vmtier_build_info` reports), `service.instance.id` (a random
@@ -62,18 +65,22 @@ sample lines of `/metrics`, and the two copies could drift.
   export; without it nothing is exported and no connection is made. Its keys:
   - `endpoint`: required, an `http` or `https` URL. An empty path or `/`
     becomes `/v1/metrics`; another path is used as it is. User information,
-    a query and a fragment are refused, so that no credential can be in the
-    configuration file.
+    a query and a fragment are refused, because they are usual places for a
+    credential. A secret in the path is not detected, and the log of a failed
+    export shows the URL. An `http` endpoint receives the headers in clear text.
   - `interval`: default `60s`, from `1s` to `24h`.
   - `timeout`: default `10s` or the interval if shorter, from `100ms` to the
     interval. It bounds the whole export: the wait for the scrape turn, the
-    render, the connection and the answer.
+    render, the connection and the answer. The wait and the render may use
+    half of it, so that a catalog that does not answer still leaves time to
+    send the metrics that report it (`vmtier_ready 0`).
   - `compression`: `gzip` (default) or `none`.
   - `headers_env`: a map from an HTTP header name to the name of an
     environment variable that holds its value, for example
     `{"Authorization": "VMTIER_OTLP_AUTHORIZATION"}`. Values are read at startup;
-    an unset or empty variable stops startup with the variable name, never the
-    value. There is no key for literal header values: secrets stay out of the
+    an unset or empty variable, or a value with a control character, stops
+    startup with the variable name, never the value. Headers that the exporter
+    or `net/http` sets, `User-Agent` included, are refused. There is no key for literal header values: secrets stay out of the
     configuration file, as with `catalog.dsn_env`.
   - `ca_file`, `cert_file`, `key_file`: PEM files for an `https` endpoint: a
     CA bundle that replaces the system roots, and a client certificate and key
@@ -83,23 +90,31 @@ sample lines of `/metrics`, and the two copies could drift.
   The standard `OTEL_EXPORTER_OTLP_*` environment variables are not read: the
   configuration file is the only place that turns the export on.
 - **Failure behaviour.** One goroutine exports at the interval; it never runs
-  two exports at once. An export that fails (no scrape turn within the timeout,
-  a connection error, a status other than 2xx, or the timeout) is dropped and
-  not retried. Nothing is queued, so memory holds at most one rendered request.
+  two exports at once. An export that fails (no scrape turn in time, a
+  connection error, a status other than 2xx, an HTML page as the answer, the
+  rejection of every data point, a panic, or the timeout) is dropped and not
+  retried. The exporter recovers a panic, because outside an HTTP handler it
+  would end the process. Nothing is queued, so memory holds at most one rendered request.
   Cumulative temporality makes a dropped export lose only resolution: the next
   export carries the totals. A `429` or `503` answer with a `Retry-After` in
   seconds delays the next export, for at most one hour. The exporter follows no
   redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY`, like the source requests. It
-  reads at most 64 KiB of an answer. It logs a failure at most once a minute
-  and logs the recovery. Queries, archive passes, compaction and garbage
+  reads at most 64 KiB of an answer. It logs at most one warning a
+  minute, and the recovery after a logged failure. It uses HTTP/1.1 also over
+  TLS: a request that times out then closes its connection, while an HTTP/2
+  connection that went silent would stay in use and fail the later exports.
+  With one request at a time, HTTP/2 has no advantage here. Queries, archive passes, compaction and garbage
   collection do not wait for the exporter; it shares only the scrape turn,
   which a scrape holds for at most five seconds.
 - **Partial success.** When the answer reports rejected data points, vmtier
-  counts them and logs the message of the receiver (at most once a minute).
-- **Shutdown.** After a signal, and after the archive worker has stopped, an
-  export in progress ends (within its timeout), and then the exporter sends one
-  last export, bounded by the timeout and by 5 seconds, before the catalog
-  closes. A `Retry-After` delay that has not ended skips the last export.
+  counts them. It logs the message of the receiver, also when the receiver
+  rejected nothing.
+- **Shutdown.** A signal cancels an export in progress, which does not count as
+  failed, and no other periodic export starts. After the archive worker and
+  both listeners have stopped, and before the catalog closes, the exporter sends
+  one last export, bounded by the timeout and by 5 seconds. The export
+  therefore adds at most 5 seconds to a shutdown, for every `interval` and
+  `timeout`, and these seconds do not keep a listener open. A `Retry-After` delay that has not ended skips the last export.
 - **Own metrics.** `vmtier_otlp_enabled`, `vmtier_otlp_exports_total`,
   `vmtier_otlp_failed_exports_total`, `vmtier_otlp_rejected_data_points_total`
   and `vmtier_otlp_last_success_timestamp_seconds` show the export on both

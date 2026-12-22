@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -18,10 +19,11 @@ import (
 	"github.com/yuuki/vmtier/internal/telemetry"
 )
 
-// otlpFinalTimeout bounds the last export at shutdown.
+// otlpFinalTimeout bounds the last export at shutdown, and with it the time
+// that the export adds to a shutdown.
 const otlpFinalTimeout = 5 * time.Second
 
-// otlpLogEvery is the shortest time between two logged export failures.
+// otlpLogEvery is the shortest time between two logged export warnings.
 const otlpLogEvery = time.Minute
 
 // otlpStats counts the OTLP exports of this process (ADR 0036).
@@ -46,13 +48,15 @@ type otlpExport struct {
 	exporter          *telemetry.Exporter
 	resource          telemetry.Resource
 	interval, timeout time.Duration
+	finalTimeout      time.Duration
 
-	// Used only by the export goroutine.
+	// Used by the export goroutine, and after its end by the last export.
 	render  func(context.Context) ([]byte, error)
 	stats   *otlpStats
 	retryAt time.Time
-	failing bool
 	lastLog time.Time
+	// loggedFailure means that the log has a failure without its recovery.
+	loggedFailure bool
 }
 
 // configuredOTLPExport builds the exporter of the otlp_metrics section. It
@@ -79,6 +83,8 @@ func configuredOTLPExport(c *config.Config) (*otlpExport, error) {
 		resource: otlpResource(settings.ResourceAttributes, build.Version, c.Catalog.ID),
 		interval: settings.Interval,
 		timeout:  settings.Timeout,
+
+		finalTimeout: otlpFinalTimeout,
 	}, nil
 }
 
@@ -147,17 +153,18 @@ func otlpFamily(sample string) (string, telemetry.Family) {
 	return name, telemetry.Family{Kind: family.kind, Help: family.help}
 }
 
-// start runs the export loop in its own goroutine. The loop does not stop
-// with ctx: the returned function stops it, after one last export, and waits
-// for it. The caller defers that function so that the last export runs while
-// the catalog is still open. A nil x starts nothing.
+// start runs the export loop in its own goroutine until ctx ends, which also
+// cancels an export in progress. The returned function ends the loop, waits
+// for it and then sends one last export, so it takes at most otlpFinalTimeout
+// against a receiver that never answers. The caller calls it while the catalog
+// is still open. A nil x starts nothing.
 func (x *otlpExport) start(ctx context.Context, render func(context.Context) ([]byte, error), stats *otlpStats) func() {
 	if x == nil {
 		return func() {}
 	}
 	x.render, x.stats = render, stats
 	stats.enabled.Store(true)
-	loop, stop := context.WithCancel(context.WithoutCancel(ctx))
+	loop, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -167,33 +174,36 @@ func (x *otlpExport) start(ctx context.Context, render func(context.Context) ([]
 	return func() {
 		stop()
 		<-done
+		defer x.exporter.Close()
+		final, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(x.timeout, x.finalTimeout))
+		defer cancel()
+		x.exportOnce(final)
 	}
 }
 
 func (x *otlpExport) run(ctx context.Context) {
-	defer x.exporter.Close()
 	ticker := time.NewTicker(x.interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(x.timeout, otlpFinalTimeout))
-			x.exportOnce(final)
-			cancel()
 			return
 		case <-ticker.C:
-			// Stop does not cancel an export in progress: it ends within its
-			// timeout, and the last export follows it.
-			export, cancel := context.WithTimeout(context.WithoutCancel(ctx), x.timeout)
+			// Both cases can be ready: start no export after the end of ctx.
+			if ctx.Err() != nil {
+				return
+			}
+			export, cancel := context.WithTimeout(ctx, x.timeout)
 			x.exportOnce(export)
 			cancel()
 		}
 	}
 }
 
-// exportOnce renders one scrape and sends it. A failure is counted, logged
-// at most once a minute and dropped: the next export carries the cumulative
-// values again.
+// exportOnce renders one scrape and sends it. A failure is counted and
+// dropped: the next export carries the cumulative values again. An export
+// that the shutdown canceled is not a failure, because the last export
+// follows it.
 func (x *otlpExport) exportOnce(ctx context.Context) {
 	if time.Now().Before(x.retryAt) {
 		return
@@ -203,41 +213,75 @@ func (x *otlpExport) exportOnce(ctx context.Context) {
 	if result.RetryAfter > 0 {
 		x.retryAt = time.Now().Add(result.RetryAfter)
 	}
+	if result.Rejected > 0 {
+		x.stats.rejected.Add(uint64(result.Rejected))
+	}
 	if err != nil {
-		x.stats.failed.Add(1)
-		if !x.failing || time.Since(x.lastLog) >= otlpLogEvery {
-			slog.Warn("OTLP metrics export failed", "error", err, "retry_after", result.RetryAfter.String())
-			x.lastLog = time.Now()
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
 		}
-		x.failing = true
+		x.stats.failed.Add(1)
+		if x.mayLog() {
+			slog.Warn("OTLP metrics export failed", "error", err, "retry_after", result.RetryAfter.String(), "message", receiverMessage(result))
+			x.loggedFailure = true
+		}
 		return
 	}
 	x.stats.lastSuccess.Store(time.Now().Unix())
-	if x.failing {
+	if x.loggedFailure {
 		slog.Info("OTLP metrics export recovered")
-		x.failing = false
+		x.loggedFailure = false
 	}
-	if result.Rejected > 0 {
-		x.stats.rejected.Add(uint64(result.Rejected))
-		if time.Since(x.lastLog) >= otlpLogEvery {
-			message := result.Message
-			if len(message) > 256 {
-				message = message[:256]
-			}
-			slog.Warn("OTLP receiver rejected data points", "rejected", result.Rejected, "message", message)
-			x.lastLog = time.Now()
-		}
+	if (result.Rejected > 0 || result.Message != "") && x.mayLog() {
+		slog.Warn("OTLP receiver answered with a warning", "rejected", result.Rejected, "message", receiverMessage(result))
 	}
 }
 
-func (x *otlpExport) send(ctx context.Context) (telemetry.ExportResult, error) {
-	text, err := x.render(ctx)
-	if err != nil {
-		return telemetry.ExportResult{}, err
+// mayLog reports whether a warning may be logged now: at most one in
+// otlpLogEvery.
+func (x *otlpExport) mayLog() bool {
+	if !x.lastLog.IsZero() && time.Since(x.lastLog) < otlpLogEvery {
+		return false
 	}
-	message, _, err := telemetry.EncodeMetrics(nil, text, otlpFamily, x.resource, processStart, time.Now())
-	if err != nil {
-		return telemetry.ExportResult{}, err
+	x.lastLog = time.Now()
+	return true
+}
+
+// receiverMessage bounds the text of a receiver for the log.
+func receiverMessage(result telemetry.ExportResult) string {
+	message := result.Message
+	if len(message) > 256 {
+		message = message[:256]
 	}
-	return x.exporter.Export(ctx, message)
+	return strings.ToValidUTF8(message, "")
+}
+
+// send renders and sends one export. A panic becomes its error: it runs
+// outside an HTTP handler, where net/http would not recover it, and a metrics
+// defect must not end the queries and the archiver.
+func (x *otlpExport) send(ctx context.Context) (result telemetry.ExportResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("OTLP export panicked: %v", p)
+		}
+	}()
+	// The render may use half of the time: when the catalog does not answer,
+	// the metrics that report it (vmtier_ready 0) still reach the receiver.
+	render, cancel := ctx, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		render, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+	}
+	text, err := x.render(render)
+	cancel()
+	if err != nil {
+		return result, err
+	}
+	message, points, err := telemetry.EncodeMetrics(nil, text, otlpFamily, x.resource, processStart, time.Now())
+	if err != nil {
+		return result, err
+	}
+	if result, err = x.exporter.Export(ctx, message); err == nil && result.Rejected >= int64(points) && points > 0 {
+		err = fmt.Errorf("OTLP receiver rejected all %d data points", points)
+	}
+	return result, err
 }

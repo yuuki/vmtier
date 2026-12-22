@@ -60,6 +60,9 @@ func TestOTLPMetricsRejectsInvalidSettings(t *testing.T) {
 		"short timeout":        {Endpoint: "http://c:4318", Timeout: "50ms"},
 		"compression":          {Endpoint: "http://c:4318", Compression: "zstd"},
 		"reserved header":      {Endpoint: "http://c:4318", HeadersEnv: map[string]string{"content-type": "X"}},
+		"user agent":           {Endpoint: "http://c:4318", HeadersEnv: map[string]string{"user-agent": "X"}},
+		"port too large":       {Endpoint: "http://c:99999"},
+		"port zero":            {Endpoint: "http://c:0"},
 		"bad header":           {Endpoint: "http://c:4318", HeadersEnv: map[string]string{"Bad Header": "X"}},
 		"duplicate header":     {Endpoint: "http://c:4318", HeadersEnv: map[string]string{"x-key": "A", "X-Key": "B"}},
 		"bad variable":         {Endpoint: "http://c:4318", HeadersEnv: map[string]string{"Authorization": "1BAD"}},
@@ -91,9 +94,11 @@ func TestOTLPHeadersComeFromTheEnvironment(t *testing.T) {
 	if _, err := e.Headers(); err == nil || !strings.Contains(err.Error(), "VMTIER_TEST_OTLP_AUTH") {
 		t.Fatalf("unset variable: %v", err)
 	}
-	t.Setenv("VMTIER_TEST_OTLP_AUTH", "Bearer s3cret\nInjected: x")
-	if _, err := e.Headers(); err == nil || strings.Contains(err.Error(), "s3cret") {
-		t.Fatalf("line break: %v", err)
+	for _, value := range []string{"Bearer s3cret\nInjected: x", "Bearer s3cret\x01", "Bearer s3cret\x7f"} {
+		t.Setenv("VMTIER_TEST_OTLP_AUTH", value)
+		if _, err := e.Headers(); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("control character in %q: %v", value, err)
+		}
 	}
 	t.Setenv("VMTIER_TEST_OTLP_AUTH", "Bearer s3cret")
 	h, err := e.Headers()

@@ -228,7 +228,10 @@ func toCount(v float64) uint64 {
 	return uint64(v)
 }
 
-// metricUnit is the UCUM unit that the name of a metric states.
+// metricUnit is the UCUM unit that the name of a metric states. A receiver
+// that writes Prometheus names adds the word of the unit (seconds, bytes) when
+// the name lacks it. A name in _ms therefore gets no unit: "ms" would rename
+// x_ms to x_ms_milliseconds.
 func metricUnit(name string) string {
 	base := strings.TrimSuffix(name, "_total")
 	switch {
@@ -236,8 +239,6 @@ func metricUnit(name string) string {
 		return "s"
 	case strings.HasSuffix(base, "_bytes"):
 		return "By"
-	case strings.HasSuffix(base, "_ms"):
-		return "ms"
 	}
 	return ""
 }
