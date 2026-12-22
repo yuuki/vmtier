@@ -26,6 +26,8 @@ const (
 	defaultCompactionMaxSamples      = 5000000
 	defaultCompactionSpanTimeout     = 2 * time.Minute
 	maxSkippedCompactionEntries      = 4096
+	// maxReportedSearchFailures bounds the errors that one search reports.
+	maxReportedSearchFailures = 8
 )
 
 var errCompactionSampleLimit = errors.New("compaction sample limit exceeded")
@@ -86,9 +88,10 @@ type CompactResult struct {
 // RunPass finds up to MaxSpans eligible contiguous window groups across the
 // catalog's streams, builds and independently verifies compacted format-v1
 // packs, uploads and reads them back, and switches each span atomically. A
-// candidate that fails does not stop the others: the pass goes on and returns
-// the joined errors. It stops at once when ctx ends or the lease is lost
-// (catalog.ErrLeaseLost).
+// candidate that fails, or a stream whose windows cannot be selected, does not
+// stop the others: the pass goes on and returns the joined errors. It stops at
+// once when ctx ends, the lease is lost (catalog.ErrLeaseLost) or the catalog
+// status cannot be read.
 func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 	var out CompactResult
 	repoCompactor, err := c.validate()
@@ -108,11 +111,14 @@ func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 		now = c.now()
 	}
 	candidates, more, err := c.findCandidates(ctx, status, now)
+	var failures []error
 	if err != nil {
-		return out, err
+		if stopsCompaction(ctx, err) {
+			return out, errors.Join(err, ctx.Err())
+		}
+		failures = append(failures, err)
 	}
 	out.More = more
-	var failures []error
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
 			return out, errors.Join(append(failures, err)...)
@@ -130,7 +136,7 @@ func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 }
 
 // stopsCompaction reports whether err ends the whole pass and not only the
-// span that returned it. The timeout of one span does not end ctx.
+// span or the stream that returned it. The timeout of one span does not end ctx.
 func stopsCompaction(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, catalog.ErrLeaseLost)
 }
@@ -260,7 +266,9 @@ func (c *Compactor) markSkipped(key string) {
 // findCandidates scans streams in batched single-source Select queries for
 // aligned TargetWindow buckets containing >= 2 windows older than MinAge. It
 // starts at c.resume and wraps around, so it visits every bucket once unless
-// it finds more than MaxSpans candidates before.
+// it finds more than MaxSpans candidates before. A stream that fails keeps the
+// candidates found before its failure, and the search goes on with the next
+// stream: the error then comes together with the candidates.
 func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, now time.Time) ([]compactionCandidate, bool, error) {
 	maxSpans, maxInputBytes, _, _ := c.bounds()
 	contract := status.Contract
@@ -270,10 +278,18 @@ func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, n
 	if len(status.Coverage) == 0 {
 		return nil, false, nil
 	}
+	var failures []error
+	failed := 0
+	joined := func() error {
+		if failed > len(failures) {
+			return errors.Join(append(failures, fmt.Errorf("and %d more failed selections", failed-len(failures)))...)
+		}
+		return errors.Join(failures...)
+	}
 	first, resumeMS := c.resumeIn(status.Coverage)
 	for i := range len(status.Coverage) + 1 {
 		if err := ctx.Err(); err != nil {
-			return nil, false, err
+			return nil, false, errors.Join(joined(), err)
 		}
 		// The first stream comes twice: from the resume time on, and at the
 		// end the part before it.
@@ -286,13 +302,19 @@ func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, n
 		}
 		more, err := c.findStreamCandidates(ctx, contract, stream, starts, now, targetMS, maxSpans, maxInputBytes, &out)
 		if err != nil {
-			return nil, false, err
+			err = fmt.Errorf("select windows of tenant %s source %s: %w", stream.Tenant, stream.SourceID, err)
+			if stopsCompaction(ctx, err) {
+				return nil, false, errors.Join(joined(), err)
+			}
+			if failed++; len(failures) < maxReportedSearchFailures {
+				failures = append(failures, err)
+			}
 		}
 		if more {
-			return out, true, nil
+			return out, true, joined()
 		}
 	}
-	return out, false, nil
+	return out, false, joined()
 }
 
 // timeRange is the half-open range [from, to) in milliseconds.

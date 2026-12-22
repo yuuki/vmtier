@@ -15,12 +15,25 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-// failingCompactRepo fails the commits that fail selects, before they reach
+// failingCompactRepo fails the commits that fail chooses, before they reach
 // the catalog, and records every commit that the compactor asks for.
 type failingCompactRepo struct {
 	*catalog.SQLite
 	fail    func(catalog.Compaction) error
 	commits []string
+	// failSelect fails the selections that it chooses; selects counts all.
+	failSelect func(catalog.Selection) error
+	selects    int
+}
+
+func (r *failingCompactRepo) Select(ctx context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
+	r.selects++
+	if r.failSelect != nil {
+		if err := r.failSelect(sel); err != nil {
+			return catalog.QueryPlan{}, err
+		}
+	}
+	return r.SQLite.Select(ctx, sel)
 }
 
 func (r *failingCompactRepo) CompactWindows(ctx context.Context, comp catalog.Compaction) (uint64, error) {
@@ -340,5 +353,86 @@ func TestCompactorStopsOnCancelButNotOnSpanTimeout(t *testing.T) {
 	_, err := f.compactor(repo, 0).RunPass(ctx)
 	if !errors.Is(err, context.Canceled) || len(repo.commits) != 2 {
 		t.Fatalf("commits %v, err=%v, want a stop at the second span", repo.commits, err)
+	}
+}
+
+// Damaged catalog rows of one stream make its selection fail. The pass
+// reports that and compacts the other streams, before and behind it.
+func TestCompactorContinuesAfterFailedSelect(t *testing.T) {
+	ctx := context.Background()
+	f := newCompactFailureFixture(t, 1, 1, 6)
+	damaged := errors.New("damaged stream")
+	repo := &failingCompactRepo{SQLite: f.db, failSelect: func(s catalog.Selection) error {
+		if s.Tenant == "2:0" {
+			return damaged
+		}
+		return nil
+	}}
+	comp := f.compactor(repo, 0)
+	res, err := comp.RunPass(ctx)
+	if !errors.Is(err, damaged) || !strings.Contains(err.Error(), "tenant 2:0 source hot") {
+		t.Fatalf("err=%v, want the error of the damaged stream", err)
+	}
+	if res.Spans != 4 || !res.More || len(f.windows(t, "1:0")) != 1 {
+		t.Fatalf("result: %+v, want 4 spans of the healthy streams and more", res)
+	}
+	if res, err = comp.RunPass(ctx); !errors.Is(err, damaged) || res.Spans != 3 || res.More {
+		t.Fatalf("second pass: %+v %v, want the rest and the error", res, err)
+	}
+	// The stream is tried again when its rows are repaired.
+	repo.failSelect = nil
+	if res, err = comp.RunPass(ctx); err != nil || res.Spans != 1 || len(f.windows(t, "2:0")) != 1 {
+		t.Fatalf("after the repair: %+v %v", res, err)
+	}
+}
+
+// A lost lease and a canceled context end the search at once, and nothing
+// that it found before is compacted.
+func TestCompactorSearchStopsOnLeaseLossAndCancel(t *testing.T) {
+	for _, want := range []error{catalog.ErrLeaseLost, context.Canceled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			f := newCompactFailureFixture(t, 1, 1, 1, 1)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			damaged := errors.New("damaged stream")
+			repo := &failingCompactRepo{SQLite: f.db, failSelect: func(s catalog.Selection) error {
+				switch {
+				case s.Tenant == "1:0":
+					return nil
+				case s.Tenant == "2:0":
+					return damaged
+				case errors.Is(want, context.Canceled):
+					cancel()
+					return errors.New("connection closed")
+				}
+				return fmt.Errorf("select: %w", want)
+			}}
+			res, err := f.compactor(repo, 0).RunPass(ctx)
+			if !errors.Is(err, want) || !errors.Is(err, damaged) {
+				t.Fatalf("err=%v, want %v and the failure before it", err, want)
+			}
+			if repo.selects != 3 || len(repo.commits) != 0 || res.Spans != 0 {
+				t.Fatalf("selects=%d commits=%v: the pass went on", repo.selects, repo.commits)
+			}
+		})
+	}
+}
+
+// When the catalog fails for every stream, the pass ends with a bounded
+// report that still counts every stream.
+func TestCompactorBoundsSearchErrors(t *testing.T) {
+	buckets := make([]int, 11)
+	for i := range buckets {
+		buckets[i] = 1
+	}
+	f := newCompactFailureFixture(t, buckets...)
+	down := errors.New("catalog down")
+	repo := &failingCompactRepo{SQLite: f.db, failSelect: func(catalog.Selection) error { return down }}
+	res, err := f.compactor(repo, 0).RunPass(context.Background())
+	if !errors.Is(err, down) || res.Spans != 0 || res.More || repo.selects != 11 {
+		t.Fatalf("result %+v, selects=%d, err=%v", res, repo.selects, err)
+	}
+	if got := strings.Count(err.Error(), down.Error()); got != 8 || !strings.Contains(err.Error(), "3 more") {
+		t.Fatalf("%d errors reported, want 8 and the number of the others: %v", got, err)
 	}
 }
