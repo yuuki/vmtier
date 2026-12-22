@@ -1162,7 +1162,12 @@ behavior. They cannot detect a missing reload in the Go pass.
   windows, catalog upgrade, backup, restore and migration.** The model has
   none of them.
 - **Parts of compaction.** A pass compacts one span (`MaxSpans: 1`), so the
-  loop over several spans and its `More` result never run. The subdivision
+  loop over several spans and its `More` result never run. Every pass has a
+  new compactor, so the position from which later passes of one compactor
+  search is not on the path: such a pass can take a bucket that is not the
+  first, and select the same stream twice, which the model does not allow.
+  `internal/archive/compact_search_test.go` and `compact_failure_test.go` in
+  the same directory test the position (issue #141). The subdivision
   of a span at the sample limit, the skip list, `MinAge` (every window is old
   enough), the input size limit and empty source windows are not on the
   path. The compaction window is two base windows.

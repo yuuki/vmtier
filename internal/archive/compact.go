@@ -26,6 +26,8 @@ const (
 	defaultCompactionMaxSamples      = 5000000
 	defaultCompactionSpanTimeout     = 2 * time.Minute
 	maxSkippedCompactionEntries      = 4096
+	// maxReportedSearchFailures bounds the errors that one search reports.
+	maxReportedSearchFailures = 8
 )
 
 var errCompactionSampleLimit = errors.New("compaction sample limit exceeded")
@@ -57,6 +59,18 @@ type Compactor struct {
 
 	mu      sync.Mutex
 	skipped map[string]struct{}
+	// resume is where the next pass starts its search for candidates.
+	resume compactionPosition
+}
+
+// compactionPosition is a point in the order in which passes take candidates:
+// the coverage order of the streams, then time. Each pass starts behind the
+// last candidate that the previous one tried and wraps around, so candidates
+// that fail every time cannot keep MaxSpans from reaching the others, and
+// each of them is tried again in the next round. The zero value is the start.
+type compactionPosition struct {
+	tenant, sourceID string
+	ms               int64
 }
 
 // CompactResult summarizes one bounded compaction pass. More reports that
@@ -73,7 +87,11 @@ type CompactResult struct {
 
 // RunPass finds up to MaxSpans eligible contiguous window groups across the
 // catalog's streams, builds and independently verifies compacted format-v1
-// packs, uploads and reads them back, and switches each span atomically.
+// packs, uploads and reads them back, and switches each span atomically. A
+// candidate that fails, or a stream whose windows cannot be selected, does not
+// stop the others: the pass goes on and returns the joined errors. It stops at
+// once when ctx ends, the lease is lost (catalog.ErrLeaseLost) or the catalog
+// status cannot be read.
 func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 	var out CompactResult
 	repoCompactor, err := c.validate()
@@ -92,20 +110,57 @@ func (c *Compactor) RunPass(ctx context.Context) (CompactResult, error) {
 	if c.now != nil {
 		now = c.now()
 	}
-	candidates, more, err := c.findCandidates(ctx, status, now)
+	candidates, more, next, err := c.findCandidates(ctx, status, now)
+	var failures []error
 	if err != nil {
-		return out, err
+		if stopsCompaction(ctx, err) {
+			return out, errors.Join(err, ctx.Err())
+		}
+		failures = append(failures, err)
 	}
 	out.More = more
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return out, errors.Join(append(failures, err)...)
 		}
-		if err := c.compactCandidate(ctx, repoCompactor, status.Contract, cand, &out); err != nil {
-			return out, err
+		err := c.compactCandidate(ctx, repoCompactor, status.Contract, cand, &out)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("compact tenant %s source %s span [%d,%d): %w", cand.tenant, cand.sourceID, cand.start, cand.end, err))
+			if stopsCompaction(ctx, err) {
+				return out, errors.Join(append(failures, ctx.Err())...)
+			}
+		}
+		c.setResume(compactionPosition{tenant: cand.tenant, sourceID: cand.sourceID, ms: cand.end})
+	}
+	if next != nil {
+		c.setResume(*next)
+	}
+	return out, errors.Join(failures...)
+}
+
+// stopsCompaction reports whether err ends the whole pass and not only the
+// span or the stream that returned it. The timeout of one span does not end ctx.
+func stopsCompaction(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, catalog.ErrLeaseLost)
+}
+
+func (c *Compactor) setResume(p compactionPosition) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.resume = p
+}
+
+// resumeIn returns the stream and the time at which the search starts. A
+// stream that the catalog no longer has gives the start of the order.
+func (c *Compactor) resumeIn(streams []catalog.StreamCoverage) (stream int, ms int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, s := range streams {
+		if s.Tenant == c.resume.tenant && s.SourceID == c.resume.sourceID {
+			return i, c.resume.ms
 		}
 	}
-	return out, nil
+	return 0, math.MinInt64
 }
 
 func (c *Compactor) validate() (catalog.Compactor, error) {
@@ -212,29 +267,74 @@ func (c *Compactor) markSkipped(key string) {
 }
 
 // findCandidates scans streams in batched single-source Select queries for
-// aligned TargetWindow buckets containing >= 2 windows older than MinAge.
-func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, now time.Time) ([]compactionCandidate, bool, error) {
-	maxSpans, maxInputBytes, _, _ := c.bounds()
+// aligned TargetWindow buckets containing >= 2 windows older than MinAge. It
+// starts at c.resume and wraps around, so it visits every bucket once unless
+// it finds more than MaxSpans candidates before. A stream that fails keeps the
+// candidates found before its failure, and the search goes on with the next
+// stream: the error then comes together with the candidates. When the failed
+// streams took SpanTimeout in all, the search ends, because archiving waits for
+// it; next is then the stream behind the last failed one, where the next pass
+// must start so that the streams behind it get their turn.
+func (c *Compactor) findCandidates(ctx context.Context, status catalog.Status, now time.Time) (candidates []compactionCandidate, more bool, next *compactionPosition, err error) {
+	maxSpans, maxInputBytes, _, maxFailedTime := c.bounds()
 	contract := status.Contract
 	targetMS := c.TargetWindow.Milliseconds()
 
 	var out []compactionCandidate
-	for _, stream := range status.Coverage {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
+	if len(status.Coverage) == 0 {
+		return nil, false, nil, nil
+	}
+	var failures []error
+	failed := 0
+	var failedTime time.Duration
+	joined := func() error {
+		if failed > len(failures) {
+			return errors.Join(append(failures, fmt.Errorf("and %d more failed selections", failed-len(failures)))...)
 		}
-		more, err := c.findStreamCandidates(ctx, contract, stream, now, targetMS, maxSpans, maxInputBytes, &out)
+		return errors.Join(failures...)
+	}
+	first, resumeMS := c.resumeIn(status.Coverage)
+	for i := range len(status.Coverage) + 1 {
+		if err := ctx.Err(); err != nil {
+			return nil, false, nil, errors.Join(joined(), err)
+		}
+		// The first stream comes twice: from the resume time on, and at the
+		// end the part before it.
+		stream := status.Coverage[(first+i)%len(status.Coverage)]
+		starts := timeRange{math.MinInt64, math.MaxInt64}
+		if i == 0 {
+			starts.from = resumeMS
+		} else if i == len(status.Coverage) {
+			starts.to = resumeMS
+		}
+		started := time.Now()
+		more, err := c.findStreamCandidates(ctx, contract, stream, starts, now, targetMS, maxSpans, maxInputBytes, &out)
 		if err != nil {
-			return nil, false, err
+			err = fmt.Errorf("select windows of tenant %s source %s: %w", stream.Tenant, stream.SourceID, err)
+			if stopsCompaction(ctx, err) {
+				return nil, false, nil, errors.Join(joined(), err)
+			}
+			if failed++; len(failures) < maxReportedSearchFailures {
+				failures = append(failures, err)
+			}
+			if failedTime += time.Since(started); failedTime >= maxFailedTime {
+				behind := status.Coverage[(first+i+1)%len(status.Coverage)]
+				return out, false, &compactionPosition{tenant: behind.Tenant, sourceID: behind.SourceID, ms: math.MinInt64}, joined()
+			}
 		}
 		if more {
-			return out, true, nil
+			return out, true, nil, joined()
 		}
 	}
-	return out, false, nil
+	return out, false, nil, joined()
 }
 
-func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.Contract, stream catalog.StreamCoverage, now time.Time, targetMS int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) (bool, error) {
+// timeRange is the half-open range [from, to) in milliseconds.
+type timeRange struct{ from, to int64 }
+
+// findStreamCandidates adds the candidates of one stream whose start lies in
+// starts.
+func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.Contract, stream catalog.StreamCoverage, starts timeRange, now time.Time, targetMS int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) (bool, error) {
 	eligibleEnd := stream.End
 	if c.MinAge > 0 {
 		cutoff := ((now.UnixMilli() - c.MinAge.Milliseconds()) / contract.WindowMS) * contract.WindowMS
@@ -242,7 +342,7 @@ func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.C
 			eligibleEnd = cutoff
 		}
 	}
-	if eligibleEnd <= stream.Start {
+	if eligibleEnd <= stream.Start || starts.from >= eligibleEnd || starts.to <= stream.Start {
 		return false, nil
 	}
 	firstBucket := contract.CoverageStart + ((stream.Start-contract.CoverageStart)/targetMS)*targetMS
@@ -250,19 +350,30 @@ func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.C
 	if lastCompleteEnd <= firstBucket {
 		return false, nil
 	}
+	// The buckets that starts cuts are read whole, because their windows decide
+	// how the bucket is divided into candidates.
+	if starts.from > firstBucket {
+		firstBucket += ((starts.from - firstBucket) / targetMS) * targetMS
+	}
+	searchEnd := lastCompleteEnd
+	if starts.to < lastCompleteEnd {
+		searchEnd = min(lastCompleteEnd, firstBucket+((starts.to-firstBucket+targetMS-1)/targetMS)*targetMS)
+	}
 	chunkBuckets := max(int64(1), (512*contract.WindowMS)/targetMS)
 	chunkMS := chunkBuckets * targetMS
 
-	for cursor := firstBucket; cursor < lastCompleteEnd; {
+	for cursor := firstBucket; cursor < searchEnd; {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		hi := min(lastCompleteEnd, cursor+chunkMS)
-		wins, nextCursor, err := c.selectStreamRange(ctx, stream.Tenant, stream.SourceID, max(cursor, stream.Start), hi, contract.WindowMS, targetMS)
+		// A cursor inside a bucket, behind a cut of selectStreamRange, first
+		// reads the rest of that bucket.
+		hi := min(searchEnd, bucketEnd(contract, cursor, targetMS)+chunkMS-targetMS)
+		wins, nextCursor, err := c.selectStreamRange(ctx, contract, stream.Tenant, stream.SourceID, max(cursor, stream.Start), hi, targetMS)
 		if err != nil {
 			return false, err
 		}
-		more := c.collectBucketCandidates(contract, stream, wins, targetMS, lastCompleteEnd, maxSpans, maxInputBytes, out)
+		more := c.collectBucketCandidates(contract, stream, starts, wins, targetMS, lastCompleteEnd, maxSpans, maxInputBytes, out)
 		if more {
 			return true, nil
 		}
@@ -271,9 +382,19 @@ func (c *Compactor) findStreamCandidates(ctx context.Context, contract catalog.C
 	return false, nil
 }
 
+// bucketEnd returns the end of the TargetWindow bucket that holds ms, which is
+// not before the coverage start.
+func bucketEnd(contract catalog.Contract, ms, targetMS int64) int64 {
+	return contract.CoverageStart + ((ms-contract.CoverageStart)/targetMS+1)*targetMS
+}
+
 // selectStreamRange queries a single stream's windows in [lo, hi), halving the
-// queried range if a dense interval hits CatalogPlan limits.
-func (c *Compactor) selectStreamRange(ctx context.Context, tenant, sourceID string, lo, hi, windowMS, targetMS int64) ([]catalog.Window, int64, error) {
+// queried range if a dense interval hits CatalogPlan limits. It cuts between
+// buckets, and inside a bucket only when lo and hi lie in the same one. The
+// cuts inside a bucket then do not depend on where the search started, so
+// every search divides the bucket into the same candidates.
+func (c *Compactor) selectStreamRange(ctx context.Context, contract catalog.Contract, tenant, sourceID string, lo, hi, targetMS int64) ([]catalog.Window, int64, error) {
+	windowMS := contract.WindowMS
 	for {
 		plan, err := c.Catalog.Select(ctx, catalog.Selection{
 			Tenant:       tenant,
@@ -290,24 +411,16 @@ func (c *Compactor) selectStreamRange(ctx context.Context, tenant, sourceID stri
 		if querylimit.Reason(err) != querylimit.CatalogPlan || hi-lo <= windowMS {
 			return nil, lo, err
 		}
-		span := hi - lo
-		if span > targetMS {
-			half := ((span / 2) / targetMS) * targetMS
-			if half < targetMS {
-				half = targetMS
-			}
-			hi = lo + half
+		half := lo + (hi-lo)/2
+		if firstEnd := bucketEnd(contract, lo, targetMS); hi > firstEnd {
+			hi = max(firstEnd, bucketEnd(contract, half, targetMS)-targetMS)
 		} else {
-			half := ((span / 2) / windowMS) * windowMS
-			if half < windowMS {
-				half = windowMS
-			}
-			hi = lo + half
+			hi = lo + max(windowMS, (half-lo)/windowMS*windowMS)
 		}
 	}
 }
 
-func (c *Compactor) collectBucketCandidates(contract catalog.Contract, stream catalog.StreamCoverage, wins []catalog.Window, targetMS, lastCompleteEnd int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) bool {
+func (c *Compactor) collectBucketCandidates(contract catalog.Contract, stream catalog.StreamCoverage, starts timeRange, wins []catalog.Window, targetMS, lastCompleteEnd int64, maxSpans int, maxInputBytes int64, out *[]compactionCandidate) bool {
 	if len(wins) == 0 {
 		return false
 	}
@@ -320,7 +433,7 @@ func (c *Compactor) collectBucketCandidates(contract catalog.Contract, stream ca
 			return false
 		}
 		for _, g := range partitionCandidateGroups(stream.Tenant, stream.SourceID, bucketWins, maxInputBytes) {
-			if c.isSkipped(candidateSkipKey(contract, g)) {
+			if g.start < starts.from || g.start >= starts.to || c.isSkipped(candidateSkipKey(contract, g)) {
 				continue
 			}
 			if len(*out) >= maxSpans {
@@ -422,8 +535,12 @@ func (c *Compactor) compactCandidate(ctx context.Context, repoCompactor catalog.
 		end:      cand.windows[mid-1].End,
 		windows:  cand.windows[:mid],
 	}
-	if err := c.compactCandidate(ctx, repoCompactor, contract, left, out); err != nil {
-		return err
+	// A failure in the left half does not stop the right one, but a timeout
+	// does: each half has its own, so a store that hangs would cost one for
+	// every half.
+	failure := c.compactCandidate(ctx, repoCompactor, contract, left, out)
+	if failure != nil && (stopsCompaction(ctx, failure) || errors.Is(failure, context.DeadlineExceeded)) {
+		return failure
 	}
 	if len(cand.windows)-mid >= 2 {
 		right := compactionCandidate{
@@ -433,9 +550,10 @@ func (c *Compactor) compactCandidate(ctx context.Context, repoCompactor catalog.
 			end:      cand.windows[len(cand.windows)-1].End,
 			windows:  cand.windows[mid:],
 		}
-		if err := c.compactCandidate(ctx, repoCompactor, contract, right, out); err != nil {
-			return err
-		}
+		failure = errors.Join(failure, c.compactCandidate(ctx, repoCompactor, contract, right, out))
+	}
+	if failure != nil {
+		return failure
 	}
 	if out.Spans == beforeSpans {
 		c.markSkipped(candidateSkipKey(contract, cand))

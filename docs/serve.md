@@ -309,6 +309,18 @@ On SQLite, stop `serve` before running `vmtier compact` (it takes the directory
 lock). On PostgreSQL, `vmtier compact` runs online by acquiring and renewing the
 fenced archiver lease.
 
+A span that fails does not stop the others, and a stream whose catalog rows
+cannot be selected does not stop the other streams. The pass goes on, logs the
+errors at its end and counts as failed. Only shutdown, the loss of the archiver
+lease and a catalog whose status cannot be read end a pass at once. Each pass in
+`serve` starts behind the last span that the previous pass tried and wraps
+around, so spans that fail every time delay the others but do not block them,
+and every failed span is tried again. After a failed pass, the next one waits
+for `service.compaction_interval`, also when more spans are left. Each `vmtier
+compact` run starts from the first span: if `-max-spans` or more spans at the
+start fail, repair them or raise `-max-spans` (up to 1024) to reach the spans
+behind them.
+
 Each compacted span is built from native VictoriaMetrics decimal samples without
 lossy float round-tripping, recorded in `pending_objects` before upload, uploaded
 over the shared S3 budget, read back and byte-compared, independently decoded and

@@ -122,6 +122,47 @@ func TestCompactingWorkerIntervalBacklogAndMetrics(t *testing.T) {
 	}
 }
 
+// A pass that failed waits for the interval even while a backlog remains, so
+// that a span that fails every time cannot make compaction run without a
+// pause. The error counts although other spans of the pass were compacted.
+func TestCompactingWorkerWaitsAfterFailureWithBacklog(t *testing.T) {
+	ctx := context.Background()
+	var stats compactionStats
+	failed := errors.Join(errors.New("broken span"), errors.New("another"))
+	comp := &stubCompactionRunner{
+		results: []archive.CompactResult{{Spans: 1, More: true}, {More: true}, {More: true}},
+		errs:    []error{failed, failed, failed},
+	}
+	w := &compactingWorker{nextWorker: &stubArchiveRunner{}, compactor: comp, interval: time.Hour, stats: &stats}
+	for i := range 3 {
+		before := time.Now()
+		if _, err := w.RunPass(ctx, before); err != nil {
+			t.Fatal(err)
+		}
+		if w.next.Before(before.Add(time.Hour)) {
+			t.Fatalf("pass %d: the next one is due at %s, less than an interval later", i, w.next)
+		}
+		// Without the interval, a second pass does nothing.
+		if _, err := w.RunPass(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if comp.calls != i+1 || stats.failures.Load() != uint64(i+1) || stats.lastSuccess.Load() != 0 {
+			t.Fatalf("pass %d: calls=%d failures=%d last success=%d", i, comp.calls, stats.failures.Load(), stats.lastSuccess.Load())
+		}
+		w.next = time.Time{} // The interval elapses.
+	}
+	if stats.spans.Load() != 1 {
+		t.Fatalf("spans=%d, want the one of the failed pass", stats.spans.Load())
+	}
+
+	// A lease loss that is joined with other errors still ends the leadership.
+	comp = &stubCompactionRunner{errs: []error{errors.Join(errors.New("broken span"), catalog.ErrLeaseLost)}}
+	w = &compactingWorker{nextWorker: &stubArchiveRunner{}, compactor: comp, interval: time.Hour, stats: &stats}
+	if _, err := w.RunPass(ctx, time.Now()); !errors.Is(err, catalog.ErrLeaseLost) {
+		t.Fatalf("err=%v, want the lost lease", err)
+	}
+}
+
 func TestRunCompactCLIOnSQLiteEmptyWindows(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
