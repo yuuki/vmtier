@@ -11,6 +11,33 @@
  },
  "steps": [
   {
+   "name": "gcClaim",
+   "outcome": "lost",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {},
+    "order": [],
+    "arch": {
+     "1": "AIdle",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "archLoad",
    "who": 1,
    "outcome": "ok",
@@ -113,44 +140,6 @@
    }
   },
   {
-   "name": "archLoad",
-   "who": 2,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData",
-     "2": "ALoaded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
@@ -175,7 +164,7 @@
     ],
     "arch": {
      "1": "APutIndex",
-     "2": "ALoaded"
+     "2": "AIdle"
     },
     "gc": {
      "pc": "GIdle"
@@ -192,6 +181,45 @@
   {
    "name": "archGetData",
    "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AGotData",
+     "2": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -268,51 +296,6 @@
    }
   },
   {
-   "name": "archRecord",
-   "who": 2,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AGotIndex",
-     "2": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archPublish",
    "who": 1,
    "outcome": "ok",
@@ -332,19 +315,11 @@
      "1": "Good",
      "2": "Good"
     },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle",
-     "2": "ARecorded"
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -371,15 +346,9 @@
     },
     "ledger": {
      "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
+     "2": "Retired"
     },
     "order": [
-     [
-      3,
-      4
-     ],
      [
       1,
       2
@@ -387,7 +356,7 @@
     ],
     "arch": {
      "1": "AIdle",
-     "2": "ARecorded"
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -402,7 +371,8 @@
    }
   },
   {
-   "name": "gcClaim",
+   "name": "archRecord",
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 1,
@@ -421,12 +391,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
+     ],
+     [
+      3,
+      4
      ]
     ],
     "arch": {
@@ -434,7 +404,7 @@
      "2": "ARecorded"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -467,12 +437,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
+     ],
+     [
+      3,
+      4
      ]
     ],
     "arch": {
@@ -480,7 +450,7 @@
      "2": "APutData"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -514,12 +484,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
+     ],
+     [
+      3,
+      4
      ]
     ],
     "arch": {
@@ -527,7 +497,7 @@
      "2": "APutIndex"
     },
     "gc": {
-     "pc": "GForget"
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -561,104 +531,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
-     ]
-    ],
-    "arch": {
-     "1": "AIdle",
-     "2": "AGotData"
-    },
-    "gc": {
-     "pc": "GForget"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 1,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
+     ],
      [
       3,
       4
-     ],
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AIdle",
-     "2": "AGotData"
-    },
-    "gc": {
-     "pc": "GDefer"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "gcDefer",
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 1,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good",
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Retired",
-     "2": "Retired",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ],
-     [
-      1,
-      2
      ]
     ],
     "arch": {
@@ -700,12 +578,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
+     ],
+     [
+      3,
+      4
      ]
     ],
     "arch": {
@@ -747,12 +625,12 @@
     },
     "order": [
      [
-      3,
-      4
-     ],
-     [
       1,
       2
+     ],
+     [
+      3,
+      4
      ]
     ],
     "arch": {

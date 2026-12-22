@@ -244,6 +244,7 @@
   {
    "name": "gcClaim",
    "outcome": "ok",
+   "upto": 3,
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -253,8 +254,8 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Deleting",
+     "4": "Deleting"
     },
     "order": [
      [
@@ -266,79 +267,8 @@
      "1": "APutData"
     },
     "gc": {
-     "pc": "GForget"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "gcForget",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "4": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GDefer"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "gcDefer",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "4": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GIdle"
+     "pc": "GDeleting",
+     "next": 3
     },
     "comp": {
      "pc": "RIdle"
@@ -362,8 +292,8 @@
      "4": "Good"
     },
     "ledger": {
-     "3": "Pending",
-     "4": "Pending"
+     "3": "Deleting",
+     "4": "Deleting"
     },
     "order": [
      [
@@ -375,7 +305,8 @@
      "1": "AIdle"
     },
     "gc": {
-     "pc": "GIdle"
+     "pc": "GDeleting",
+     "next": 3
     },
     "comp": {
      "pc": "RIdle"

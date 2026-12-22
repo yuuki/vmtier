@@ -13,43 +13,6 @@
  "steps": [
   {
    "name": "leaseAcquire",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "leaseAcquire",
    "who": 2,
    "outcome": "ok",
    "state": {
@@ -75,56 +38,19 @@
     },
     "late": [],
     "lease": {
-     "owner": 1,
+     "owner": 2,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "leaseAcquire",
-   "who": 2,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
+     "1": 0,
+     "2": 1
     }
    }
   },
   {
    "name": "archLoad",
-   "who": 1,
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -135,8 +61,8 @@
     "ledger": {},
     "order": [],
     "arch": {
-     "1": "ALoaded",
-     "2": "AIdle"
+     "1": "AIdle",
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -149,19 +75,19 @@
     },
     "late": [],
     "lease": {
-     "owner": 1,
+     "owner": 2,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 1,
-     "2": 0
+     "1": 0,
+     "2": 1
     }
    }
   },
   {
    "name": "archRecord",
-   "who": 1,
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -180,8 +106,8 @@
      ]
     ],
     "arch": {
-     "1": "ARecorded",
-     "2": "AIdle"
+     "1": "AIdle",
+     "2": "ARecorded"
     },
     "gc": {
      "pc": "GIdle"
@@ -194,19 +120,64 @@
     },
     "late": [],
     "lease": {
-     "owner": 1,
+     "owner": 2,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 1,
-     "2": 0
+     "1": 0,
+     "2": 1
+    }
+   }
+  },
+  {
+   "name": "leaseRenew",
+   "who": 2,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {},
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle",
+     "2": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 2,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 0,
+     "2": 1
     }
    }
   },
   {
    "name": "archPutData",
-   "who": 1,
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -226,200 +197,9 @@
       2
      ]
     ],
-    "arch": {
-     "1": "APutData",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "archPutIndex",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutIndex",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "archGetData",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AGotData",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "archGetIndex",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AGotIndex",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": true
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "archPublish",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
     "arch": {
      "1": "AIdle",
-     "2": "AIdle"
+     "2": "APutData"
     },
     "gc": {
      "pc": "GIdle"
@@ -432,18 +212,209 @@
     },
     "late": [],
     "lease": {
-     "owner": 1,
+     "owner": 2,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 1,
-     "2": 0
+     "1": 0,
+     "2": 1
     }
    }
   },
   {
    "name": "leaseAcquire",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle",
+     "2": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 2,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 0,
+     "2": 1
+    }
+   }
+  },
+  {
+   "name": "archPutIndex",
+   "who": 2,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle",
+     "2": "APutIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 2,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 0,
+     "2": 1
+    }
+   }
+  },
+  {
+   "name": "archGetData",
+   "who": 2,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle",
+     "2": "AGotData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 2,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 0,
+     "2": 1
+    }
+   }
+  },
+  {
+   "name": "archGetIndex",
+   "who": 2,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "1": "Good",
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "AIdle",
+     "2": "AGotIndex"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "lease": {
+     "owner": 2,
+     "token": 1,
+     "live": true
+    },
+    "held": {
+     "1": 0,
+     "2": 1
+    }
+   }
+  },
+  {
+   "name": "archPublish",
    "who": 2,
    "outcome": "ok",
    "state": {
@@ -479,111 +450,19 @@
     },
     "late": [],
     "lease": {
-     "owner": 1,
+     "owner": 2,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "leaseExpire",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": false
-    },
-    "held": {
-     "1": 1,
-     "2": 0
-    }
-   }
-  },
-  {
-   "name": "leaseRenew",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {},
-    "order": [],
-    "arch": {
-     "1": "AIdle",
-     "2": "AIdle"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 1,
-     "token": 1,
-     "live": false
-    },
-    "held": {
-     "1": 1,
-     "2": 0
+     "1": 0,
+     "2": 1
     }
    }
   },
   {
    "name": "leaseRelease",
-   "who": 1,
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 1,
@@ -725,61 +604,6 @@
   {
    "name": "archRecord",
    "who": 2,
-   "outcome": "ok",
-   "state": {
-    "generation": 1,
-    "coverage": 1,
-    "start": 0,
-    "windows": [
-     {
-      "lo": 0,
-      "hi": 1,
-      "att": 1,
-      "fill": []
-     }
-    ],
-    "objects": {
-     "1": "Good",
-     "2": "Good"
-    },
-    "ledger": {
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle",
-     "2": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "lease": {
-     "owner": 2,
-     "token": 2,
-     "live": true
-    },
-    "held": {
-     "1": 0,
-     "2": 2
-    }
-   }
-  },
-  {
-   "name": "leaseAcquire",
-   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 1,
@@ -1003,7 +827,7 @@
    }
   },
   {
-   "name": "archGetIndex",
+   "name": "leaseRenew",
    "who": 2,
    "outcome": "ok",
    "state": {
@@ -1036,7 +860,7 @@
     ],
     "arch": {
      "1": "AIdle",
-     "2": "AGotIndex"
+     "2": "AGotData"
     },
     "gc": {
      "pc": "GIdle"
@@ -1060,8 +884,8 @@
    }
   },
   {
-   "name": "leaseAcquire",
-   "who": 1,
+   "name": "archGetIndex",
+   "who": 2,
    "outcome": "ok",
    "state": {
     "generation": 1,

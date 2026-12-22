@@ -123,8 +123,8 @@
    }
   },
   {
-   "name": "archRecord",
-   "who": 2,
+   "name": "leaseAcquire",
+   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -132,19 +132,11 @@
     "start": 0,
     "windows": [],
     "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle",
-     "2": "ARecorded"
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -175,19 +167,11 @@
     "start": 0,
     "windows": [],
     "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle",
-     "2": "ARecorded"
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"
@@ -220,19 +204,11 @@
     "start": 0,
     "windows": [],
     "objects": {},
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
      "1": "AIdle",
-     "2": "ARecorded"
+     "2": "ALoaded"
     },
     "gc": {
      "pc": "GIdle"

@@ -164,6 +164,8 @@ def lifecycle_state(s: dict, lease: bool = False) -> dict:
         multipart["mpu"] = {str(k): n for k, n in sorted(s["mpu"].items()) if n >= 0}
     if s.get("uploads"):
         multipart["uploads"] = sorted(s["uploads"])
+    # The search positions of the compactors, by process; one at the start is left out.
+    resume = {str(a): p for a, p in sorted(s.get("resume", {}).items()) if p}
     return {
         "generation": s["generation"],
         "coverage": s["coverage"],
@@ -178,6 +180,7 @@ def lifecycle_state(s: dict, lease: bool = False) -> dict:
         "comp": replacer_state(s["comp"]),
         "bf": replacer_state(s["bf"]),
         "late": sorted(s["late"]),
+        **({"resume": resume} if resume else {}),
         **multipart,
         **({"lease": {"owner": s["lease"]["owner"], "token": s["lease"]["token"], "live": s["lease"]["live"]},
             "held": {str(a): t for a, t in sorted(s["held"].items())}} if lease else {}),
@@ -312,6 +315,16 @@ def witness_checks(spec: str) -> list[tuple[str, str]]:
             and c.get("keptTrace", True)]
 
 
+def witness_sampling(spec: str, main: str, definition: str, steps: int, seed: str) -> tuple[int, str]:
+    """The steps of one sampled execution and the seed of the sampling. A
+    situation that needs more calls than the others, or that the sampling
+    rarely reaches, says so in its check ("traceSteps", "traceSeed"). The
+    trace proves its claim whatever the seed: reaches_witness replays it."""
+    checks = json.loads((SPECS / "checks.json").read_text())["checks"]
+    check = next((c for c in checks if (c["spec"], c["main"], c["property"]) == (spec, main, definition)), {})
+    return check.get("traceSteps", steps), check.get("traceSeed", seed)
+
+
 def witness_name(main: str, definition: str) -> str:
     return f"witness-{main}-{definition}"
 
@@ -329,7 +342,8 @@ def witnesses(args) -> int:
         # A seed of its own for each witness, so that the kept traces are
         # different executions and not prefixes of one.
         seed = hex(int(args.seed, 0) + zlib.crc32(witness_name(main, definition).encode()))
-        one = argparse.Namespace(**{**vars(args), "seed": seed}, main=main, witness=definition,
+        steps, seed = witness_sampling(args.spec, main, definition, args.steps, seed)
+        one = argparse.Namespace(**{**vars(args), "seed": seed, "steps": steps}, main=main, witness=definition,
                                  name=witness_name(main, definition), traces=1, invariant="Safety", step=WITNESS_STEP)
         if (status := generate(one)) != 0:
             return status
@@ -391,6 +405,10 @@ def lifecycle_expectation(state: dict) -> str:
     mpu = "".join(f"if (k == {k}) {n} else " for k, n in state.get("mpu", {}).items())
     parts.append(f"KEYS.forall(k => s.mpu.get(k) == ({mpu}-1))")
     parts.append(f"s.uploads == {quint_set(state.get('uploads', []))}")
+    # The search position of every compactor: the Go tests leave out one that
+    # is at the start.
+    resume = "".join(f"if (a == {a}) {p} else " for a, p in state.get("resume", {}).items())
+    parts.append(f"s.resume.keys().forall(a => s.resume.get(a) == ({resume}0))")
     # The lease row and the held tokens, which only a run on a PostgreSQL
     # catalog observes (check_recorded requires them of such a run).
     if "lease" in state:
@@ -593,6 +611,12 @@ def check_recorded(path: pathlib.Path, trace: dict) -> None:
             raise TraceError(f"{path}: step {i}: mpu does not map keys to numbers of parts")
         if not isinstance(uploads, list) or not all(type(k) is int for k in uploads):
             raise TraceError(f"{path}: step {i}: uploads is not a list of keys")
+        resume = state.get("resume", {})
+        if not isinstance(resume, dict) or not all(a.isdigit() and type(p) is int and p > 0 for a, p in resume.items()):
+            raise TraceError(f"{path}: step {i}: resume does not map processes to base windows")
+        # A process that the model does not have would not be compared.
+        if any(a not in (state["arch"] if trace["params"].get("LEASE") == 1 else ("0",)) for a in resume):
+            raise TraceError(f"{path}: step {i}: resume names a process without a compactor")
         if any(str(k) not in state["ledger"] for k in uploads):
             raise TraceError(f"{path}: step {i}: uploads names a key without a ledger record")
         for name in ("comp", "bf"):

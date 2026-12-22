@@ -479,6 +479,39 @@
       }
     },
     {
+      "id": "compact-forgets-position",
+      "class": "a persistence step is left out",
+      "description": "The compactor does not keep its search position after a candidate: every pass takes the first bucket again, so one that fails every time hides the later ones.",
+      "file": "internal/archive/compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\t\tc.setResume(compactionPosition{tenant: cand.tenant, sourceID: cand.sourceID, ms: cand.end})\n",
+          "replace": ""
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "compact-never-wraps",
+      "class": "a loop ends early",
+      "description": "A resumed compaction pass does not search the part of the stream before its position: a bucket whose compaction failed is never tried again.",
+      "file": "internal/archive/compact.go",
+      "model": null,
+      "edits": [
+        {
+          "find": "\tfor i := range len(status.Coverage) + 1 {\n",
+          "replace": "\tfor i := range status.Coverage {\n"
+        }
+      ],
+      "expect": {
+        "mbt": "R-LIFE-1",
+        "dst": "L-REPL-1"
+      }
+    },
+    {
       "id": "compact-misaligned-buckets",
       "class": "a computation is changed",
       "description": "The compactor aligns its buckets on the retained start of the stream instead of the coverage origin: after a retirement it merges windows of two buckets into one span.",

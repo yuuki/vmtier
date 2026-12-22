@@ -56,6 +56,11 @@
    "verdict": "accepted",
    "detail": "canonical"
   },
+  "compact-forgets-position": {
+   "suite": "mbt",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
   "compact-ignores-digests": {
    "suite": "mbt",
    "verdict": "accepted",
@@ -67,6 +72,11 @@
    "detail": "canonical"
   },
   "compact-misaligned-buckets": {
+   "suite": "dst",
+   "verdict": "accepted",
+   "detail": "canonical"
+  },
+  "compact-never-wraps": {
    "suite": "dst",
    "verdict": "accepted",
    "detail": "canonical"

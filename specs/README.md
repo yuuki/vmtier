@@ -91,6 +91,8 @@ that acquire, renew and release the lease, and the moment at which the lease
 expires (`lifecycle_lease`, `lifecycle_lease_compact`). Compaction and
 backfill run in separate small instances (`lifecycle_compact`,
 `lifecycle_compact_two_faults`, `lifecycle_compact_three`,
+`lifecycle_compact_resume` (two buckets: the position from which a compactor's
+next pass searches, and the second `Select` of the part before it),
 `lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
 the main instance keeps its size. `make test-quint` runs each check on a copy
 of the file with the modules of its instance only, and checks the witnesses
@@ -465,7 +467,8 @@ Not verified:
   payload or of more than two parts, a part that S3 accepts after an abort,
   the retries of the S3 client, a multipart upload of the backfiller and a
   multipart compaction with retirement (no instance has them; the simulation
-  does), readers (`coldread`), a compaction pass of several spans, a backfill
+  does), readers (`coldread`), a compaction pass of several spans, the search
+  position of the compactor among several streams, a backfill
   of several stored windows in one run, and the samples of a window other
   than one late sample for each base window. The age that a key must reach
   before a claim is only an order here: `coldread` checks the timing.
