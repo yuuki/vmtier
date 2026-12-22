@@ -303,6 +303,31 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(params.get("MULTIPART"), 1)
         self.assertNotIn("MULTIPART", spectrace.instance_params(REPO / "specs" / "lifecycle.qnt", "lifecycle_impl"))
 
+    def test_search_positions(self):
+        # A position at the start is left out, and the model must have it then.
+        resumed = {"resume": {"#map": [[big(0), big(2)], [big(1), big(0)]]}}
+        steps = spectrace.lifecycle_steps([itf_state(("init", 0, "ok", 0)), itf_state(("compSelect", 0, "slow", 0), **resumed)])
+        state = steps[0]["state"]
+        self.assertEqual(state["resume"], {"0": 2})
+        self.assertIn("s.resume.keys().forall(a => s.resume.get(a) == (if (a == 0) 2 else 0))",
+                      spectrace.lifecycle_expectation(state))
+        plain = self.trace()["steps"][2]["state"]
+        self.assertNotIn("resume", plain)
+        self.assertIn("s.resume.keys().forall(a => s.resume.get(a) == (0))", spectrace.lifecycle_expectation(plain))
+        self.assertEqual(spectrace.lifecycle_action(steps[0]), 'compSelect("slow")')
+        base = {"spec": "lifecycle.qnt", "params": {"NUM_WINDOWS": 4, "BATCH": 4, "TARGET": 2}}
+        step = {"name": "archLoad", "who": 1, "outcome": "ok"}
+        spectrace.check_recorded(pathlib.Path("x.json"), dict(base, steps=[dict(step, state=dict(plain, resume={"0": 2}))]))
+        # A value that is no base window, and a process that the model of a
+        # run without the lease does not have.
+        for bad in ({"0": "s.start"}, {"0": 0}, {"1": 2}, [2]):
+            with self.assertRaises(spectrace.TraceError):
+                spectrace.check_recorded(pathlib.Path("x.json"), dict(base, steps=[dict(step, state=dict(plain, resume=bad))]))
+        # A check can ask for longer samples than the others and name a seed.
+        self.assertEqual(spectrace.witness_sampling("lifecycle.qnt", "lifecycle_compact_resume", "NeverCompactionWrapped", 60, "0x1"),
+                         (80, "0x27b3232"))
+        self.assertEqual(spectrace.witness_sampling("lifecycle.qnt", "lifecycle_compact", "NeverCompacted", 60, "0x1"), (60, "0x1"))
+
     def test_rejection_names_the_step(self):
         trace = self.trace()
         # Quint prints a frame for the initial state and for each step that

@@ -43,13 +43,15 @@
  *   gcDefer       Collector.RunPass: DeferClaimedObjects
  *   gcCrash       the collector's process stops
  *   compLoad      Compactor.RunPass: Repository.Status
- *   compSelect    findCandidates: Repository.Select of the complete buckets
+ *   compSelect    findCandidates: Repository.Select of the complete buckets,
+ *                 from the compactor's search position on; and a second time,
+ *                 of the part before the position (see "The search position")
  *   compGet       loadSourcePack: the read of the next source object (for
  *                 each source window in time order: its index, then its payload)
  *   compRecord, compPutData, compPutIndex, compGetData, compGetIndex
  *                 uploadPackReadBack for the compacted pack, as for an attempt
  *   compCommit    CompactWindows (one transaction)
- *   compCrash     the compactor's process stops
+ *   compCrash     the compactor's process stops, in a pass or between two
  *   lateWrite     an administrator writes a sample to the source for a
  *                 window that is already published (no call of vmtier)
  *   bfLoad        Backfiller.Run: Repository.Status and the range check
@@ -103,8 +105,26 @@
  *   lost     it took effect and returned an error (a lost reply);
  *   torn     a PUT stored wrong bytes and returned success;
  *   partial  a PUT stored wrong bytes and returned an error.
+ *   slow     compSelect only: it had no effect and returned an error, after
+ *            the failed reads of the search had taken Compactor.SpanTimeout.
  * Every outcome but ok counts against MAX_FAULTS. An error ends the attempt or
- * the collector's pass; the next one starts from the catalog.
+ * the collector's pass; the next one starts from the catalog. The exception is
+ * a compSelect of a pass that makes two: the other one can still give a
+ * candidate.
+ *
+ * The search position. A compactor keeps in memory where its next pass starts
+ * to search (Compactor.resume): behind the last candidate that it tried,
+ * whether that one was merged or not, so that a candidate that fails every
+ * time does not keep MaxSpans from reaching the others. A pass reads the part
+ * of the stream from the position on, and then the part before it, unless the
+ * first part held more candidates than MaxSpans (one, here). It thus makes the
+ * second Select when the first found nothing, when it failed, and also when it
+ * found exactly one candidate, because the pass reports whether more are left.
+ * A failed search that took too long ends at once, and the next pass starts at
+ * the stream behind the one that failed: with one stream, at its start. The
+ * position decides only the order of the work: no safety property may depend
+ * on it. It is lost when the process stops, and each lease has a compactor of
+ * its own (archiveWorkers in cmd/vmtier/serve.go), so it goes with the lease.
  *
  * Keys. Attempt a has the index key 2a-1 and the payload key 2a. Every attempt
  * has fresh keys (FRESH_KEYS; the variant lifecycle_reused_keys gives the
@@ -130,11 +150,9 @@
  * streams, readers; the lease together with a collector, Cold retention, a
  * backfill or a process that stops; a compaction pass of several
  * spans (the tests set MaxSpans to 1) and its subdivision at the sample
- * limit; the position that a compactor keeps between its passes (a pass that
- * starts behind it takes a bucket that is not the first, and reads the part
- * of the stream before it in a second Select when it finds nothing behind it
- * or when that read failed; every pass here, as in the tests, is the first of
- * its compactor); a backfill of a range of several stored windows, a backfill whose
+ * limit; the search position among several streams (there is one stream, so a
+ * search that took too long goes back to its start and not to the next
+ * stream); a backfill of a range of several stored windows, a backfill whose
  * source disagrees with a stored sample, and a dry run. A backfill is asked
  * for the bounds of a window that is stored at that moment: a range that
  * cuts a span, or one outside the published range, which the code refuses
@@ -259,8 +277,13 @@ module lifecycle {
   // windows that the pass selected. n: the source objects read so far. att:
   // the attempt of the new pack. adds: the late samples that a backfill adds.
   // who, tok: the archiver whose lease the pass runs under, and its token.
+  // from, wraps, onward: the compactor's search. from: the base window at which
+  // the first Select starts, 0 when one Select covers all buckets. wraps: the
+  // next Select is the second one, of the buckets before `from`; src then
+  // holds what the first found. onward: the search position after the pass,
+  // once it has a candidate.
   type Rep = { pc: RPc, cov: int, st: int, lo: int, hi: int, src: Set[Window], n: int, att: int, adds: Set[int], mp: MPc,
-               who: int, tok: int }
+               who: int, tok: int, from: int, wraps: bool, onward: int }
   // tok: the token of the lease that the pass's view of the catalog carries.
   type Arch = { pc: APc, att: int, idx: int, gen: int, mp: MPc, tok: int }
   // The lease row: its owner (0: none), the last token handed out, and
@@ -293,6 +316,7 @@ module lifecycle {
     strays: Set[int],         // ghost: uploads that landed after their key was claimed
     comp: Rep,
     bf: Rep,
+    resume: int -> int,       // the search position of each process's compactor, 0 at the start (process 0: without the lease)
     late: Set[int],           // the base windows for which the source holds a late sample
     replacements: int,        // ghost: the replacements committed
     lost: Set[int],           // ghost: attempts whose replacement committed and lost its reply
@@ -333,7 +357,8 @@ module lifecycle {
   def idleGc: Gc = { pc: GIdle, todo: Set(), rank: KEYS.mapBy(_ => 0), deleted: Set(), failed: Set(), retired: Set(),
                      uploads: Set(), aborted: Set() }
 
-  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set(), mp: MNo, who: 0, tok: 0 }
+  def idleRep: Rep = { pc: RIdle, cov: 0, st: 0, lo: 0, hi: 0, src: Set(), n: 0, att: 0, adds: Set(), mp: MNo, who: 0, tok: 0,
+                       from: 0, wraps: false, onward: 0 }
 
   def did(name: str, who: int, outcome: str, t: int): Last = { name: name, who: who, outcome: outcome, t: t, lo: 0, hi: 0 }
   def didAt(name: str, lo: int, hi: int, outcome: str): Last = { name: name, who: 0, outcome: outcome, t: 0, lo: lo, hi: hi }
@@ -356,15 +381,26 @@ module lifecycle {
   def stamp(st: State, ks: Set[int]): State =
     { ...st, seq: st.seq + 1, at: st.at.keys().mapBy(k => if (ks.contains(k)) st.seq + 1 else st.at.get(k)) }
 
+  // The buckets of the instance end here: the last of its complete ones.
+  def bucketsEnd: int = (NUM_WINDOWS / TARGET) * TARGET
+
+  // A search position that differs from the start of the order. At or before
+  // the retained start nothing lies before the position, and behind the last
+  // bucket that this instance can complete nothing lies behind it: in both
+  // cases one Select covers every bucket, as from the start.
+  def position(st: State, p: int): int = if (p <= st.start or p >= bucketsEnd) 0 else p
+
   // Only the order of the record times matters. This keeps the times dense:
   // the n-th oldest time is n, and a key without a record has time 0. It
-  // changes no order, and keeps the reachable states few.
+  // changes no order, and keeps the reachable states few. The same for the
+  // search positions that make no difference (position).
   def dense(st: State): State = {
     val recorded = KEYS.filter(k => st.ledger.get(k) != NoRec)
     val times = recorded.map(k => st.at.get(k))
     { ...st,
       seq: times.size(),
-      at: KEYS.mapBy(k => if (recorded.contains(k)) times.filter(u => u <= st.at.get(k)).size() else 0) }
+      at: KEYS.mapBy(k => if (recorded.contains(k)) times.filter(u => u <= st.at.get(k)).size() else 0),
+      resume: st.resume.keys().mapBy(a => position(st, st.resume.get(a))) }
   }
 
   // ---------------------------------------------------------------------------
@@ -440,6 +476,7 @@ module lifecycle {
       strays: Set(),
       comp: idleRep,
       bf: idleRep,
+      resume: ARCHIVERS.union(Set(0)).mapBy(_ => 0),
       late: Set(),
       replacements: 0,
       lost: Set(),
@@ -586,6 +623,8 @@ module lifecycle {
       o == "lost" implies mine,
       s' = stepTo({ ...leaseChanged(charge(s, o), a, if (o != "fail" and mine) { ...s.lease, owner: 0, live: false } else s.lease),
         held: s.held.set(a, 0),
+        // The next lease has a compactor of its own.
+        resume: s.resume.set(a, 0),
         draining: s.draining.exclude(Set(a)) }),
       last' = did("leaseRelease", a, o, 0),
     },
@@ -964,7 +1003,13 @@ module lifecycle {
   // compactor and false for the backfiller.
 
   def rep(st: State, c: bool): Rep = if (c) st.comp else st.bf
-  def setRep(st: State, c: bool, x: Rep): State = if (c) { ...st, comp: x } else { ...st, bf: x }
+  // A pass of the compactor that ends here has tried its candidate: the
+  // search position moves (RunPass: setResume), whether the span was merged or
+  // not. The steps that end a pass otherwise do not use setRep: a search
+  // without a candidate, a lost lease and a crash.
+  def setRep(st: State, c: bool, x: Rep): State =
+    if (not(c)) { ...st, bf: x }
+    else { ...st, comp: x, resume: if (x.pc == RIdle) st.resume.set(st.comp.who, st.comp.onward) else st.resume }
 
   // The source windows of a pass in time order: the number of those before w.
   def before(x: Rep, w: Window): int = x.src.filter(v => v.lo < w.lo).size()
@@ -1058,13 +1103,6 @@ module lifecycle {
     last' = did(name, 0, o, 0),
   }
 
-  action repCrash(c: bool, name: str): bool = all {
-    rep(s, c).pc != RIdle,
-    s.crashes < MAX_CRASHES,
-    s' = stepTo(setRep({ ...s, crashes: s.crashes + 1 }, c, idleRep)),
-    last' = did(name, 0, "ok", 0),
-  }
-
   // The stored windows that start in [lo, hi): the rows that replaceWindows
   // reads.
   def storedIn(st: State, lo: int, hi: int): Set[Window] = st.windows.filter(w => lo <= w.lo and w.lo < hi)
@@ -1110,7 +1148,11 @@ module lifecycle {
     if (LEASE) ARCHIVERS.contains(a) and s.held.get(a) > 0 and not(s.draining.contains(a)) else a == 0,
     allowed(s, o, Set("ok", "fail")),
     s' = stepTo(if (o == "ok" and selectable(s.coverage, s.start))
-           { ...s, comp: { ...idleRep, pc: RLoaded, cov: s.coverage, st: s.start, who: a, tok: if (LEASE) s.held.get(a) else 0 } }
+           { ...s, comp: { ...idleRep, pc: RLoaded, cov: s.coverage, st: s.start, who: a, tok: if (LEASE) s.held.get(a) else 0,
+                           // Behind the last complete bucket there is nothing
+                           // to read: the pass begins with the second part,
+                           // which is then the whole.
+                           from: if (s.resume.get(a) < (s.coverage / TARGET) * TARGET) s.resume.get(a) else 0 } }
          else charge(s, o)),
     last' = did("compLoad", a, o, 0),
   }
@@ -1124,20 +1166,33 @@ module lifecycle {
       (b + 1) * TARGET <= (x.cov / TARGET) * TARGET,
     })
 
+  // The buckets that the pass's next Select covers. The position is the end of
+  // a bucket, so it cuts none.
+  def inPart(x: Rep, b: int): bool = if (x.wraps) b * TARGET < x.from else b * TARGET >= x.from
+
   // Select returns the stored windows. The pass takes the first bucket that
   // holds at least two of them; a bucket that is one span already is left.
+  // After the first of two Selects the pass keeps what it found and makes the
+  // second, unless it knows that more than one bucket is left. A failed Select
+  // leaves the candidate of the other one.
   action compSelect(o: str): bool = all {
     s.comp.pc == RLoaded,
-    allowed(s, o, Set("ok", "fail")),
+    allowed(s, o, Set("ok", "fail", "slow")),
     val x = s.comp
-    val buckets = 0.to(NUM_WINDOWS / TARGET).filter(b => bucketWindows(s, x, b).size() >= 2)
-    val src = buckets.filter(b => buckets.forall(other => b <= other)).map(b => bucketWindows(s, x, b)).flatten()
-    s' = stepTo({ ...charge(s, o), comp:
-           if (o == "ok" and src.size() > 0)
-             { ...x, pc: RSelected, src: src, n: 0,
-               lo: src.fold(NUM_WINDOWS, (m, w) => if (w.lo < m) w.lo else m),
-               hi: src.fold(0, (m, w) => if (w.hi > m) w.hi else m) }
-           else idleRep }),
+    val buckets = if (o == "ok") 0.to(NUM_WINDOWS / TARGET).filter(b => inPart(x, b) and bucketWindows(s, x, b).size() >= 2) else Set()
+    val first = buckets.filter(b => buckets.forall(other => b <= other)).map(b => bucketWindows(s, x, b)).flatten()
+    val src = if (x.src.size() > 0) x.src else first
+    val more = buckets.size() >= (if (x.src.size() > 0) 1 else 2)
+    val hi = src.fold(0, (m, w) => if (w.hi > m) w.hi else m)
+    s' = stepTo(
+           if (x.from > 0 and not(x.wraps) and not(more) and o != "slow")
+             { ...charge(s, o), comp: { ...x, wraps: true, src: src } }
+           else if (src.size() > 0)
+             { ...charge(s, o), comp: { ...x, pc: RSelected, src: src, n: 0,
+               lo: src.fold(NUM_WINDOWS, (m, w) => if (w.lo < m) w.lo else m), hi: hi,
+               onward: if (o == "slow") 0 else hi } }
+           // Nothing to try: the position stays, or a slow search resets it.
+           else { ...charge(s, o), comp: idleRep, resume: if (o == "slow") s.resume.set(x.who, 0) else s.resume }),
     last' = did("compSelect", 0, o, 0),
   }
 
@@ -1152,7 +1207,14 @@ module lifecycle {
   action compMpAbort(o: str): bool = repMp(true, "abort", "compMpAbort", o)
   action compGetData(o: str): bool = repGetData(true, "compGetData", o)
   action compGetIndex(o: str): bool = repGetIndex(true, "compGetIndex", o)
-  action compCrash: bool = repCrash(true, "compCrash")
+  // The process stops, and the search position is lost. Between two passes
+  // the step changes nothing else, so it is a step only when there is one.
+  action compCrash: bool = all {
+    s.comp.pc != RIdle or s.resume.get(s.comp.who) != 0,
+    s.crashes < MAX_CRASHES,
+    s' = stepTo({ ...s, crashes: s.crashes + 1, comp: idleRep, resume: s.resume.set(s.comp.who, 0) }),
+    last' = did("compCrash", 0, "ok", 0),
+  }
 
   // CompactWindows commits when the stored windows of the span are the ones
   // that the pass selected (checkCompactionMatch: the same number of rows,
@@ -1166,13 +1228,16 @@ module lifecycle {
     // The variant compares the bounds only.
     val matched = if (CHECK_DIGESTS) existing == x.src else boundsOf(existing) == boundsOf(x.src)
     val wouldCommit = o != "fail" and matched and canReplace(s, x.att)
-    val commits = wouldCommit and fenceOk(s, FENCE_REPLACEMENT, x.who, x.tok)
+    val leaseOk = fenceOk(s, FENCE_REPLACEMENT, x.who, x.tok)
+    val commits = wouldCommit and leaseOk
     all {
       o == "lost" implies commits,
       val w = { lo: x.lo, hi: x.hi, att: x.att, fill: x.src.map(v => v.fill).flatten() }
       val after = if (commits) noteLost(replaced(committedWith(s, x.who, x.tok), existing, w), x.att, o)
                   else if (wouldCommit) refusedWith(s, x.tok) else s
-      s' = stepTo({ ...charge(after, o), comp: idleRep }),
+      // A lost lease (ErrLeaseLost, which the transaction checks first) stops
+      // the pass before it moves its search position.
+      s' = stepTo(if (o != "fail" and not(leaseOk)) { ...charge(after, o), comp: idleRep } else setRep(charge(after, o), true, idleRep)),
       last' = did("compCommit", 0, o, 0),
     },
   }
@@ -1231,7 +1296,12 @@ module lifecycle {
   action bfMpAbort(o: str): bool = repMp(false, "abort", "bfMpAbort", o)
   action bfGetData(o: str): bool = repGetData(false, "bfGetData", o)
   action bfGetIndex(o: str): bool = repGetIndex(false, "bfGetIndex", o)
-  action bfCrash: bool = repCrash(false, "bfCrash")
+  action bfCrash: bool = all {
+    s.bf.pc != RIdle,
+    s.crashes < MAX_CRASHES,
+    s' = stepTo({ ...s, crashes: s.crashes + 1, bf: idleRep }),
+    last' = did("bfCrash", 0, "ok", 0),
+  }
 
   // BackfillWindow commits when exactly one stored window starts in the
   // range, with the bounds of the range and the digest that the run read
@@ -1262,6 +1332,7 @@ module lifecycle {
     any {
       compLoad(who, o),
       compSelect(o),
+      compSelect("slow"),
       compGet(o),
       compRecord(o),
       compPutData(o),
@@ -1376,6 +1447,13 @@ module lifecycle {
       all { MULTIPART, any { compMpCreate("ok"), compMpRecord("ok"), compMpPart("ok"), compMpComplete("ok"), compMpAbort("ok") } },
       compCommit("lost"),
       all { not(LEASE), s.lost.size() > 0, compLoad(0, "ok") },
+      // With several buckets: a source that cannot be read, so that a pass
+      // leaves its bucket behind the search position, and a Select of a
+      // resumed pass that fails.
+      all { bucketsEnd > TARGET, any {
+        all { s.comp.n == 0, compGet("fail") },
+        all { s.comp.from > 0, any { compSelect("fail"), compSelect("slow") } },
+      } },
     },
     nondet lo = 0.to(NUM_WINDOWS - 1).oneOf()
     nondet hi = 1.to(NUM_WINDOWS).oneOf()
@@ -1659,6 +1737,29 @@ module lifecycle {
   // any upload.
   val NeverCompactionRecordError =
     not(last.name == "compRecord" and last.outcome == "fail" and s.comp.pc == RIdle)
+  // --- The search position
+
+  // A resumed pass merged a later bucket while an earlier one still holds its
+  // windows: the first pass of a compactor takes the earlier one.
+  val NeverCompactedLaterBucketFirst =
+    not(last.name == "compCommit" and last.outcome == "ok" and s.start == 0
+        and s.windows.exists(w => w.hi - w.lo > 1 and w.lo >= TARGET)
+        and s.windows.filter(w => w.hi <= TARGET).size() >= 2)
+  // The second Select of a resumed pass gave the candidate: the pass wrapped
+  // around. The bucket behind the position is one span already, so the first
+  // Select found nothing.
+  val NeverCompactionWrapped =
+    not(last.name == "compSelect" and last.outcome == "ok" and s.comp.pc == RSelected and s.comp.lo < s.comp.from
+        and s.windows.exists(w => w.lo == s.comp.from and w.hi - w.lo > 1))
+  // The same after a first Select that failed: the bucket behind the position
+  // still holds its windows.
+  val NeverCompactionWrappedAfterError =
+    not(last.name == "compSelect" and last.outcome == "ok" and s.comp.pc == RSelected and s.comp.lo < s.comp.from
+        and bucketWindows(s, s.comp, s.comp.from / TARGET).size() >= 2)
+  // The second Select took too long and failed: the pass tries the candidate
+  // of the first, and the next pass starts from the beginning.
+  val NeverSearchTimedOutWithCandidate =
+    not(last.name == "compSelect" and last.outcome == "slow" and s.comp.pc == RSelected)
   // --- Multipart uploads
 
   // A window whose index went through a multipart upload is published.
@@ -2136,6 +2237,23 @@ module lifecycle_compact_three {
   import lifecycle(
     ARCHIVERS = Set(1), NUM_WINDOWS = 3, MAX_ATTEMPTS = 4, MAX_CLAIMS = 1, MAX_FAULTS = 0, MAX_CRASHES = 0, BATCH = 4,
     COMPACT = true, BACKFILL = false, RETAIN = true, TARGET = 2, MAX_LATE = 0,
+    FRESH_KEYS = true, RECORD_REFUSES_KNOWN = true, RETIRE_KEEPS_OBJECTS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
+    CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
+    CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,
+    MULTIPART = false, RECORD_UPLOAD = true, UPLOAD_NEEDS_PENDING = true, GC_ABORTS = true, ABORT_BEFORE_DELETE = true,
+    LEASE = false, MAX_TOKENS = 0, FENCE_PUBLICATION = true, FENCE_REPLACEMENT = true, FRESH_TOKENS = true, ACQUIRE_REFUSES_HELD = true,
+  ).*
+}
+
+// Two buckets, so that the search position of a compactor makes a difference:
+// a pass can leave the first bucket behind it, take the second one, and wrap
+// around. In every other instance one bucket at most is ever complete, and the
+// position is always at the start. Six attempts (four publications, and two
+// compactions or a retry), two faults, one crash, no claim, no retirement.
+module lifecycle_compact_resume {
+  import lifecycle(
+    ARCHIVERS = Set(1), NUM_WINDOWS = 4, MAX_ATTEMPTS = 6, MAX_CLAIMS = 0, MAX_FAULTS = 2, MAX_CRASHES = 1, BATCH = 4,
+    COMPACT = true, BACKFILL = false, RETAIN = false, TARGET = 2, MAX_LATE = 0,
     FRESH_KEYS = true, RECORD_REFUSES_KNOWN = true, RETIRE_KEEPS_OBJECTS = true, RECORD_BEFORE_PUT = true, READ_BACK = true, REQUIRE_PENDING = true, CONSUME_PENDING = true, CHECK_GENERATION = true,
     CLAIM_MARKS = true, CLAIM_REFUSES_PUBLISHED = true, FORGET_ONLY_DELETED = true, RETIRE_RECORDS = true,
     CHECK_DIGESTS = true, BACKFILL_MATCHES = true, REPLACE_CONSUMES = true, REPLACE_RECORDS = true, COUNT_REPLACEMENTS = true, BACKFILL_KEEPS_STORED = true,

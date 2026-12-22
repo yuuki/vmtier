@@ -301,6 +301,13 @@
     { "spec": "lifecycle.qnt", "main": "lifecycle_lease_steals", "property": "LeaseExclusive", "expect": "violation",
       "note": "An acquisition that takes the live lease of another process; Go mutant lease-acquire-steals" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_lease_reused_token", "property": "TokensUnique", "expect": "violation",
-      "note": "An acquisition that does not take the next token" }
+      "note": "An acquisition that does not take the next token" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "Safety", "expect": "pass",
+      "note": "Two buckets: the search position that a compactor keeps between its passes, the second Select of a pass, and a crash that loses the position" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverCompactedLaterBucketFirst", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverCompactionWrapped", "expect": "reachable", "backends": ["trace"], "traceSteps": 80, "traceSeed": "0x27b3232",
+      "note": "It needs about fifty calls that succeed and two sources that cannot be read, so its trace is sampled with 80 steps and not 60. The sampling reaches it about once in some thousand executions; the seed is one that does" },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverCompactionWrappedAfterError", "expect": "reachable", "backends": ["trace"] },
+    { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverSearchTimedOutWithCandidate", "expect": "reachable", "backends": ["trace"] }
   ]
 }
