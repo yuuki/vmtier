@@ -27,7 +27,7 @@ The configuration names the catalog: every command except
 | `catalog upgrade -config FILE` | Schema upgrade: SQLite offline (1, 2, 3 or 4 to 5), PostgreSQL with old writers stopped (1, 2, 3, 4 or 5 to 6) | [SQLite](sqlite-catalog.md#upgrade-an-earlier-schema), [PostgreSQL](postgres-catalog.md#configuration-and-lifecycle) |
 | `catalog add-streams -config FILE` | Add the configuration's new tenants and sources (SQLite offline, PostgreSQL online) | [Add streams](serve.md#add-tenants-or-sources) |
 | `catalog backup -config FILE -out DIR` | Offline SQLite backup | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
-| `catalog restore -config FILE -backup DIR` | Offline SQLite restore as the configuration's new catalog | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
+| `catalog restore -config FILE -backup DIR` | Offline SQLite restore as the configuration's new catalog; optional `-check-objects` refuses a backup that references missing objects | [Recovery](sqlite-catalog.md#offline-backup-and-restore) |
 | `catalog import -config FILE -from DIR -from-id ID` | Stopped SQLite catalog to the configuration's new PostgreSQL catalog (metadata only); optional `-timeout D` | [Migration](postgres-migration.md) |
 | `version` | Build identity, format/schema, and VM compatibility identity | [Releases](releasing.md), [compatibility](compatibility.md) |
 

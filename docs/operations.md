@@ -77,9 +77,12 @@ If you compact or backfill and `service.orphan_gc_interval` is set:
    replaced after it. Raising the minimum age does not bring back deleted objects,
    and lowering it can invalidate existing backups at the next pass.
 4. Before a restore, stop garbage collection in every process that uses the old
-   catalog. After the restore, run `verify` with the restored configuration before
-   serving. It reads every referenced object and names the first window with a missing
-   one. If it fails, restore a newer backup.
+   catalog. On SQLite, restore with `catalog restore -check-objects`: it creates the
+   catalog only if every referenced object exists, and otherwise names the affected
+   time ranges, so that you can try a newer backup
+   ([details](sqlite-catalog.md#offline-backup-and-restore)). On PostgreSQL, run `verify`
+   after the recovery and before serving; it reads every referenced object and names
+   the first window with a missing one.
 
 The rule applies to PostgreSQL backups and to the recovery target of a
 point-in-time recovery as well. A recovery of PostgreSQL 16 to a time before a

@@ -27,7 +27,7 @@ work is tracked in the [first-release design](design.md).
 | Read the status and compare it with the configuration | `status -config FILE` | None |
 | Read a bounded reference plan | `plan -config FILE -tenant T -start MS -end MS` | None |
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
-| Create or restore a consistent backup | `catalog backup`, `catalog restore` | None |
+| Create or restore a consistent backup | `catalog backup`, `catalog restore` | None; required with `catalog restore -check-objects` |
 | Upgrade schema 1, 2, 3 or 4 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
 | Add tenants or sources | [`catalog add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
 | Migrate stopped SQLite state to PostgreSQL | [`catalog import`](postgres-migration.md) with a PostgreSQL configuration | None; metadata-only import |
@@ -127,7 +127,8 @@ window. These windows stay valid and readable.
 ## Offline backup and restore
 
 Stop all owners of the SQLite directory. A second offline command cannot open owned
-state. Backup and restore do not need S3 access. Restore creates the catalog of
+state. Backup and restore do not need S3 access, unless restore runs with
+`-check-objects`. Restore creates the catalog of
 its configuration: here `restored.json` is a copy of `serve.json` with
 `catalog.path=".state/restored-sqlite"` and the new `catalog.id="catalog-sqlite-003"`:
 
@@ -145,7 +146,7 @@ domain. A copy of a live database's main file may omit WAL contents.
 Restore checks database length/checksum, schema, metadata, contiguous coverage,
 publication digests, pack references, and the object ledger. A new ID and
 nonexistent destination are required. Existing state is never overwritten. Restore
-does not contact S3, scrub payloads, discover orphans, or recover commits missing
+does not contact S3 (without `-check-objects`), scrub payloads, discover orphans, or recover commits missing
 from an older backup. The restored ledger keeps the pending keys of attempts that
 failed before the backup; [garbage collection](serve.md#garbage-collection) of the
 restored catalog may delete them, which is safe because a stopped writer never
@@ -166,16 +167,25 @@ does not restore missing object bytes or expired Hot history.
 
 A backup taken before a window compaction or a manual backfill becomes unusable for
 the replaced windows once garbage collection deletes the superseded objects.
-Restore does not detect this: it succeeds with normal coverage, and queries over
-those windows fail with `object not found`. Take a new backup after a compaction or
+By default, restore does not detect this: it succeeds with normal coverage, and
+queries over those windows fail with `object not found`. Take a new backup after a compaction or
 backfill, and keep `service.orphan_gc_min_age` longer than the age of the oldest
 backup that may be restored ([operating rule](operations.md#backups-compaction-and-backfill)).
-After a restore, check that every referenced object still exists before starting
-`serve`; this reads the whole archive:
+To check a backup before you use it, stop garbage collection of the old catalog and
+restore with `-check-objects`:
 
 ```sh
-.bin/vmtier verify -config restored.json
+.bin/vmtier catalog restore -config restored.json -backup .state/backups/catalog-001 -check-objects
 ```
+
+The command requests one byte of every referenced object, one after another and within
+the S3 limits of the configuration. If an object is missing, it creates nothing and
+names the streams and the `[start,end)` ranges in epoch milliseconds that would fail; try
+a newer backup. If the store does not answer, or refuses a request, the restore fails too. It
+skips windows older than the configured `cold_retention`, which the restored service retires in
+its first collection pass. To accept the loss and restore the other windows, omit the
+flag. The check does not read contents; `verify -config restored.json` does, and
+reads the whole archive.
 
 Operational recovery still requires backup age plus restore/catch-up time to fit Hot
 headroom. A backup cannot restore expired source history. Unsupported schema versions

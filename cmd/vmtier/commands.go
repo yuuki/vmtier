@@ -41,7 +41,7 @@ func init() {
 		{"catalog upgrade", "-config FILE", "upgrade the catalog schema", runCatalogUpgrade},
 		{"catalog add-streams", "-config FILE", "add the configuration's new tenants and sources", prefixed(runAddStreams)},
 		{"catalog backup", "-config FILE -out DIR", "back up a stopped SQLite catalog", runCatalogBackup},
-		{"catalog restore", "-config FILE -backup DIR", "restore a backup as the configured new SQLite catalog", runCatalogRestore},
+		{"catalog restore", "-config FILE -backup DIR [-check-objects]", "restore a backup as the configured new SQLite catalog", runCatalogRestore},
 		{"catalog import", "-config FILE -from DIR -from-id ID [-timeout D]", "import a stopped SQLite catalog into the configured new PostgreSQL catalog", runCatalogImport},
 		{"version", "", "print the build, schema and VM versions", runVersion},
 	}
@@ -339,6 +339,7 @@ func runCatalogBackup(name string, args []string) error {
 func runCatalogRestore(name string, args []string) error {
 	fs, file := configFlags(name)
 	backup := fs.String("backup", "", "backup directory")
+	checkObjects := fs.Bool("check-objects", false, "restore only if every object that the backup references still exists in the store (one request for each object)")
 	c, err := readConfigFlags(fs, file, args)
 	if err != nil {
 		return err
@@ -360,7 +361,13 @@ func runCatalogRestore(name string, args []string) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	return restoreSQLite(ctx, *backup, c.Catalog.Path, c.Catalog.ID)
+	var check func(context.Context, *catalog.SQLite) error
+	if *checkObjects {
+		check = func(ctx context.Context, s *catalog.SQLite) error {
+			return checkRestoredObjects(ctx, c, s, time.Now())
+		}
+	}
+	return restoreSQLite(ctx, *backup, c.Catalog.Path, c.Catalog.ID, check)
 }
 
 // runCatalogImport imports a stopped SQLite catalog into the new PostgreSQL
