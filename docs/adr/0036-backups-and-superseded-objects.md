@@ -52,7 +52,11 @@ collects garbage:
    when collection stops, so include the time to notice a failure and stop
    the old service. The default is `24h` and the maximum `720h`.
 3. Restore a SQLite backup with `-check-objects`. After a PostgreSQL recovery, or
-   to check contents as well, run `verify` before serving.
+   to check contents as well, run `verify` before serving. `verify` does not skip
+   windows past `cold_retention` and stops at the first missing object, so with
+   Cold retention it is conclusive only after those windows were retired.
+4. Stop garbage collection of the old catalog before the restore, and keep it
+   stopped: its ledger holds keys that the restored catalog references.
 
 Rule 2 is sufficient on its own for compaction and backfill. An object that a
 backup references is superseded after the backup was taken, and it then waits at
@@ -65,10 +69,13 @@ objects are deleted. Rule 3 detects a violation, but does not repair it.
 
 - It creates the catalog only if every object that the backup references exists.
   Otherwise it creates nothing and names the affected streams and time ranges.
+  When no object at all exists, the error points to the store instead.
 - An answer that does not tell whether an object exists (a timeout, a refused
-  request) fails the restore. It never counts as missing or as present.
+  request, an absent local store directory) fails the restore. It never counts as
+  missing or as present. Losses found before it are still reported. The S3 adapter
+  treats every 404 for a key as a missing object, as it does for queries.
 - Windows that the configured `cold_retention` retires in the first collection
-  pass are not checked: their objects may be gone by design (ADR 0007), and a
+  passes are not checked: their objects may be gone by design (ADR 0007), and a
   backup with such windows is usable.
 - It reads one byte of each object, outside any catalog transaction and through
   the configured S3 budget. It checks existence, not contents; `verify` does that.
@@ -84,7 +91,7 @@ The formal models do not cover restore, so no model changes; the tests
 | --- | --- | --- |
 | A. The rule only | Prevents the loss when followed | Nothing reports a violation before a query or `verify` fails |
 | B. `catalog restore` always prints a warning | Reminds the operator at the right moment | It cannot tell whether this backup is affected: the backup records neither its time nor later replacements, and restore does not contact the store. A warning on every restore is soon ignored |
-| C. `catalog restore` checks on request that every referenced object exists (**chosen**) | Tells which windows are lost before a restored catalog is created, so that the operator can try a newer backup | A new flag and store access for that flag only. One request per object, sent one after another within the S3 budget: at least a minute for 4,320 objects at 80 requests/s. Detects, does not prevent. SQLite only; PostgreSQL keeps using `verify` |
+| C. `catalog restore` checks on request that every referenced object exists (**chosen**) | Tells which windows are lost before a restored catalog is created, so that the operator can try a newer backup | A new flag and store access for that flag only. One request per object, sent one after another within the S3 budget: about a minute for 4,320 objects if the store answers fast enough for 80 requests/s, longer otherwise. Detects, does not prevent. SQLite only; PostgreSQL keeps using `verify` |
 | D. Delete superseded objects only after a recorded backup | Prevents deletion before a newer backup exists | A schema change on both backends. PostgreSQL backups run outside vmtier, so they need a new command to acknowledge them. A recorded backup may never have reached another failure domain, and backups older than the recorded one still break. When backups stop, superseded objects accumulate |
 
 C answers the operator's question, whether this backup is usable, and leaves the

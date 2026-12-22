@@ -181,11 +181,13 @@ restore with `-check-objects`:
 The command requests one byte of every referenced object, one after another and within
 the S3 limits of the configuration. If an object is missing, it creates nothing and
 names the streams and the `[start,end)` ranges in epoch milliseconds that would fail; try
-a newer backup. If the store does not answer, or refuses a request, the restore fails too. It
+a newer backup. If the store does not answer, or refuses a request, the restore fails too. AWS S3
+answers 403 instead of 404 for a missing key when the credentials lack
+`s3:ListBucket`; the check then stops there with an access error. It
 skips windows older than the configured `cold_retention`, which the restored service retires in
-its first collection pass. To accept the loss and restore the other windows, omit the
+its first collection passes. To accept the loss and restore the other windows, omit the
 flag. The check does not read contents; `verify -config restored.json` does, and
-reads the whole archive.
+reads the whole archive, but it does not skip windows older than `cold_retention`.
 
 Operational recovery still requires backup age plus restore/catch-up time to fit Hot
 headroom. A backup cannot restore expired source history. Unsupported schema versions

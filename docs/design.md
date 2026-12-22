@@ -254,9 +254,11 @@ A query reads identity, contract, coverage, and candidate references in one shor
 read transaction. Enforce candidate/plan limits during selection, then release the
 transaction before S3 I/O. Referenced objects are immutable and are not deleted in
 this release, so long-lived transactions and generation leases are unnecessary.
-Garbage collection deletes only objects that no window ever referenced
+Without compaction and backfill, garbage collection deletes only objects that no window ever referenced
 ([ADR 0006](adr/0006-orphan-garbage-collection.md)) or that Cold retention retired
 long enough ago that no query still reads them ([ADR 0007](adr/0007-cold-retention.md)).
+Objects that compaction or backfill superseded are deleted after the same wait; an
+older catalog backup may still reference them ([ADR 0036](adr/0036-backups-and-superseded-objects.md)).
 Catalog failure remains a query error, including with a warm object cache.
 
 ## Archive pipeline and bounded verification

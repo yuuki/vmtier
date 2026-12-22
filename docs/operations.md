@@ -77,12 +77,20 @@ If you compact or backfill and `service.orphan_gc_interval` is set:
    replaced after it. Raising the minimum age does not bring back deleted objects,
    and lowering it can invalidate existing backups at the next pass.
 4. Before a restore, stop garbage collection in every process that uses the old
-   catalog. On SQLite, restore with `catalog restore -check-objects`: it creates the
+   catalog, and keep it stopped: a later pass can delete objects that the restored
+   catalog references. On SQLite, restore with `catalog restore -check-objects`: it creates the
    catalog only if every referenced object exists, and otherwise names the affected
    time ranges, so that you can try a newer backup
    ([details](sqlite-catalog.md#offline-backup-and-restore)). On PostgreSQL, run `verify`
    after the recovery and before serving; it reads every referenced object and names
-   the first window with a missing one.
+   the first window with a missing one. With `cold_retention`, that window can be one
+   that expired after the recovery target, which is harmless but hides later windows.
+   In that case start one replica without query traffic, wait until garbage
+   collection has retired the expired windows (`start_ms` in `status` advances), and
+   run `verify` again.
+
+The rule relies on the catalog's clock (the database's with PostgreSQL): a step
+forward shortens the wait.
 
 The rule applies to PostgreSQL backups and to the recovery target of a
 point-in-time recovery as well. A recovery of PostgreSQL 16 to a time before a
@@ -246,7 +254,7 @@ If Hot still holds the entire history, removing the Cold node restores a Hot-onl
 
 ## GC, Cold retention, and upgrades
 
-[Garbage collection](serve.md#garbage-collection), when enabled, deletes only the objects of attempts that never published and that the catalog recorded before their upload, aborting any recorded multipart upload ID before deleting the object key. It never deletes a published object, so readers holding older query plans are unaffected. It needs `DeleteObject` permission on the prefix (plus `AbortMultipartUpload` when `store.multipart_threshold_bytes` is used); on a versioned bucket, also a lifecycle rule that expires noncurrent versions. When multipart upload is enabled, an S3 lifecycle rule scoped strictly to `AbortIncompleteMultipartUpload` (for example after 7 days) may be added as a complement for zero-part uploads left by a crash before `upload_id` recording commits; never configure a lifecycle rule that can expire or delete completed objects. With PostgreSQL, every replica may enable it; only the archiver lease holder collects. Collecting failed attempts never deletes an object another catalog sharing the bucket references, and a restored or copied PostgreSQL catalog never collects the original's pending keys (they show as `foreign`); see [garbage collection](serve.md#garbage-collection) for the one kind of copy this cannot detect. The objects of windows that Cold retention retired, or that compaction or backfill replaced, are different: a catalog kept for rollback, or restored from an [older backup](#backups-compaction-and-backfill), may still reference them.
+[Garbage collection](serve.md#garbage-collection), when enabled, deletes only objects that the catalog recorded: those of attempts that never published, and those of windows that compaction or backfill replaced or Cold retention retired. It aborts any recorded multipart upload ID before it deletes the object key. It never deletes a published object, so readers holding older query plans are unaffected. It needs `DeleteObject` permission on the prefix (plus `AbortMultipartUpload` when `store.multipart_threshold_bytes` is used); on a versioned bucket, also a lifecycle rule that expires noncurrent versions. When multipart upload is enabled, an S3 lifecycle rule scoped strictly to `AbortIncompleteMultipartUpload` (for example after 7 days) may be added as a complement for zero-part uploads left by a crash before `upload_id` recording commits; never configure a lifecycle rule that can expire or delete completed objects. With PostgreSQL, every replica may enable it; only the archiver lease holder collects. Collecting failed attempts never deletes an object another catalog sharing the bucket references, and a restored or copied PostgreSQL catalog never collects the original's pending keys (they show as `foreign`); see [garbage collection](serve.md#garbage-collection) for the one kind of copy this cannot detect. The objects of windows that Cold retention retired, or that compaction or backfill replaced, are different: a catalog kept for rollback, or restored from an [older backup](#backups-compaction-and-backfill), may still reference them.
 
 [Cold retention](serve.md#cold-retention), when `cold_retention` is set, retires whole windows older than the retention from the catalog and lets garbage collection delete their objects after `service.orphan_gc_min_age`. Opt-in [window compaction](serve.md#window-compaction) replaces aligned published windows with wider format-v1 spans and defers deletion of superseded source objects through the same retired ledger. Without Cold retention the catalog keeps every published window and storage grows with the archived data. Retired data cannot be recovered from a catalog backup, and compacted or backfilled windows only from a [recent enough one](#backups-compaction-and-backfill). Orphans from before the [schema upgrade](sqlite-catalog.md#upgrade-an-earlier-schema) are not collected. An `inspect` result alone is not permission to delete an object, and an S3 lifecycle rule must not delete objects referenced by the current catalog. Durable catalog backups and an active query's in-memory snapshot serve different purposes.
 
