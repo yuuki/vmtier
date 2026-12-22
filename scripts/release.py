@@ -12,6 +12,7 @@ library is required to build.
 import argparse
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -950,6 +952,43 @@ def check_linux_packages(dist, base, root, build_record, tmp):
     check_extracted(rpm_root, wanted)
 
 
+def smoke_disk_metrics(binary, tmp):
+    """Use ephemeral loopback listeners and the SQLite smoke catalog."""
+    (tmp / 'indexes').mkdir(mode=0o700)
+    log = tmp / 'serve.log'
+    command = [binary, 'serve', '-config', tmp / 'config.json',
+               '-listen', '127.0.0.1:0', '-http', '127.0.0.1:0']
+    with log.open('w') as output, subprocess.Popen(command, stderr=output) as service:
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and service.poll() is None:
+                match = re.search(r'"http":"127[.]0[.]0[.]1:(\d+)"', log.read_text())
+                if match:
+                    conn = http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
+                    try:
+                        conn.request('GET', '/metrics')
+                        response = conn.getresponse()
+                        lines = response.read().decode().splitlines()
+                        if response.status == 200 and 'vmtier_disk_cache_active 1' in lines:
+                            for sample in ('entry_limit 64', 'buffer_limit_bytes 33554432',
+                                           'evictions_by_limit_total{limit="entries"} 0',
+                                           'evicted_bytes_total 0', 'successful_fills_total 0'):
+                                if 'vmtier_disk_cache_' + sample not in lines:
+                                    raise ReleaseError(f'missing disk cache sample {sample}')
+                            return
+                    finally:
+                        conn.close()
+                time.sleep(0.1)
+            raise ReleaseError(f'disk cache did not start: {log.read_text()}')
+        finally:
+            service.terminate()
+            try:
+                service.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                raise ReleaseError('serve did not shut down') from None
+
+
 def smoke(args):
     dist = Path(args.dist)
     base = verify_dist(dist)
@@ -989,11 +1028,16 @@ def smoke(args):
                   'sources': [{'id': 'hot', 'url': 'http://127.0.0.1:1'}], 'archive_age': '3h',
                   'hot_retention': '240h', 'lateness': '30m', 'safety_margin': '30m', 'window': '1h',
                   'lateness_enforced': True, 'coverage_start_ms': 3600000}
+        config['disk_cache'] = {'dir': str(tmp / 'indexes'), 'max_bytes': 67108864,
+                                'max_entries': 64, 'max_io': 2, 'max_fills': 1,
+                                'max_buffer_bytes': 33554432, 'read_timeout_ms': 100,
+                                'query_wait_ms': 500, 'eviction': 'lru'}
         write_json(tmp / 'config.json', config)
         run([binary, 'catalog', 'init', '-config', tmp / 'config.json'])
         status = json.loads(run([binary, 'status', '-config', tmp / 'config.json'], capture=True))
         if status.get('id') != 'release-smoke' or status.get('generation') != 0:
             raise ReleaseError(f'unexpected SQLite catalog status {status}')
+        smoke_disk_metrics(binary, tmp)
         # Validate a bounded import without contacting the configured endpoint.
         end_ms = (int(datetime.now(timezone.utc).timestamp()) // 3600 - 4) * 3600000
         write_json(tmp / 'history-config.json', {**config, 'coverage_start_ms': end_ms - 3600000})

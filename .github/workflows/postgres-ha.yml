@@ -1,5 +1,11 @@
 name: PostgreSQL fault qualification
-on: [push, pull_request, workflow_dispatch]
+on:
+  # Branches other than main run through their pull request only (ADR 0035).
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

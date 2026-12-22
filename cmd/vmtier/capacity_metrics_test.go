@@ -3,18 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -195,5 +200,93 @@ func TestPostgresCapacityMetricsOmitOnlyLocalFiles(t *testing.T) {
 	output = scrape()
 	if !strings.Contains(output, "vmtier_catalog_capacity_available 0\n") || strings.Contains(output, "vmtier_catalog_committed_object_bytes") || strings.Contains(output, "vmtier_catalog_windows") || strings.Contains(output, "vmtier_stream_committed_object_bytes") || strings.Contains(output, "vmtier_stream_windows") {
 		t.Fatalf("unavailable catalog published false or stale capacity: %s", output)
+	}
+}
+
+func TestDiskCacheMetrics(t *testing.T) {
+	var out bytes.Buffer
+	reader := new(cold.Reader)
+	writeDiskCacheMetrics(&out, reader)
+	if out.Len() != 0 {
+		t.Fatal("disabled cache emitted metrics")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := indexdisk.Start(t.Context(), indexdisk.Config{Dir: dir, MaxBytes: 1 << 20, MaxEntries: 1, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 1000, QueryWaitMS: 2000, Eviction: "lru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	reader.Disk = m
+	writeDiskCacheMetrics(&out, reader)
+	if !strings.Contains(out.String(), "vmtier_disk_cache_limit_bytes 1048576\n") || !strings.Contains(out.String(), "vmtier_disk_cache_hits_total 0\n") || strings.Contains(out.String(), dir) {
+		t.Fatal(out.String())
+	}
+	waitIdle := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if d := m.Stats(); d.Active && d.Jobs == 0 {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("cache not idle: %+v", m.Stats())
+	}
+	waitIdle()
+	scope := indexdisk.Scope{StoreType: "local", CatalogID: "cat", Tenant: "0:1", SourceID: "hot", Generation: 1, Format: 1}
+	data := []byte("index")
+	for _, name := range []string{"first", "second"} {
+		k, err := scope.Key(name, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := func() []byte {
+			var g indexdisk.Waiters
+			budget := m.Budget()
+			defer g.Join(t.Context(), &budget)()
+			return m.Probe(t.Context(), k, &g)
+		}
+		if probe() != nil {
+			t.Fatal("unexpected hit")
+		}
+		m.Fill(k, data)
+		waitIdle()
+		if !bytes.Equal(probe(), data) {
+			t.Fatal("missing hit")
+		}
+		waitIdle()
+	}
+	out.Reset()
+	writeDiskCacheMetrics(&out, reader)
+	for _, want := range []string{
+		"limit_bytes 1048576", "entry_limit 1", "fill_limit 1", "job_limit 2", "buffer_limit_bytes 33554432",
+		"hits_total 2", "misses_total 2", "read_bytes_total 10", "written_bytes_total 10",
+		"successful_fills_total 2", "evictions_total 1", "io_errors_total 0",
+		`evictions_by_limit_total{limit="entries"} 1`, `evictions_by_limit_total{limit="bytes"} 0`, `evictions_by_limit_total{limit="both"} 0`,
+		fmt.Sprintf("evicted_bytes_total %d", m.Stats().Used),
+	} {
+		if !strings.Contains(out.String(), "vmtier_disk_cache_"+want+"\n") {
+			t.Errorf("missing %q in %s", want, out.String())
+		}
+	}
+	// An existing temporary blocks exclusive creation after eviction.
+	k, err := scope.Key("blocked", int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, k.String()+".tmp"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.Fill(k, data)
+	waitIdle()
+	out.Reset()
+	writeDiskCacheMetrics(&out, reader)
+	for _, want := range []string{"io_errors_total 1", "dropped_fills_total 1", "evictions_total 2", "successful_fills_total 2"} {
+		if !strings.Contains(out.String(), "vmtier_disk_cache_"+want+"\n") {
+			t.Errorf("missing %q in %s", want, out.String())
+		}
 	}
 }

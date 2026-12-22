@@ -2,7 +2,10 @@ name: security
 # Weekly runs catch advisories published after a change merged and run the
 # current CodeQL queries.
 on:
+  # Branches other than main run through their pull request only (ADR 0035).
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   schedule:
     - cron: '17 3 * * 1'

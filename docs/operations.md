@@ -86,7 +86,7 @@ The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` 
 
 The same metrics can also be pushed to an OpenTelemetry receiver over OTLP/HTTP
 when the configuration has an `otlp_metrics` section ([OTLP export](serve.md#otlp-export),
-[ADR 0034](adr/0034-otlp-metrics-export.md)). Alert on a rising
+[ADR 0036](adr/0036-otlp-metrics-export.md)). Alert on a rising
 `vmtier_otlp_failed_exports_total` or a stale `vmtier_otlp_last_success_timestamp_seconds`
 on `/metrics`, or on missing data at the receiver: a down receiver loses only
 resolution, because each export carries cumulative totals.

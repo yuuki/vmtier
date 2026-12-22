@@ -1,4 +1,4 @@
-# ADR 0034: OTLP export of the service metrics
+# ADR 0036: OTLP export of the service metrics
 
 ## Status
 

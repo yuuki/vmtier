@@ -38,4 +38,4 @@ text format requires.
   writers. The format gives the order no meaning.
 - OpenMetrics is not served. An OpenTelemetry Collector can scrape
   `/metrics` with its Prometheus receiver, or receive the same metrics over
-  OTLP ([ADR 0034](0034-otlp-metrics-export.md)).
+  OTLP ([ADR 0036](0036-otlp-metrics-export.md)).

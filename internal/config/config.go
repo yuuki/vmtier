@@ -17,6 +17,7 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
@@ -67,26 +68,27 @@ type Source struct {
 }
 type Config struct {
 	archiveTimeout                                      time.Duration
-	Store                                               Store    `json:"store"`
-	Catalog                                             Catalog  `json:"catalog"`
-	Service                                             Service  `json:"service,omitempty"`
-	Tenants                                             []string `json:"tenants"`
-	Sources                                             []Source `json:"sources"`
-	ArchiveAge                                          string   `json:"archive_age"`
-	HotRetention                                        string   `json:"hot_retention"`
-	ColdRetention                                       string   `json:"cold_retention,omitempty"`
-	Lateness                                            string   `json:"lateness"`
-	SafetyMargin                                        string   `json:"safety_margin"`
-	Window                                              string   `json:"window"`
-	LatenessEnforced                                    bool     `json:"lateness_enforced"`
-	CoverageStart                                       int64    `json:"coverage_start_ms"`
-	CacheBytes                                          int64    `json:"cache_bytes"`
-	MaxQueryBytes                                       int64    `json:"max_query_bytes"`
-	MaxPackBlocks                                       int      `json:"max_pack_blocks,omitempty"`
-	ArchiveNormalization                                string   `json:"archive_normalization,omitempty"`
-	ArchiveIndexEncoding                                string   `json:"archive_index_encoding,omitempty"`
-	QueryMemoryBytes                                    int64    `json:"query_memory_bytes,omitempty"`
-	OTLPMetrics                                         *OTLP    `json:"otlp_metrics,omitempty"`
+	Store                                               Store             `json:"store"`
+	Catalog                                             Catalog           `json:"catalog"`
+	Service                                             Service           `json:"service,omitempty"`
+	Tenants                                             []string          `json:"tenants"`
+	Sources                                             []Source          `json:"sources"`
+	ArchiveAge                                          string            `json:"archive_age"`
+	HotRetention                                        string            `json:"hot_retention"`
+	ColdRetention                                       string            `json:"cold_retention,omitempty"`
+	Lateness                                            string            `json:"lateness"`
+	SafetyMargin                                        string            `json:"safety_margin"`
+	Window                                              string            `json:"window"`
+	LatenessEnforced                                    bool              `json:"lateness_enforced"`
+	CoverageStart                                       int64             `json:"coverage_start_ms"`
+	DiskCache                                           *indexdisk.Config `json:"disk_cache,omitempty"`
+	CacheBytes                                          int64             `json:"cache_bytes"`
+	MaxQueryBytes                                       int64             `json:"max_query_bytes"`
+	MaxPackBlocks                                       int               `json:"max_pack_blocks,omitempty"`
+	ArchiveNormalization                                string            `json:"archive_normalization,omitempty"`
+	ArchiveIndexEncoding                                string            `json:"archive_index_encoding,omitempty"`
+	QueryMemoryBytes                                    int64             `json:"query_memory_bytes,omitempty"`
+	OTLPMetrics                                         *OTLP             `json:"otlp_metrics,omitempty"`
 	age, retention, lateness, safety, window            time.Duration
 	archiveInterval                                     time.Duration
 	archiveLeaseTTL                                     time.Duration
@@ -160,6 +162,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateCompaction(); err != nil {
 		return err
+	}
+	if c.DiskCache != nil {
+		if err := c.validateDiskCache(); err != nil {
+			return err
+		}
 	}
 	if err := c.validateBudgets(); err != nil {
 		return err
@@ -677,4 +684,49 @@ func samePath(a, b string) bool {
 		absoluteB = resolved
 	}
 	return absoluteA == absoluteB
+}
+
+func (c *Config) validateDiskCache() error {
+	d := c.DiskCache
+	if err := d.Validate(); err != nil {
+		return err
+	}
+	for _, path := range []string{c.Catalog.Path, c.Store.Path} {
+		if path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		// The cache itself refuses symlinks. Compare both the configured
+		// paths and existing targets of the service's other directories.
+		real, err := resolveServicePath(abs)
+		if err != nil {
+			return fmt.Errorf("check disk_cache overlap: %w", err)
+		}
+		for _, other := range []string{abs, real} {
+			if other != "" && (strings.HasPrefix(d.Dir+"/", other+"/") || strings.HasPrefix(other+"/", d.Dir+"/") || other == "/") {
+				return errors.New("disk_cache.dir overlaps catalog or object storage")
+			}
+		}
+	}
+	return nil
+}
+
+// Resolve existing parents even when initialization has yet to create the
+// catalog or blob directory. A dangling link is not a missing directory.
+func resolveServicePath(path string) (string, error) {
+	for ancestor := path; ; ancestor = filepath.Dir(ancestor) {
+		real, err := filepath.EvalSymlinks(ancestor)
+		if err == nil {
+			return filepath.Join(real, strings.TrimPrefix(path, ancestor)), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || ancestor == filepath.Dir(ancestor) {
+			return "", err
+		}
+		if _, statErr := os.Lstat(ancestor); !errors.Is(statErr, os.ErrNotExist) {
+			return "", err
+		}
+	}
 }

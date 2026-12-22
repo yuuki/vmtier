@@ -94,6 +94,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `coverage_start_ms` | Required positive epoch milliseconds, divisible by the window width in milliseconds. Choose the earliest complete window still available from Hot; history before it is outside the coverage guarantee. |
 | `lateness_enforced` | Must be `true` only after every ingestion path enforces `lateness`: Hot serves each accepted sample within `lateness` of its timestamp, on this host's clock, which includes Hot's delay between accepting and serving a write ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)). This is an operator assertion, not an ingestion control. |
 | `cache_bytes` | Immutable raw index/block LRU cache allowance in bytes, including key/bookkeeping charges; omitted or zero disables retention. Maximum 256 MiB. Parsed indexes and shared-read buffers have separate accounting. |
+| `disk_cache` | Optional [persistent index cache](#persistent-index-cache). Omit to disable. |
 | `max_query_bytes` | Per-query read/decoded-work allowance in bytes; omitted or zero uses 128 MiB. Maximum 1 GiB, subject to the shared allowance below. This is not a process RSS limit. |
 | `query_memory_bytes` | Shared query work reservations; omitted or zero uses 256 MiB. Must cover one effective `max_query_bytes` reservation, at most 8 GiB. See [query work admission](#query-work-admission). |
 | `max_pack_blocks` | Optional per-pack block limit, 1–100,000; omitted or zero uses 100,000. Changes packing, not window capacity or the immutable contract. See [archive packing](archive-packs.md). |
@@ -484,7 +485,7 @@ Published windows survive restart; an interrupted attempt does not advance cover
 ### OTLP export
 
 `vmtier serve` can also push the same metrics to an OpenTelemetry Collector or
-another OTLP receiver ([ADR 0034](adr/0034-otlp-metrics-export.md)). The export
+another OTLP receiver ([ADR 0036](adr/0036-otlp-metrics-export.md)). The export
 is off unless the configuration has an `otlp_metrics` section; `/metrics`
 stays available either way. Add the section to the full configuration:
 
@@ -555,3 +556,121 @@ copy. Restoring metadata alone is not lossless disaster recovery. See
 [natural Hot retention validation](retention-validation.md) for the opt-in
 real `-retentionPeriod=24h` transition checks; no real-provider or multi-week
 production retention claim follows from the local tests.
+
+## Persistent index cache
+
+This experimental service option keeps verified raw JSON and binary indexes
+across restarts on one gateway. Every search still plans from the live catalog.
+A cached index can eliminate an index GET. Matching blocks absent from RAM
+still require range reads. A catalog outage or a missing required object
+that cannot be fetched fails the query.
+
+Create a dedicated empty directory owned by the service account with mode
+0700. Use a local encrypted volume with a quota, separate from the catalog
+and local objects. Avoid symlinks, shared directories and backups. Add
+the following top-level member to the service configuration.
+
+```json
+{
+  "disk_cache": {
+    "dir": "/var/cache/vmtier/cold",
+    "max_bytes": 68719476736,
+    "max_entries": 131072,
+    "max_io": 4,
+    "max_fills": 2,
+    "max_buffer_bytes": 67108864,
+    "read_timeout_ms": 100,
+    "query_wait_ms": 500,
+    "eviction": "lru"
+  }
+}
+```
+
+All fields are required and numbers must be positive. LRU charges file
+sizes rounded to allocation units, including pending writes. Filesystem
+metadata and journals require additional space. Size max_entries (up to
+one million) for the expected number of indexes. At 64 KiB per file the
+example reaches its entry limit at 8 GiB. Budget separately for metadata,
+OS page cache, RAM cache and query work. Worker buffers use 32–256 MiB
+as configured, including at least 16 MiB reserved against writes.
+
+Use max_fills < max_io <= 16. Fills are asynchronous and the file store
+serializes publication, dropping contended writes. The first live waiter's
+exhausted budget moves a shared probe to one source fetch. query_wait_ms
+(up to 5000) limits cumulative disk waiting per search. A read_timeout_ms
+(up to 1000) timeout bypasses new disk work for 30 seconds, followed by
+one trial at a time. Workers blocked in the filesystem keep their slots.
+Recovery runs in the background. The service bypasses disk until ready.
+
+### Monitoring the index cache
+
+When configured, each gateway exposes `vmtier_disk_cache_*` on `/metrics`.
+Counters restart with the process even when files survive. The following
+names omit the prefix. Existing `vmtier_cache_*` metrics describe RAM.
+
+**Measure reuse.** Count one outcome per shared leader probe. RAM hits and
+followers do not add disk lookups. `hits_total` counts accepted verified
+indexes. `misses_total` includes absent entries and reads that finish
+without an accepted result, including timeouts. `bypasses_total` counts
+probes skipped before admission. For the hit fraction among attempted
+lookups, use the following per gateway and check bypass rates alongside it.
+An idle interval has no defined hit fraction.
+
+```promql
+rate(vmtier_disk_cache_hits_total[5m])
+/
+(rate(vmtier_disk_cache_hits_total[5m]) + rate(vmtier_disk_cache_misses_total[5m]))
+```
+
+`read_bytes_total` and `written_bytes_total` count raw index bytes from
+accepted hits and reported successful fills. Compare their rates with
+object-store index traffic and query latency on the same workload with
+disk disabled. Physical I/O also depends on the OS page cache.
+
+**Size for the working set.** Estimate the number of distinct indexes
+revisited between scans and sum their individually rounded sizes. Set
+`max_entries` and `max_bytes` to cover both, allowing for new publications.
+Check inode and volume headroom separately. Compare `entries` with
+`entry_limit` and `used_bytes` with `limit_bytes`. Both gauges include
+pending files, so adding `reserved_bytes` to `used_bytes` double counts
+space. A frozen cache can retain a reservation after failed cleanup.
+
+```promql
+rate(vmtier_disk_cache_evictions_by_limit_total[5m])
+```
+
+Each LRU removal contributes once to `evictions_total` and once to the
+breakdown above. The `limit` label identifies the constraint when selecting
+that file. For `entries`, consider raising the entry cap if RAM and inodes
+permit. For `bytes`, increase disk capacity if the quota permits. For
+`both`, review both settings. A large fill may then need further byte-only
+evictions. `evicted_bytes_total` counts the rounded charges released even
+if the subsequent write fails. Startup cleanup and corrupt-file removals
+are excluded. High turnover with few hits can indicate a one-off scan.
+
+**Diagnose fallback.** Compare rates of `successful_fills_total` and
+`dropped_fills_total`. Drops include skipped and unsuccessful writes.
+Check `jobs`, `fills` and `buffer_bytes` against `job_limit`, `fill_limit`
+and `buffer_limit_bytes` before increasing concurrency. Short bursts and
+writer contention can cause drops between scrapes. Watch `wait_seconds_total`,
+`budget_exhaustions_total` and `timeouts_total` when tuning latency.
+
+- During startup, follow `recovery_seconds`, `recovery_batches_total` and
+  `retries_total`. `stalled=1` means 30 seconds without batch progress
+  during a scan. Check volume responsiveness and service logs.
+  Ordinary initialization failures retry after 30 seconds, doubling the
+  delay up to five minutes. An unsafe directory or file stops retries.
+  Correct the ownership, modes or contents and restart the service.
+- `active=0` also covers cooldown. Check `trials_total` and
+  `recoveries_total` for attempts and successful returns to normal admission.
+  `frozen=1` stops writes even if reads remain active.
+- Investigate increases in `io_errors_total` (including initialization
+  failures) or `corruptions_total`. Check ownership, permissions, free space,
+  inodes and volume health. Ensure the source is available before clearing
+  the cache. Stop the service, replace only its dedicated cache with an
+  empty private directory, then restart and confirm `active=1` and `frozen=0`.
+
+Retired index files can retain sensitive labels indefinitely even though
+they are no longer selectable. Stop every replica before disposing of its
+dedicated cache. Leave caching disabled if deletion deadlines require a
+guaranteed physical purge. See [ADR 0034](adr/0034-persistent-cold-read-cache.md).

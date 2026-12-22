@@ -59,3 +59,11 @@ catalog directory distinct from the blob directory. Local blobs do not provide
 an S3 durability guarantee.
 
 See [Cold archive bootstrap from vmstorage backups](../docs/adr/0030-bootstrap-from-vmstorage-backups.md) and the [history plan](history.json).
+
+The service examples leave the persistent index cache disabled. To opt in,
+create a private directory per gateway and add the
+[disk_cache configuration](../docs/serve.md#persistent-index-cache).
+After enabling it, scrape `/metrics` and check `vmtier_disk_cache_active`
+and `vmtier_disk_cache_entry_limit` against your configuration. Use the
+[eviction breakdown](../docs/serve.md#monitoring-the-index-cache) to size
+the directory and entry table independently.

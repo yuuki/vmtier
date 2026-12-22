@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 )
 
 func good() Config {
@@ -238,5 +240,85 @@ func TestArchiveAndReaderUseIndependentAuthority(t *testing.T) {
 	}
 	if r.DedupMS != 1 || r.CoverageStart != c.CoverageStart {
 		t.Fatal("reader contract not propagated")
+	}
+}
+
+func TestDiskCacheConfig(t *testing.T) {
+	c := good()
+	dir := t.TempDir()
+	disk := indexdisk.Config{Dir: dir, MaxBytes: 1 << 30, MaxEntries: 1000, MaxIO: 4, MaxFills: 2, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 500, Eviction: "lru"}
+	c.DiskCache = &disk
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*indexdisk.Config){
+		func(d *indexdisk.Config) { d.Dir = "relative" },
+		func(d *indexdisk.Config) { d.MaxIO = d.MaxFills },
+		func(d *indexdisk.Config) { d.MaxBufferBytes-- },
+		func(d *indexdisk.Config) { d.QueryWaitMS = 0 },
+		func(d *indexdisk.Config) { d.ReadTimeoutMS = 1001 },
+		func(d *indexdisk.Config) { d.MaxEntries = 0 },
+		func(d *indexdisk.Config) { d.Eviction = "unknown" },
+	} {
+		bad := disk
+		edit(&bad)
+		c.DiskCache = &bad
+		if c.Validate() == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	c.DiskCache = &disk
+	c.Catalog.Path = filepath.Join(dir, "catalog")
+	if c.Validate() == nil {
+		t.Fatal("accepted nested catalog")
+	}
+	c.Catalog.Path = "catalog"
+	c.Store.Path = dir
+	if c.Validate() == nil {
+		t.Fatal("accepted overlapping store")
+	}
+}
+
+func TestDiskCacheRejectsAliasedParent(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []bool{true, false} {
+		c := good()
+		c.DiskCache = &indexdisk.Config{Dir: dir, MaxBytes: 4096, MaxEntries: 2, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 100, Eviction: "lru"}
+		path := filepath.Join(alias, "missing", "child")
+		if catalog {
+			c.Catalog.Path = path
+		} else {
+			c.Store.Path = path
+		}
+		if err := c.Validate(); err == nil {
+			t.Errorf("accepted overlap through missing path %s (catalog=%t)", path, catalog)
+		}
+	}
+}
+
+func TestResolveServicePath(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(root, "missing"), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServicePath(filepath.Join(alias, "new")); err == nil {
+		t.Fatal("accepted dangling parent")
+	}
+	path := filepath.Join(root, "new", "child")
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveServicePath(path); err != nil || got != filepath.Join(real, "new", "child") {
+		t.Fatal(got, err)
 	}
 }

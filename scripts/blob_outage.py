@@ -35,7 +35,7 @@ def unavailable_blobs(store, work, s3_proxy=None):
             (offline / name).rename(root / name)
 
 
-def assert_running_blob_failure(query, process, read_metrics, error_marker):
+def assert_running_blob_failure(query, process, read_metrics, error_marker, *, range_read=False):
     assert process.poll() is None, 'Cold process exited before blob outage query'
     before = read_metrics()
     try:
@@ -51,8 +51,8 @@ def assert_running_blob_failure(query, process, read_metrics, error_marker):
         raise AssertionError('Blob outage returned a successful query')
     assert process.poll() is None, 'Cold process exited during blob outage query'
     after = read_metrics()
-    for metric in ('vmtier_query_requests_total', 'vmtier_query_errors_total',
-                   'vmtier_object_get_requests_total'):
+    attempt = 'vmtier_object_range_requests_total' if range_read else 'vmtier_object_get_requests_total'
+    for metric in ('vmtier_query_requests_total', 'vmtier_query_errors_total', attempt):
         delta = after.get(metric, 0) - before.get(metric, 0)
         assert delta > 0, f'Blob outage query did not increment {metric}'
         evidence[metric + '_delta'] = delta

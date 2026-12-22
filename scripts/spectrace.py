@@ -276,10 +276,18 @@ def generate(args) -> int:
             print(proc.stdout + proc.stderr, file=sys.stderr)
             print(f"{args.main}: no sampled execution reached {args.witness}", file=sys.stderr)
             return 1
-        if not args.witness and (proc.returncode != 0 or violated):
+        if not args.witness and violated:
             # The model itself violates the invariant: keep the counterexample.
             print(proc.stdout + proc.stderr, file=sys.stderr)
             print(f"{args.main}: the model violates {args.invariant}", file=sys.stderr)
+            return 1
+        if not violated and proc.returncode != 0:
+            # Quint stopped without a verdict, for example out of memory: no
+            # statement about the model, and no trace is kept.
+            print(proc.stdout + proc.stderr, file=sys.stderr)
+            how = f"was stopped by signal {-proc.returncode}" if proc.returncode < 0 \
+                else f"failed with exit status {proc.returncode}"
+            print(f"{args.main}: quint {how} and reported no violation", file=sys.stderr)
             return 1
         if not files:
             print(proc.stdout + proc.stderr, file=sys.stderr)

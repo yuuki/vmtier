@@ -24,7 +24,7 @@ const otlpFinalTimeout = 5 * time.Second
 // otlpLogEvery is the shortest time between two logged export failures.
 const otlpLogEvery = time.Minute
 
-// otlpStats counts the OTLP exports of this process (ADR 0034).
+// otlpStats counts the OTLP exports of this process (ADR 0036).
 type otlpStats struct {
 	enabled                   atomic.Bool
 	exports, failed, rejected atomic.Uint64

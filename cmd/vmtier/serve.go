@@ -21,6 +21,7 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
@@ -140,6 +141,13 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	reader, err := c.RepositoryReader(blobs, db)
 	if err != nil {
 		return err
+	}
+	if c.DiskCache != nil {
+		reader.Disk, err = indexdisk.Start(ctx, *c.DiskCache)
+		if err != nil {
+			return err
+		}
+		defer reader.Disk.Close()
 	}
 	api := gateway.NewWithContext(ctx, serviceBackend{ctx, reader}, c.GatewayLimits())
 	rpc, err := newRPCServer(rpcAddr, api)

@@ -12,7 +12,7 @@ import (
 )
 
 // OTLP is the optional otlp_metrics section: vmtier serve pushes its own
-// service metrics to an OTLP/HTTP receiver (ADR 0034). Without the section
+// service metrics to an OTLP/HTTP receiver (ADR 0036). Without the section
 // nothing is exported. Header values come only from environment variables,
 // so that no secret is in the configuration file.
 type OTLP struct {

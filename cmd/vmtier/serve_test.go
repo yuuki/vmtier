@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/gateway"
 )
 
@@ -140,9 +144,62 @@ func TestArchiveLoopCountsWindowsCommittedBeforeLeaseLoss(t *testing.T) {
 }
 
 func TestServeShutdownReleasesCatalogOwnership(t *testing.T) {
+	testServeShutdown(t, nil)
+}
+
+func TestServeDiskCacheOwnership(t *testing.T) {
+	// vmselect registers process-global metrics once per server.
+	if os.Getenv("VMTIER_TEST_CACHE_SERVER") != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestServeDiskCacheOwnership$")
+		cmd.Env = append(os.Environ(), "VMTIER_TEST_CACHE_SERVER=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	dir := filepath.Join(t.TempDir(), "indexes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := &indexdisk.Config{Dir: dir, MaxBytes: 1 << 20, MaxEntries: 8, MaxIO: 2, MaxFills: 1, MaxBufferBytes: 32 << 20, ReadTimeoutMS: 50, QueryWaitMS: 100, Eviction: "lru"}
+	testServeShutdown(t, d)
+	s, err := indexdisk.Open(t.Context(), d.Dir, d.MaxBytes, d.MaxEntries)
+	if err != nil {
+		t.Fatalf("shutdown retained disk cache lock: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkActiveDiskCache(t *testing.T, client *http.Client, address string, d *indexdisk.Config) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://" + address + "/metrics")
+		if err == nil {
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err == nil && resp.StatusCode == http.StatusOK && strings.Contains(string(body), "vmtier_disk_cache_active 1\n") {
+				checkExposition(t, string(body))
+				if second, err := indexdisk.Open(t.Context(), d.Dir, d.MaxBytes, d.MaxEntries); err == nil {
+					second.Close()
+					t.Fatal("service did not own disk cache")
+				}
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("disk cache never became active")
+}
+
+func testServeShutdown(t *testing.T, d *indexdisk.Config) {
+	t.Helper()
 	root := t.TempDir()
 	c, _ := sqliteCLIConfig(t, root, false)
 	c.Catalog.Type, c.Catalog.Path = "sqlite", filepath.Join(root, "sqlite")
+	c.DiskCache = d
 	// No windows are eligible yet, so this lifecycle test needs no VM process.
 	c.CoverageStart = time.Now().Add(time.Hour).Truncate(time.Hour).UnixMilli()
 	if err := c.Validate(); err != nil {
@@ -184,6 +241,10 @@ func TestServeShutdownReleasesCatalogOwnership(t *testing.T) {
 	if !started {
 		cancel()
 		t.Fatalf("service never became healthy: %v", <-done)
+	}
+	if d != nil {
+		checkActiveDiskCache(t, client, address, d)
+		client.CloseIdleConnections()
 	}
 	if second, err := catalog.OpenSQLite(context.Background(), c.Catalog.Path, c.Catalog.ID); err == nil {
 		second.Close()
