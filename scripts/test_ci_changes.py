@@ -22,6 +22,10 @@ class SelectTest(unittest.TestCase):
         got = ci_changes.select(None)
         self.assertEqual(got, {"tla": True, "veil": True, "mutation": True, "quint": ALL})
 
+    def test_tag_push_runs_mutants_and_no_model_check(self):
+        got = ci_changes.select_for_tag()
+        self.assertEqual(got, {"tla": False, "veil": False, "mutation": True, "quint": {"include": []}})
+
     def test_workflow_makefile_and_selector_select_everything(self):
         for path in ci_changes.EVERYTHING:
             with self.subTest(path=path):
