@@ -69,6 +69,17 @@ const lifecycleQuantum = 15 * time.Minute
 // it, does.
 const lifecycleWindowTimeout = 1000 * time.Hour
 
+// lifecycleSpanTimeout is the compactor's deadline for one span, and the time
+// that the failed Selects of one search may take. No sequence of steps reaches
+// it either. It is shorter than lifecycleWindowTimeout, so that a step with the
+// outcome slow can pass it and end no attempt of another process.
+const lifecycleSpanTimeout = 200 * time.Hour
+
+// outcomeSlow is the outcome of a compSelect that failed after the failed
+// Selects of its search had taken lifecycleSpanTimeout: the search ends
+// (specs/lifecycle.qnt, "The search position").
+const outcomeSlow = "slow"
+
 // violation is a failed check of one property.
 type violation struct {
 	property string
@@ -102,6 +113,10 @@ type lifecycleState struct {
 	// Comp and Bf are the compactor and the backfiller.
 	Comp lifecycleRep `json:"comp"`
 	Bf   lifecycleRep `json:"bf"`
+	// Resume maps a process to the base window at which the next pass of its
+	// compactor starts to search. A position that makes no difference is the
+	// start, and is left out. The key is 0 on a catalog without a lease.
+	Resume map[string]int `json:"resume,omitempty"`
 	// Late lists the base windows for which the source holds a late sample.
 	Late []int `json:"late"`
 	// Mpu maps a key to the parts of its open multipart upload; a key
@@ -210,6 +225,18 @@ type lifecycleWorld struct {
 	target    int
 	source    *mutableSource
 	archivers map[int]*Archiver
+	// compactors holds the compactor of each process, which keeps its search
+	// position from pass to pass as the one of `vmtier serve` does: until the
+	// process stops, or releases the lease that the compactor was made for.
+	// The key is 0 on a catalog without a lease.
+	compactors map[int]*Compactor
+	// selectFrom is the time from which the compactor's pending Select counts,
+	// selectFailed the time that the failed ones of the pass took, and
+	// searchFailed whether one failed: the pass then reports an error although
+	// it can go on and commit.
+	selectFrom   time.Time
+	selectFailed time.Duration
+	searchFailed bool
 	// attempt is the model's attempt number of each archiver's pass, and
 	// attempts the number of passes that loaded the catalog.
 	attempt  map[int]int
@@ -428,7 +455,7 @@ func newLifecycleWorld(t *testing.T, windows, batch int, kind string) *lifecycle
 	w := &lifecycleWorld{
 		t: t, sim: simtest.New(), cfg: cfg, repo: repo, blobs: blobs, blobDir: blobDir, ledger: ledger,
 		windows: windows, batch: batch, target: lifecycleTarget, source: source,
-		archivers: map[int]*Archiver{}, attempt: map[int]int{},
+		archivers: map[int]*Archiver{}, compactors: map[int]*Compactor{}, attempt: map[int]int{},
 		modelKey: map[string]int{}, implKey: map[int]string{}, intended: map[string]string{},
 		recorded: map[string]bool{}, strays: map[string]bool{},
 		taskAttempt: map[string]int{}, own: map[string]map[string]bool{},
@@ -659,6 +686,8 @@ func (w *lifecycleWorld) leaseStep(step simtest.TraceStep, outcome simtest.Outco
 		}
 		delete(w.leases, a)
 		delete(w.draining, a)
+		// The next lease gets a compactor of its own (archiveWorkers).
+		delete(w.compactors, a)
 	case op.Err != nil && step.Name == "leaseRenew":
 		// After a refused or failed renewal, or one whose reply was lost,
 		// the process drains: it keeps its lease until it releases it.
@@ -1002,10 +1031,20 @@ func (w *lifecycleWorld) apply(step simtest.TraceStep) *violation {
 		if step.Name == "bfCrash" {
 			task = backfillerTask
 		}
-		if !w.sim.Running(task) {
+		// The compactor's process can also stop between two passes.
+		if !w.sim.Running(task) && (task != compactorTask || w.compactors[0] == nil) {
 			return violates(propLifecycleRefinement, "step %s: the %s is not running", step, task)
 		}
 		w.sim.Crash(task)
+		if task == compactorTask {
+			delete(w.compactors, 0)
+		}
+	case "compSelect":
+		if step.Outcome == outcomeSlow {
+			w.sim.Advance(lifecycleSpanTimeout)
+			outcome = simtest.Fail
+		}
+		v = w.stepTask(compactorTask, step.Name, outcome)
 	case "lateWrite":
 		v = w.lateWrite(step.Lo)
 	default:
@@ -1048,8 +1087,8 @@ func (w *lifecycleWorld) startArchiver(a int) *violation {
 	return nil
 }
 
-// startCompactor starts a compaction pass of at most one span. Every window
-// is old enough to compact.
+// startCompactor starts a compaction pass of at most one span, with the
+// compactor that the process keeps. Every window is old enough to compact.
 func (w *lifecycleWorld) startCompactor(who int) *violation {
 	if _, held := w.leases[who]; w.pg != nil && (!held || w.draining[who]) {
 		return violates(propLifecycleRefinement, "compLoad: archiver %d holds no lease for the pass, or drains", who)
@@ -1058,12 +1097,19 @@ func (w *lifecycleWorld) startCompactor(who int) *violation {
 		return violates(propLifecycleRefinement, "compLoad: the compactor still runs its previous pass and waits at %s", w.stepNameOf(w.sim.Pending(compactorTask)))
 	}
 	w.taskAttempt[compactorTask], w.own[compactorTask] = 0, map[string]bool{}
-	// A new process for every pass: a compactor keeps nothing that the model has.
-	compactor := &Compactor{
-		Store: w.store(compactorTask), Catalog: w.catalogOf(compactorTask, who),
-		TargetWindow: time.Duration(w.target) * w.cfg.Window, MaxSpans: 1, SpanTimeout: lifecycleWindowTimeout,
-		PackLimits: w.cfg.PackLimits, IndexEncoding: w.cfg.IndexEncoding,
+	// The view of the catalog carries the lease, which stays the same as long
+	// as the compactor does.
+	view := w.catalogOf(compactorTask, who)
+	compactor := w.compactors[who]
+	if compactor == nil {
+		compactor = &Compactor{
+			Store: w.store(compactorTask), Catalog: view,
+			TargetWindow: time.Duration(w.target) * w.cfg.Window, MaxSpans: 1, SpanTimeout: lifecycleSpanTimeout,
+			PackLimits: w.cfg.PackLimits, IndexEncoding: w.cfg.IndexEncoding,
+		}
+		w.compactors[who] = compactor
 	}
+	w.selectFailed, w.searchFailed = 0, false
 	w.sim.Go(compactorTask, func() error {
 		_, err := compactor.RunPass(context.Background())
 		return err
@@ -1237,6 +1283,13 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		return v
 	}
 	op := w.sim.Step(task, outcome)
+	if step == "compSelect" && op.Err != nil {
+		w.searchFailed = true
+		w.selectFailed += time.Since(w.selectFrom)
+	}
+	if step == "compLoad" || step == "compSelect" {
+		w.selectFrom = time.Now()
+	}
 	// The ledger holds the keys only when the call took effect: when it
 	// succeeded, or when only its reply was lost.
 	if op.Name == "RecordPendingObjects" && (op.Err == nil || errors.Is(op.Err, simtest.ErrLostReply)) {
@@ -1279,14 +1332,17 @@ func (w *lifecycleWorld) stepTask(task, step string, outcome simtest.Outcome) *v
 		}
 		w.generation = status.Generation
 	}
-	// A pass ends with its commit, and it reports the error of the commit.
+	// A pass ends with its commit, and it reports the error of the commit, and
+	// the one of a Select that failed before it.
 	if strings.HasSuffix(step, "Commit") && replacerPrefix[task] != "" {
 		err, done := w.sim.Result(task)
 		if !done {
 			return violates(propLifecycleRefinement, "step %s: %s still waits at %s after its commit", step, task, w.stepNameOf(w.sim.Pending(task)))
 		}
-		if (op.Err != nil) != (err != nil) {
-			return violates(propLifecycleRefinement, "step %s: the commit returned %v, the pass returned %v", step, op.Err, err)
+		failed := op.Err != nil || (task == compactorTask && w.searchFailed)
+		if failed != (err != nil) {
+			return violates(propLifecycleRefinement, "step %s: the commit returned %v (a Select of the pass failed: %t), the pass returned %v",
+				step, op.Err, task == compactorTask && w.searchFailed, err)
 		}
 	}
 	// The retirement must have retired exactly the oldest window.
@@ -1597,6 +1653,14 @@ func (w *lifecycleWorld) observeSnapshot(s lifecycleSnapshot) lifecycleState {
 	}
 	sort.Ints(st.Late)
 	st.Comp, st.Bf = w.observeReplacer(compactorTask), w.observeReplacer(backfillerTask)
+	for who, compactor := range w.compactors {
+		if p := w.searchPosition(compactor, content.start); p != 0 {
+			if st.Resume == nil {
+				st.Resume = map[string]int{}
+			}
+			st.Resume[strconv.Itoa(who)] = p
+		}
+	}
 	for _, key := range s.keys {
 		k, ok := w.modelKey[key]
 		if !ok {
@@ -1705,6 +1769,24 @@ func (w *lifecycleWorld) observeReplacer(task string) lifecycleRep {
 	return rep
 }
 
+// searchPosition is the base window at which the next pass of a compactor
+// starts to search, or 0 when that makes no difference: at or before the
+// retained start, or behind the last bucket that the run can complete
+// (position in specs/lifecycle.qnt).
+func (w *lifecycleWorld) searchPosition(c *Compactor, start int) int {
+	c.mu.Lock()
+	resume := c.resume
+	c.mu.Unlock()
+	if resume.sourceID == "" || resume.ms < w.cfg.CoverageStart {
+		return 0
+	}
+	p := int((resume.ms - w.cfg.CoverageStart) / w.windowMS())
+	if p <= start || p >= w.windows/w.target*w.target {
+		return 0
+	}
+	return p
+}
+
 // diffStates compares the state of the model with the observed one and
 // returns the first difference, or "".
 func diffStates(model, code lifecycleState) string {
@@ -1723,9 +1805,10 @@ func diffStates(model, code lifecycleState) string {
 		{"gc.pc", model.Gc.Pc, code.Gc.Pc},
 		{"comp", model.Comp, code.Comp},
 		{"bf", model.Bf, code.Bf},
+		{"resume", nonNil(model.Resume), nonNil(code.Resume)},
 		{"late", model.Late, code.Late},
 		{"uploads", sortedInts(model.Uploads), sortedInts(code.Uploads)},
-		{"mpu", openUploads(model.Mpu), openUploads(code.Mpu)},
+		{"mpu", nonNil(model.Mpu), nonNil(code.Mpu)},
 		{"lease", model.Lease, code.Lease},
 		{"held", model.Held, code.Held},
 	}
@@ -1763,13 +1846,12 @@ func orderOf(model, code lifecycleState) [][]int {
 	return model.Order
 }
 
-// openUploads is the map of the open uploads, never nil.
-func openUploads(in map[string]int) map[string]int {
-	out := map[string]int{}
-	for key, parts := range in {
-		out[key] = parts
+// nonNil is the map without a difference between an empty and a missing one.
+func nonNil(in map[string]int) map[string]int {
+	if in == nil {
+		return map[string]int{}
 	}
-	return out
+	return in
 }
 
 func sortedInts(in []int) []int {

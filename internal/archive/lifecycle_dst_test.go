@@ -616,6 +616,13 @@ func runLifecycleSimulation(t *testing.T, seed uint64, steps int, mode string) s
 			step.Outcome = string(simtest.OK)
 			w.steps[len(w.steps)-1].Outcome = step.Outcome
 		}
+		// A Select that failed after the failed ones of its search had taken
+		// the compactor's time limit ends the search: another outcome in the
+		// model. A simulated timeout while the call waited makes one.
+		if step.Name == "compSelect" && step.Outcome == string(simtest.Fail) && w.selectFailed >= lifecycleSpanTimeout {
+			step.Outcome = outcomeSlow
+			w.steps[len(w.steps)-1].Outcome = step.Outcome
+		}
 		// The same for a completion that was to store a damaged object: the
 		// endpoint refused it, because the upload was gone.
 		if log := w.sim.Log(); step.Outcome == string(simtest.Torn) && len(log) > calls && log[calls].Name == "CompleteMultipartUpload" && log[calls].Err != nil {
@@ -783,6 +790,11 @@ func (w *lifecycleWorld) enabledSteps(state lifecycleState, archivers int, crash
 			// that runs, so that compactions happen under faults and next
 			// to the other processes, not only in the recovery.
 			out = append(out, simtest.TraceStep{Name: "compLoad"})
+			// The process can stop between two passes too, and it loses its
+			// search position.
+			if crash && len(state.Resume) > 0 {
+				out = append(out, simtest.TraceStep{Name: "compCrash"})
+			}
 			if w.compactable(state) {
 				out = append(out, simtest.TraceStep{Name: "compLoad"}, simtest.TraceStep{Name: "compLoad"})
 			}
