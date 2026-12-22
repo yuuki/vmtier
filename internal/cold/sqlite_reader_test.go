@@ -2,8 +2,10 @@ package cold
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +102,41 @@ func TestSQLiteReaderWarmCacheStillRequiresAuthority(t *testing.T) {
 	}
 	if f.blobs.Stats() != before {
 		t.Fatal("blob I/O happened after authority failure")
+	}
+}
+
+// A stored window that disagrees with its publication digest fails the query,
+// although the cache already holds every object that the window references.
+func TestSQLiteReaderWarmCacheStillChecksPublicationDigest(t *testing.T) {
+	for name, damage := range map[string]string{
+		"changed digest": `UPDATE windows SET digest=lower(hex(zeroblob(32)))`,
+		"lost pack":      `DELETE FROM packs; UPDATE windows SET pack_count=0`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture(t)
+			for range 2 {
+				got, err := f.reader.Search(ctx, query())
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertValues(t, got, 5, 5, 5)
+			}
+			before := f.blobs.Stats()
+			db, err := sql.Open("sqlite3", "file:"+filepath.Join(filepath.Dir(f.blobDir), "catalog", catalog.SQLiteFile)+"?mode=rw&_busy_timeout=5000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(damage); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.reader.Search(ctx, query()); err == nil {
+				t.Fatalf("warm-cache query ignored the digest mismatch: %d blocks", len(got))
+			}
+			if f.blobs.Stats() != before {
+				t.Fatal("blob I/O happened after the digest mismatch")
+			}
+		})
 	}
 }
 
