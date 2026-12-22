@@ -137,6 +137,9 @@ not have:
 - Superseded source objects remain billed in object storage for
   `max(orphan_gc_min_age, 10m)` plus up to one GC interval after compaction
   commits, trading brief duplicate storage for zero-downtime concurrent reads.
+- A catalog backup older than a compaction references the superseded objects and
+  loses the compacted range once they are deleted
+  ([ADR 0036](0036-backups-and-superseded-objects.md)).
 - Cold retention retires a compacted span only once its entire span `[s, e)`
   passes `RetentionBoundary`, so compacted data can remain retained up to
   `compaction_window` longer than uncompacted hourly windows (e.g., up to 24h

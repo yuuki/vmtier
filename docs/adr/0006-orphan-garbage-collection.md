@@ -112,7 +112,9 @@ Orphans created before the upgrade were never recorded and are never collected.
 An upload that is still in flight when its object is deleted can store it again;
 that object stays an orphan, unpublishable because its key is no longer pending.
 Garbage collection never deletes a published object; published windows leave
-only by Cold retention ([ADR 0007](0007-cold-retention.md)).
+only by Cold retention ([ADR 0007](0007-cold-retention.md)). Since compaction and
+backfill, their superseded objects are collected too, and another catalog or an
+older backup may still reference them ([ADR 0036](0036-backups-and-superseded-objects.md)).
 
 The incarnation needs `pg_control_system()` and `pg_walfile_name()`, which
 PostgreSQL grants to every role by default; recording and claiming fail with a

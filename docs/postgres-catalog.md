@@ -87,6 +87,9 @@ request budget allocation; later publications are checked by a subsequent run.
 `catalog backup` and `catalog restore` are SQLite only and refuse a PostgreSQL configuration. Use PostgreSQL
 native backups and WAL/PITR, test restoration, and fence the old authority before
 cutover. A backup alone cannot recover expired Hot history or missing S3 objects.
+Recovery to a time before a compaction or backfill can reference objects that
+garbage collection has since deleted; see
+[backups, compaction, and backfill](operations.md#backups-compaction-and-backfill).
 
 `catalog add-streams -config FILE` adds tenants or sources online. A process still
 configured without them keeps serving, archiving and reporting readiness for the

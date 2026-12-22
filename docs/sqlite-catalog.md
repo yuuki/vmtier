@@ -164,6 +164,19 @@ and rearchives the missing suffix while Hot retention permits. `/ready` remains
 unsuccessful until all required streams catch up. Restoring the metadata alone
 does not restore missing object bytes or expired Hot history.
 
+A backup taken before a window compaction or a manual backfill becomes unusable for
+the replaced windows once garbage collection deletes the superseded objects.
+Restore does not detect this: it succeeds with normal coverage, and queries over
+those windows fail with `object not found`. Take a new backup after a compaction or
+backfill, and keep `service.orphan_gc_min_age` longer than the age of the oldest
+backup that may be restored ([operating rule](operations.md#backups-compaction-and-backfill)).
+After a restore, check that every referenced object still exists before starting
+`serve`; this reads the whole archive:
+
+```sh
+.bin/vmtier verify -config restored.json
+```
+
 Operational recovery still requires backup age plus restore/catch-up time to fit Hot
 headroom. A backup cannot restore expired source history. Unsupported schema versions
 are rejected.
