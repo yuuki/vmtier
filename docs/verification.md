@@ -714,7 +714,7 @@ The cost of a check decides where it runs. The measured times are under
 | Weekly, and on demand | Every Quint model, the TLA+ model and the inductive invariant, whatever changed | `quint`, `tla`, `veil` |
 | | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
-| Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; the life-cycle model's checks | `verification` in `release.yml`, required by `publish` |
+| Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; no model check | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
 
 A model check reads only its model, its runner and the pinned tools, so a
@@ -732,8 +732,10 @@ selects the jobs that they can affect
 | `mutation` | any file except documentation (`docs/`, `*.md`), `spec/`, `specs/*.qnt` and `specs/checks.json` |
 | all of them | `.github/workflows/ci.yml`, `Makefile`, `scripts/ci_changes.py` |
 
-Every job is selected on the weekly run, on a run on demand, for a tag or a
-new branch, and when the changed files cannot be determined. A job that is
+Every job is selected on the weekly run, on a run on demand, for a new
+branch, and when the changed files cannot be determined. A push of a tag
+selects `mutation` but no model check
+([ADR 0036](adr/0036-no-model-checks-on-release-tags.md)). A job that is
 not selected is skipped. `Model and mutant checks` gives one result for
 these jobs: it fails when the selection or a selected job did not pass. No
 job checks that a change to the code comes with the change to the model that
@@ -766,21 +768,10 @@ commit took 32 minutes and the other was stopped at 45. With the lease it has 97
 hundred states takes 17 seconds, most of it the start of Quint and of the
 Java machine, so `scripts/quint.py` now runs two checks at the same time
 (`QUINT_JOBS`); the checks and their results are the same. The `verification` job of `release.yml` has a limit of 60
-minutes for `make verify MBT_TRACES=300`, 2,000 simulation seeds and the same
-model checks. From the times of the pull request jobs (24 min and 14 min) and
-of the simulation it should take about 50 minutes; it has not run with these
-checks, and its limit may have to be raised before the next release. The
-checks of multipart uploads add about 5 minutes to the model checks and
-about 4 minutes to `make verify` on the machine of the
-[results](#results), and the nine new witnesses are checked by their kept
-traces. The release job also runs 100 seeds on the S3 endpoint (372 s on
-that machine) and 200 traces of the two multipart instances instead of 40.
-With these additions the estimate for it is above its limit of 60 minutes:
-whoever cuts the next release must raise that limit or split the job. The
-weekly `verify-deep` run (limit 120 minutes) gains 250 runs of 120 steps on
-the S3 endpoint and 666 multipart traces; it has not run with them, and no
-time was measured for it. The changes that added these checks do not edit
-the workflows.
+minutes for `make verify MBT_TRACES=300` and 2,000 simulation seeds. It runs
+no model check ([ADR 0036](adr/0036-no-model-checks-on-release-tags.md)): on
+the run for `v0.1.0-rc.6` the two commands took 24 and 17 minutes, and the
+model checks that followed them passed the limit.
 
 The lease adds to each of these. On the pull request that added it, with 92
 model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)` 28 and
