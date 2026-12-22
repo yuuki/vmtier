@@ -1434,6 +1434,19 @@ func (w *lifecycleWorld) recordTimes() map[string]int64 {
 
 // plan selects every published window from the catalog.
 func (w *lifecycleWorld) plan() (catalog.Status, catalog.QueryPlan) {
+	status, plan, refused := w.storedPlan()
+	if refused != nil {
+		w.t.Fatal(refused)
+	}
+	return status, plan
+}
+
+// storedPlan is plan for a catalog that may be damaged. Select refuses a
+// range that lacks a stored window, and the refusal names no property. So
+// storedPlan then selects each stored window alone and also returns the
+// refusal: the checks see what the catalog holds, and checkSnapshot fails on
+// the refusal if no property explains it.
+func (w *lifecycleWorld) storedPlan() (status catalog.Status, plan catalog.QueryPlan, refused error) {
 	ctx := context.Background()
 	status, err := w.repo.Status(ctx)
 	if err != nil {
@@ -1443,11 +1456,45 @@ func (w *lifecycleWorld) plan() (catalog.Status, catalog.QueryPlan) {
 		w.t.Fatalf("the catalog has %d streams, want 1", len(status.Coverage))
 	}
 	end := w.cfg.CoverageStart + int64(w.windows+8)*w.windowMS()
-	plan, err := w.repo.Select(ctx, catalog.Selection{Tenant: w.cfg.Tenants[0], Start: w.cfg.CoverageStart, End: end})
+	plan, refused = w.repo.Select(ctx, catalog.Selection{Tenant: w.cfg.Tenants[0], Start: w.cfg.CoverageStart, End: end})
+	if refused == nil {
+		return status, plan, nil
+	}
+	plan = catalog.QueryPlan{}
+	for _, bounds := range w.storedBounds() {
+		one, err := w.repo.Select(ctx, catalog.Selection{Tenant: w.cfg.Tenants[0], Start: bounds[0], End: bounds[1]})
+		if err != nil {
+			w.t.Fatalf("%v; the stored window [%d,%d) alone: %v", refused, bounds[0], bounds[1], err)
+		}
+		for _, window := range one.Windows {
+			// Overlapping rows select each other.
+			if window.Start == bounds[0] && window.End == bounds[1] {
+				plan.Windows = append(plan.Windows, window)
+			}
+		}
+	}
+	return status, plan, refused
+}
+
+// storedBounds reads the bounds of the window rows, in time order.
+func (w *lifecycleWorld) storedBounds() [][2]int64 {
+	rows, err := w.ledger.QueryContext(context.Background(), `SELECT start_ms, end_ms FROM windows ORDER BY start_ms`)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return status, plan
+	defer rows.Close()
+	var out [][2]int64
+	for rows.Next() {
+		var bounds [2]int64
+		if err := rows.Scan(&bounds[0], &bounds[1]); err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, bounds)
+	}
+	if err := rows.Err(); err != nil {
+		w.t.Fatal(err)
+	}
+	return out
 }
 
 func (w *lifecycleWorld) publishedKeys() map[string]bool {
@@ -1485,14 +1532,16 @@ type publishedContent struct {
 	status          catalog.Status
 	start, coverage int
 	windows         []publishedWindow
+	// refused is the error of a selection of the whole range, or nil.
+	refused error
 }
 
 // published reads the published windows and the samples of their packs.
 func (w *lifecycleWorld) published() *publishedContent {
-	status, plan := w.plan()
+	status, plan, refused := w.storedPlan()
 	stream := status.Coverage[0]
 	ms := w.windowMS()
-	out := &publishedContent{status: status,
+	out := &publishedContent{status: status, refused: refused,
 		start: int((stream.Start - w.cfg.CoverageStart) / ms), coverage: int((stream.End - w.cfg.CoverageStart) / ms)}
 	for _, window := range plan.Windows {
 		lo := int((window.Start - w.cfg.CoverageStart) / ms)
@@ -1768,6 +1817,9 @@ func (w *lifecycleWorld) checkSnapshot(s lifecycleSnapshot) *violation {
 	}
 	if next != stream.End {
 		return violates(propCoverageContiguous, "published windows end at %d, coverage at %d", next, stream.End)
+	}
+	if content.refused != nil {
+		w.t.Fatalf("the stored windows partition the coverage, but the catalog refuses to select them: %v", content.refused)
 	}
 	// A compacted span lies in one bucket of the compaction window, as the
 	// span that the model's compSelect takes.

@@ -54,6 +54,10 @@
  *   gcDelete    one DeleteObject;
  *   fault       an object lost or corrupted outside vmtier (a lifecycle rule,
  *               another catalog's retention, bit rot);
+ *   catalogFault  a window row lost or shortened outside vmtier while its
+ *               stream's coverage stays (a manual change of the database, a
+ *               damaged index that hides the row), in the coldread_damaged_*
+ *               instances only;
  *   tick, jump  the clocks advancing.
  * Time is discrete. The gateway measures its deadline on its own monotonic
  * clock (now); the catalog ages ledger records on its own wall clock
@@ -105,6 +109,12 @@ module coldread {
   // An administrator's backfill replaces one published window or span with a
   // pack of the same bounds that holds its samples and added ones (ADR 0023).
   const BACKFILL: bool
+  // Select fails when the windows it read leave a part of the query's range
+  // inside a stream's [start, coverage) uncovered (ADR 0037).
+  const CHECK_COVERAGE: bool
+  // Bound of the window rows lost or shortened outside vmtier. With 0 the
+  // catalog is what the TLA+ model checks (CatalogContiguous).
+  const MAX_CATALOG_FAULTS: int
 
   type Ref = { src: str, idx: int, end: int, key: int }
   type Got = { key: int, bytes: int }
@@ -145,6 +155,7 @@ module coldread {
     cache: int -> int,
     faults: int,
     faulted: Set[int],
+    catalogFaults: int,
     lastPlan: Snapshot,       // the last plan, for the variant that reuses it
     retiring: Ref,            // the window of an open retirement transaction (key 0: none)
     compacting: Set[Ref],     // source windows of an open compaction transaction
@@ -202,6 +213,7 @@ module coldread {
       cache: KEYS.mapBy(_ => 0),
       faults: 0,
       faulted: Set(),
+      catalogFaults: 0,
       lastPlan: { valid: false, windows: Set(), cov: SOURCES.mapBy(_ => 0), start: SOURCES.mapBy(_ => 0) },
       retiring: noRef,
       compacting: Set(),
@@ -240,6 +252,23 @@ module coldread {
     all {
       s' = { ...s, objects: s.objects.set(k, v), faults: s.faults + 1, faulted: s.faulted.union(Set(k)) },
       lastStep' = "storage-fault",
+    },
+  }
+
+  // A window row disappears, or a compacted span ends earlier, while the
+  // coverage of its stream stays. No replacement or retirement transaction is
+  // open: it would hold the catalog's lock and its own copy of the row.
+  action catalogFault(r: Ref): bool = all {
+    s.catalogFaults < MAX_CATALOG_FAULTS,
+    s.retiring.key == 0,
+    s.compactNew.key == 0,
+    s.windows.contains(r),
+    nondet cut = INDEXES.oneOf()
+    all {
+      r.idx <= cut and cut < r.end,
+      val rest = if (cut == r.idx) Set() else Set({ ...r, end: cut })
+      s' = { ...s, windows: s.windows.exclude(Set(r)).union(rest), catalogFaults: s.catalogFaults + 1 },
+      lastStep' = "catalog-fault",
     },
   }
 
@@ -459,11 +488,20 @@ module coldread {
   def current(st: State): Snapshot =
     { valid: true, windows: st.windows, cov: st.coverage, start: st.start }
 
+  // planReader.checkCoverage: the selected windows of every stream cover the
+  // query's range inside the stream's [start, coverage) of the same snapshot.
+  def covered(qr: Query, snap: Snapshot): bool =
+    SOURCES.forall(src => INDEXES.forall(idx =>
+      (qr.lo <= idx and idx <= qr.hi and snap.start.get(src) <= idx and idx < snap.cov.get(src))
+        implies snap.windows.exists(r => r.src == src and r.idx <= idx and idx < r.end)))
+
   action plan(i: int): bool = all {
     SNAPSHOT_SELECT,
     s.q.get(i).phase == Planning,
     live(s, i),
-    if (s.catalogUp)
+    if (s.catalogUp and CHECK_COVERAGE and not(covered(s.q.get(i), current(s))))
+      all { s' = failQuery(s, i, "coverage"), lastStep' = "coverage-error" }
+    else if (s.catalogUp)
       all {
         s' = { ...planned(s, i, current(s), true), lastPlan: if (PLAN_EVERY_QUERY) s.lastPlan else current(s) },
         lastStep' = "plan",
@@ -576,7 +614,7 @@ module coldread {
     nondet src = SOURCES.oneOf()
     any { publish(src), compactBegin(src) },
     nondet r = s.windows.oneOf()
-    any { retireBegin(r), backfillBegin(r) },
+    any { retireBegin(r), backfillBegin(r), catalogFault(r) },
     nondet k = KEYS.oneOf()
     any { gcClaim(k), settle(k), storageFault(k), evict(k) },
     nondet i = QUERIES.oneOf()
@@ -691,6 +729,11 @@ module coldread {
   val NeverRetiredObjectDeleted = lastStep != "gc-delete"
   val NeverCatalogError = lastStep != "catalog-error"
   val NeverMissingError = lastStep != "missing-error"
+  val NeverCoverageError = lastStep != "coverage-error"
+  // Damage outside a query's range does not fail the query.
+  val NeverSuccessOnDamagedCatalog =
+    not(lastStep == "success" and s.catalogFaults > 0
+      and QUERIES.exists(i => s.q.get(i).phase == QOk and s.q.get(i).plan.size() > 0))
   val NeverChecksumError = lastStep != "checksum-error"
   val NeverTimeout = lastStep != "timeout"
   val NeverCacheHit = lastStep != "fetch-cache"
@@ -742,6 +785,7 @@ module coldread_impl {
     AGE_FROM_COMMIT = true,
     COVERAGE_FIRST = true,
     COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -754,6 +798,7 @@ module coldread_impl_streams {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -766,6 +811,7 @@ module coldread_compact_impl {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -779,6 +825,7 @@ module coldread_backfill_impl {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = true,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -792,6 +839,7 @@ module coldread_backfill_record_before_commit {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = true,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -804,6 +852,7 @@ module coldread_compact_record_before_commit {
     GC_MIN_AGE = 1, MAX_TIME = 4, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = false, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -815,6 +864,7 @@ module coldread_no_finish_deadline {
     GC_MIN_AGE = 1, MAX_TIME = 2, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -827,6 +877,7 @@ module coldread_retire_only_after_success {
     GC_MIN_AGE = 1, MAX_TIME = 2, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -841,6 +892,7 @@ module coldread_clock_jump {
     MAX_CLOCK_JUMP = 2,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -854,6 +906,7 @@ module coldread_clock_jump_within_margin {
     MAX_CLOCK_JUMP = 1,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -866,6 +919,7 @@ module coldread_cap_exceeds_age {
     REQUEST_CAP = 4,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -878,6 +932,7 @@ module coldread_no_catalog_floor {
     CATALOG_FLOOR = false,
     SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -892,6 +947,7 @@ module coldread_record_before_commit {
     AGE_FROM_COMMIT = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     VERIFY_CHECKSUMS = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -905,6 +961,7 @@ module coldread_windows_before_coverage {
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = false,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = false, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -918,6 +975,7 @@ module coldread_no_snapshot_code_order {
     SNAPSHOT_SELECT = false, COVERAGE_FIRST = true,
     CATALOG_FLOOR = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = false, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -930,6 +988,7 @@ module coldread_stale_plan {
     PLAN_EVERY_QUERY = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, MISSING_IS_ERROR = true, VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -942,6 +1001,7 @@ module coldread_missing_as_empty {
     MISSING_IS_ERROR = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, VERIFY_CHECKSUMS = true,
     AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
   ).*
 }
 
@@ -954,6 +1014,47 @@ module coldread_no_checksum {
     VERIFY_CHECKSUMS = false,
     CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
     AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 0,
+  ).*
+}
+
+// A window row is lost or shortened outside vmtier while the coverage stays.
+// CatalogContiguous does not hold here; a query over the damage must fail
+// instead of returning less (ADR 0037). The second run of the query meets the
+// cache that the first one filled. Two ticks reach the deadline but not the
+// minimum age of garbage collection, which coldread_compact_impl covers.
+module coldread_damaged_catalog {
+  import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 2, MAX_RUNS = 2, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 1,
+  ).*
+}
+
+// Two streams: damage in one stream is not hidden by the windows of the other.
+module coldread_damaged_catalog_streams {
+  import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
+    SOURCES = Set("s1", "s2"), NUM_WINDOWS = 1, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 3, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = false, BACKFILL = false,
+    CHECK_COVERAGE = true, MAX_CATALOG_FAULTS = 1,
+  ).*
+}
+
+// The code before ADR 0037: Select returns the windows that it found.
+module coldread_damaged_catalog_unchecked {
+  import coldread(
+    CHECK_FINISH_DEADLINE = true, ALLOW_RETIRED_FINISH = true,
+    SOURCES = Set("s1"), NUM_WINDOWS = 2, QUERIES = Set(0), REQUEST_CAP = 2, MIN_RETIRED_AGE = 3,
+    GC_MIN_AGE = 1, MAX_TIME = 3, MAX_RUNS = 1, MAX_CLOCK_JUMP = 0, MAX_STORAGE_FAULTS = 0,
+    CATALOG_FLOOR = true, SNAPSHOT_SELECT = true, PLAN_EVERY_QUERY = true, MISSING_IS_ERROR = true,
+    VERIFY_CHECKSUMS = true, AGE_FROM_COMMIT = true, COVERAGE_FIRST = true, COMPACT = true, BACKFILL = false,
+    CHECK_COVERAGE = false, MAX_CATALOG_FAULTS = 1,
   ).*
 }
 

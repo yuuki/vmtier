@@ -156,13 +156,15 @@ A successful query returned the verified content of every window in its plan and
 
 ### S-READ-2 PlanComplete
 
-A plan holds every window of its range between the start and the coverage end that it reports.
+A plan holds every window of its range between the start and the coverage end that it reports. When the catalog lacks such a window, the selection is an error.
 
 - Status: **checked**
 - Formal statement: `PlanComplete` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
-- Code: `Select` (`internal/catalog/sqlite.go`)
-- Checked by: `model-checking`
+- Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`)
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`
 - Assumes: A-CAT-1
+- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code.
 
 ### S-READ-3 SuccessFresh
 
