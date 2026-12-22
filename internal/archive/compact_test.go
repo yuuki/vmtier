@@ -621,7 +621,7 @@ func TestCompactorSubdividesAndSkipsOnSampleLimit(t *testing.T) {
 // stays usable until garbage collection deletes them. After that, a restore
 // still succeeds with the same coverage, but queries over the compacted range
 // fail with an error; a backup taken after the compaction is not affected
-// (docs/adr/0036-backups-and-superseded-objects.md).
+// (docs/adr/0038-backups-and-superseded-objects.md).
 func TestCompactionInvalidatesOlderBackupAfterCollection(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

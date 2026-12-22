@@ -510,7 +510,7 @@ func TestCheckStoredKept(t *testing.T) {
 // A backfill supersedes objects through the same ledger as a compaction, so a
 // backup taken before it also becomes unusable for the replaced window once
 // garbage collection deletes them. The window that the backfill left alone
-// stays readable (docs/adr/0036-backups-and-superseded-objects.md).
+// stays readable (docs/adr/0038-backups-and-superseded-objects.md).
 func TestBackfillInvalidatesOlderBackupAfterCollection(t *testing.T) {
 	ctx := context.Background()
 	f := newBackfillFixture(t)

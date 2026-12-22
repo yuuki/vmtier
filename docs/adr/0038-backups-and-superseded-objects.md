@@ -1,4 +1,4 @@
-# ADR 0036: Backups and the objects that compaction and backfill supersede
+# ADR 0038: Backups and the objects that compaction and backfill supersede
 
 ## Status
 

@@ -139,7 +139,7 @@ not have:
   commits, trading brief duplicate storage for zero-downtime concurrent reads.
 - A catalog backup older than a compaction references the superseded objects and
   loses the compacted range once they are deleted
-  ([ADR 0036](0036-backups-and-superseded-objects.md)).
+  ([ADR 0038](0038-backups-and-superseded-objects.md)).
 - Cold retention retires a compacted span only once its entire span `[s, e)`
   passes `RetentionBoundary`, so compacted data can remain retained up to
   `compaction_window` longer than uncompacted hourly windows (e.g., up to 24h

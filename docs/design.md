@@ -258,7 +258,7 @@ Without compaction and backfill, garbage collection deletes only objects that no
 ([ADR 0006](adr/0006-orphan-garbage-collection.md)) or that Cold retention retired
 long enough ago that no query still reads them ([ADR 0007](adr/0007-cold-retention.md)).
 Objects that compaction or backfill superseded are deleted after the same wait; an
-older catalog backup may still reference them ([ADR 0036](adr/0036-backups-and-superseded-objects.md)).
+older catalog backup may still reference them ([ADR 0038](adr/0038-backups-and-superseded-objects.md)).
 Catalog failure remains a query error, including with a warm object cache.
 
 ## Archive pipeline and bounded verification

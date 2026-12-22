@@ -97,7 +97,7 @@ point-in-time recovery as well. A recovery of PostgreSQL 16 to a time before a
 compaction failed in the same way in one manual check. A recovery to a time
 before a backfill was not tested; expect the same. `verify` runs online there.
 
-See [ADR 0036](adr/0036-backups-and-superseded-objects.md) for the evidence and the options considered.
+See [ADR 0038](adr/0038-backups-and-superseded-objects.md) for the evidence and the options considered.
 
 ## Sakura Object Storage
 
