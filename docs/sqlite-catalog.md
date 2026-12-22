@@ -94,6 +94,10 @@ The result contains references and complete coverage end, **not metric query res
 or an assertion that the requested interval is fully covered**. The service reader
 applies age/coverage rules and verifies fetched object contents separately.
 
+Every selection, including those of queries and `verify`, compares the stored
+publication digest of each selected window with its bounds and pack references.
+A difference is an error, also when the objects are already cached.
+
 `status` and `verify` are available while `serve` is stopped:
 
 ```sh

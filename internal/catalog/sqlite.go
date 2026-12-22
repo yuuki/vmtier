@@ -557,7 +557,7 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 		return out, err
 	}
 	plan := newPlanReader(tx, sel, state)
-	out, err = plan.build(ctx, s.selectWindows, s.loadPacks, false)
+	out, err = plan.build(ctx, s.selectWindows, s.loadPacks, true)
 	if err != nil {
 		return out, err
 	}
@@ -565,9 +565,10 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 }
 
 // selectWindows adds the stored windows of one source that overlap
-// [selStart, upper+1) to the plan. Because spans are contiguous and
-// non-overlapping, at most one span with start_ms <= selStart can straddle
-// selStart; one index seek finds its start_ms without scanning earlier history.
+// [selStart, upper+1) to the plan, with their publication digests. Because
+// spans are contiguous and non-overlapping, at most one span with
+// start_ms <= selStart can straddle selStart; one index seek finds its
+// start_ms without scanning earlier history.
 func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID string, selStart, upper int64) error {
 	lower := selStart
 	var prev int64
@@ -577,7 +578,7 @@ func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID s
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant=? AND source_id=? AND start_ms>=? AND start_ms<=? AND end_ms>? ORDER BY start_ms LIMIT ?`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
+	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count,digest FROM windows WHERE tenant=? AND source_id=? AND start_ms>=? AND start_ms<=? AND end_ms>? ORDER BY start_ms LIMIT ?`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
 	if err != nil {
 		return err
 	}
@@ -585,7 +586,7 @@ func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID s
 	for rows.Next() {
 		v := plan.newWindow(sourceID)
 		var generation int64
-		if err := rows.Scan(&v.id, &v.window.Start, &v.window.End, &generation, &v.count); err != nil {
+		if err := rows.Scan(&v.id, &v.window.Start, &v.window.End, &generation, &v.count, &v.digest); err != nil {
 			return err
 		}
 		if err := plan.addWindow(v, generation); err != nil {
