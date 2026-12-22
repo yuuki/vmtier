@@ -200,6 +200,7 @@ the code's state to the model's:
 | `arch[a].pc` | The call that the archiver waits to make (`RecordPendingObjects` is `ALoaded`, and so on); idle when its pass returned |
 | `gc.pc`, the next key, `deleted`, `failed` | The call that the collector waits to make and its arguments |
 | `comp.pc`, `bf.pc`, the next source key | The call that the compactor or the backfiller waits to make; while it reads its sources, the key that the call names |
+| `resume[a]` | The search position that the compactor of the process keeps between its passes (`Compactor.resume`), as a base window index: 0 when it has none, and also when the position excludes nothing (at or before the retained start, or behind the last bucket that the instance can complete) |
 | key `2a-1`, `2a` | The index and payload keys of the a-th attempt. An archiver takes its attempt when it has read the catalog; a compactor or a backfiller when it has read its last source object. In both cases the code then draws the nonce of the keys, so the keys sort by attempt in the model and in the code |
 
 Not everything is compared, and the model and the code need not agree on
@@ -289,7 +290,7 @@ regression test.
 | --- | --- | --- |
 | `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, 2 seeds on the S3 endpoint (1 under the race detector), the determinism check, the crash tests. With `VMTIER_TEST_POSTGRES_DSN` also the 9 kept traces of the lease, 10 seeds with the lease and the determinism check with the lease; without it these are skipped | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
-| `make test-mbt` | Fresh traces of ten model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the three with compaction and backfill, the two with the lease and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones. Quint keeps every sampled trace in memory until its run ends, so its Node.js process gets a heap of `MBT_NODE_HEAP` MB (12,288): with `MBT_TRACES=1000`, `lifecycle_replace` needs about 5 GB and stopped at the default limit of about 4 GB in the weekly run of 2026-12-17. The replay has a timeout of `MBT_TIMEOUT` (60 minutes): at 1,000 traces per instance it took 19 minutes, more than the default of `go test` | Go, Node.js 20+, PostgreSQL |
+| `make test-mbt` | Fresh traces of eleven model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the four with compaction or backfill, the two with the lease and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones. Quint keeps every sampled trace in memory until its run ends, so its Node.js process gets a heap of `MBT_NODE_HEAP` MB (12,288): with `MBT_TRACES=1000`, `lifecycle_replace` needs about 5 GB and stopped at the default limit of about 4 GB in the weekly run of 2026-12-17. The replay has a timeout of `MBT_TIMEOUT` (60 minutes): at 1,000 traces per instance it took 19 minutes, more than the default of `go test` | Go, Node.js 20+, PostgreSQL |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each, a twentieth as many seeds on the S3 endpoint and a quarter as many on PostgreSQL with the lease | Go, PostgreSQL |
 | `make test-trace-validation` | The simulated runs of `TV_SEEDS` seeds, one run on the S3 endpoint for every twenty seeds and one with the lease for every four (at least one of each), checked against the model | Go, Node.js 20+, PostgreSQL |
 | `make test-mutation` | Every mutant of `specs/mutants.json` | Go, PostgreSQL |
@@ -359,6 +360,8 @@ detection of it (the last table of this section).
 | `compact-ignores-digests` | `CompactWindows` compares only the bounds of the stored windows with its plan, not their digests. | `lifecycle_compact_stale_sources` | must name S-COV-4: does | passes (nothing required) |
 | `compact-first-window-only` | The compactor merges only the first source window of a span; its own verification compares the new pack with what it loaded and passes. | none | must name R-LIFE-1: does | must name S-COV-4: does |
 | `compact-merges-nothing` | A compaction pass selects its candidates and then merges none of them. | none | must name R-LIFE-1: does | must name L-REPL-1: does |
+| `compact-forgets-position` | The compactor does not keep its search position after a candidate: every pass takes the first bucket again, so one that fails every time hides the later ones. | none | must name R-LIFE-1: does | passes (nothing required) |
+| `compact-never-wraps` | A resumed compaction pass does not search the part of the stream before its position: a bucket whose compaction failed is never tried again. | none | must name R-LIFE-1: does | must name L-REPL-1: does |
 | `compact-misaligned-buckets` | The compactor aligns its buckets on the retained start of the stream instead of the coverage origin. | none | passes (nothing required) | must name R-LIFE-1: does |
 | `compact-changes-values` | The compactor changes the value of every sample that it merges; its own verification compares with what it changed. | none | must name S-COV-4: does | must name S-COV-4: does |
 | `compact-swallows-commit-error` | The compactor ignores the error of `CompactWindows`. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
@@ -400,7 +403,7 @@ not run that code.
 | `lease-renew-keeps-expiry` | `RenewLease` reports success and does not extend the expiry. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 | `lease-ttl-in-seconds` | `AcquireLease` takes the time to live in seconds. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 
-All 50 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 52 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -467,6 +470,11 @@ How to read the table:
   a retirement before a compaction on three or more windows, and no kept
   trace has that. The simulation detects it through the check that a span
   lies in one bucket.
+- `compact-forgets-position` breaks no property of the simulation: its
+  recovery has no fault, so the compactor merges the first bucket and then
+  reaches the later ones without a position. The comparison with the model
+  detects it. A bucket that fails every time is the subject of
+  `internal/archive/compact_search_test.go`.
 - `compact-unrecorded`, `replace-keeps-records` and `replace-uncounted`
   change the transaction that compaction and backfill share
   (`replaceWindows`). The suites do not say which of the two processes
@@ -1162,12 +1170,16 @@ behavior. They cannot detect a missing reload in the Go pass.
   windows, catalog upgrade, backup, restore and migration.** The model has
   none of them.
 - **Parts of compaction.** A pass compacts one span (`MaxSpans: 1`), so the
-  loop over several spans and its `More` result never run. Every pass has a
-  new compactor, so the position from which later passes of one compactor
-  search is not on the path: such a pass can take a bucket that is not the
-  first, and select the same stream twice, which the model does not allow.
-  `internal/archive/compact_search_test.go` and `compact_failure_test.go` in
-  the same directory test the position (issue #141). The subdivision
+  loop over several spans never runs and nothing compares its `More` result.
+  The search position is on the path for one stream: a compactor lives until
+  its process stops or its lease ends, a pass starts behind the last
+  candidate of the one before, and it selects the part before the position
+  second. What the position does with several streams is not on the path:
+  the order of the streams, and that a search that failed for too long
+  goes on with the stream behind the one that failed (with one stream, it
+  goes back to the start). `internal/archive/compact_search_test.go` and
+  `compact_failure_test.go` in the same directory test that (issue #141).
+  The subdivision
   of a span at the sample limit, the skip list, `MinAge` (every window is old
   enough), the input size limit and empty source windows are not on the
   path. The compaction window is two base windows.
@@ -1189,8 +1201,10 @@ behavior. They cannot detect a missing reload in the Go pass.
   is started only for a window that has a late sample in the source; a late
   sample is written only to a published, retained window, at most two before
   the recovery, and then one for every retained base window. The compactor
-  is a new process for every pass, so nothing that it keeps between passes
-  (the skip list) is exercised. Most replacements still commit in the
+  is one process until a crash stops it or its lease ends, as in `serve`. Of
+  what it keeps between passes, the search position is exercised and the
+  skip list is not. The recovery keeps the compactor and its position. Most
+  replacements still commit in the
   recovery, which has no fault; the test fails when a run of twenty or more
   seeds commits none before it (see [Results](#results) for the counts).
 - **What the simulation checks without the model.** It follows the calls
@@ -1238,10 +1252,10 @@ behavior. They cannot detect a missing reload in the Go pass.
   reading a source object fail but never lose a reply or return damaged
   bytes.
 - **Sampling.** The model-based traces are samples of Quint's random
-  simulator from ten small instances (at most four attempts, two faults
+  simulator from eleven small instances (at most six attempts, two faults
   and one crash); they are not coverage-guided, and rare outcomes are thin
   (in 60 traces of the main instance: four torn uploads and one partial).
-  The traces of the three instances with compaction and backfill, of the two
+  The traces of the four instances with compaction or backfill, of the two
   with multipart uploads and of the two with the lease, and every kept trace, are sampled with `sampleStep`, which takes seven steps in
   eight from a list of calls that succeed and a few chosen faults (a lost
   commit, a failed record, a damaged upload, a retirement under a
@@ -1273,7 +1287,9 @@ behavior. They cannot detect a missing reload in the Go pass.
   code's I/O and SQL in a proof assistant; see the roadmap.
 - **Larger instances.** TLC covers the instances in `specs/lifecycle.qnt`
   (at most two windows, four attempts, two faults, one crash; one compaction
-  bucket; one late sample). The Veil model removes the bounds for its
+  bucket; one late sample), and `lifecycle_compact_resume` with four windows,
+  two compaction buckets and six attempts, without the collector, retirement
+  and backfill. The Veil model removes the bounds for its
   relational abstraction only, and nothing checks that this abstraction
   covers the Quint model: a change to `lifecycle.qnt` does not fail `make
   test-veil`. The Veil model has no compaction, no backfill, no multipart

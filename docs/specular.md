@@ -50,7 +50,7 @@ scripts/specular.py byom  ->  .cache/specular/byom/  ->  specular run --byom ...
 Existing parts that are reused without change: the TLA+ model and its 25
 configurations, the TLC runner `scripts/tlc.py` and the pinned
 `tla2tools.jar`, the simulation harness `internal/simtest` with its fault
-injection, the recorded-trace format, the 52 kept traces, the mutants of
+injection, the recorded-trace format, the 57 kept traces, the mutants of
 `specs/mutants.json` and `scripts/mutate.py`, and `scripts/with_postgres.py`.
 No production code is instrumented.
 
@@ -97,9 +97,9 @@ Where files go:
 
 ```sh
 make specular-model         # TLC over the derived module: 9 configurations
-make test-specular          # the derived module, 52 kept traces, 14 negative controls
+make test-specular          # the derived module, 57 kept traces, 14 negative controls
 make test-specular-traces   # record SPECULAR_SEEDS seeds of the simulation and check them (Go, PostgreSQL)
-make test-specular-mutants  # the failing run of each of the 50 mutants (Go, PostgreSQL)
+make test-specular-mutants  # the failing run of each of the 52 mutants (Go, PostgreSQL)
 python3 scripts/specular.py check <trace.json|.ndjson>...   # any recorded run
 ```
 
@@ -244,7 +244,7 @@ object, a claimed key of a published window, coverage past the published
 windows, a generation that skips, a forgotten key that was never deleted, a
 lease token used twice, and a live lease taken by another archiver.
 
-`make test-specular-mutants` runs each of the 50 deliberate defects of the Go
+`make test-specular-mutants` runs each of the 52 deliberate defects of the Go
 code (`specs/mutants.json`) under the simulation suite that detects it, and
 checks the run that the suite kept as its failure.
 [`spec/specular/mutants.json`](../spec/specular/mutants.json) has the verdict
@@ -262,7 +262,7 @@ Canonical `GcStep` requires an abort before `GcDelete` for that key, so
 the run is rejected at deletion, before forgetting the ledger entry
 could violate `MultipartUploadsAccounted`.
 
-28 of 50 are detected by the TLA+ model alone, from the recorded run and
+28 of 52 are detected by the TLA+ model alone, from the recorded run and
 without the property checks of the Go tests. They include all mutants of
 the read back, of the ledger and publication records, of the replacement
 transaction's records and bounds, of the upload ID, and 8 of the 10 mutants
@@ -274,9 +274,9 @@ The accepted classes are:
 
 | Class | Mutants | Why the model accepts the run |
 | --- | --- | --- |
-| No progress | `publish-always-fails`, `claim-skips-claimed`, `claim-skips-pending`, `compact-merges-nothing`, `retire-does-nothing` | The model has no liveness property: a run in which nothing happens is a behavior |
+| No progress | `publish-always-fails`, `claim-skips-claimed`, `claim-skips-pending`, `compact-merges-nothing`, `compact-never-wraps`, `retire-does-nothing` | The model has no liveness property: a run in which nothing happens is a behavior |
 | Sample contents | `compact-changes-values`, `compact-first-window-only`, `backfill-changes-stored-values`, `backfill-exports-first-base-window` | The model gives every pack of a span the same content |
-| The order of calls only | `swallow-put-error`, `multipart-no-abort-after-error`, `multipart-swallows-completion-error`, `multipart-repeats-first-part`, `compact-swallows-commit-error`, `compact-misaligned-buckets`, `reuse-attempt-keys`, `lease-retry-extends`, `lease-renew-keeps-expiry` | The states of the run are states of the model; only the comparison of the calls with `specs/lifecycle.qnt` (R-LIFE-1) fails. The model has no expiry time to observe, only whether the lease is live |
+| The order of calls only | `swallow-put-error`, `multipart-no-abort-after-error`, `multipart-swallows-completion-error`, `multipart-repeats-first-part`, `compact-swallows-commit-error`, `compact-misaligned-buckets`, `compact-forgets-position`, `reuse-attempt-keys`, `lease-retry-extends`, `lease-renew-keeps-expiry` | The states of the run are states of the model; only the comparison of the calls with `specs/lifecycle.qnt` (R-LIFE-1) fails. The model has no expiry time to observe, only whether the lease is live |
 | The payload object alone | `forget-undeleted`, `swallow-delete-error` | The index object stands for the pair; a payload left behind is not projected |
 | Which state a process read | `no-generation-check`, `compact-ignores-digests` | The run does not show which catalog state an attempt read, so the search lets the model read a newer one |
 
