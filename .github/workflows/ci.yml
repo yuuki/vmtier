@@ -31,7 +31,7 @@ jobs:
   # and the mutants only the Go code, its tests and their manifest. Every
   # job is selected on the weekly run, on a run on demand, after a change to
   # this file or the Makefile, and when the changed files cannot be
-  # determined. A job that is not selected is skipped, which a required
+  # determined. A push of a tag selects no model check (ADR 0036). A job that is not selected is skipped, which a required
   # status check counts as passed.
   changes:
     runs-on: ubuntu-24.04

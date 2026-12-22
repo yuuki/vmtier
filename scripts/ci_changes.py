@@ -6,7 +6,9 @@ and the pinned tools: a change to other files gives the same result again.
 The mutants read only the Go code, its tests and their own manifest. This
 script names the jobs that the changed files of a push or a pull request
 can affect (docs/adr/0032-ci-jobs-by-changed-inputs.md). Every other event,
-and a change set that cannot be determined, selects every job. A job that
+and a change set that cannot be determined, selects every job. A push of a
+tag is the exception: it selects no model check, so that a release does not
+wait for one (docs/adr/0036-no-model-checks-on-release-tags.md). A job that
 is not selected is skipped, and a skipped job counts as passed.
 
 Output, one `name=value` line each (the format of $GITHUB_OUTPUT):
@@ -110,6 +112,11 @@ def select(changed) -> dict:
     }
 
 
+def select_for_tag() -> dict:
+    """The jobs for a push of a tag: every job but the model checks."""
+    return {**select(None), "tla": False, "veil": False, "quint": quint_matrix(())}
+
+
 def changed_files(event: str, before: str, sha: str):
     """The paths that the event changes, or None when they cannot be determined."""
     if event == "pull_request":
@@ -142,13 +149,17 @@ def main() -> int:
     parser.add_argument("--before", default="", help="the commit before a push")
     parser.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--output", type=pathlib.Path, help="append the result to this file (default: standard output)")
+    parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
     args = parser.parse_args()
+    tag = args.event == "push" and args.ref.startswith("refs/tags/")
     changed = changed_files(args.event, args.before, args.sha)
-    if changed is None:
+    if tag:
+        print("push of a tag: every job but the model checks is selected", file=sys.stderr)
+    elif changed is None:
         print("every job is selected", file=sys.stderr)
     else:
         print("changed files:\n" + "\n".join(f"  {p}" for p in changed), file=sys.stderr)
-    text = render(select(changed))
+    text = render(select_for_tag() if tag else select(changed))
     sys.stderr.write(text)
     if args.output:
         with args.output.open("a") as f:
