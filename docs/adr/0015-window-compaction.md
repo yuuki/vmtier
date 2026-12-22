@@ -101,6 +101,22 @@ not have:
     [ADR 0014](0014-retired-keys-age-from-commit.md), so `REPEATABLE READ`
     readers that selected a pre-compaction plan before the commit still finish
     before GC can delete any superseded object.
+- **Failure isolation (#141).** The failure of one candidate span must not stop
+  the compaction of the others, however often it repeats, and must stay visible.
+  - A pass goes on after a failed candidate, and after a failed half of a span
+    that the sample limit divided. It returns the joined errors, so it counts in
+    `vmtier_compaction_failed_passes_total`. A failed candidate counts against
+    `MaxSpans`, so `MaxSpans` times `SpanTimeout` still bounds the compaction
+    attempts of a pass.
+  - A pass stops at once when its context ends or the archiver lease is lost.
+  - Each pass starts behind the last candidate that the previous one tried and
+    wraps around. Every candidate gets its turn in each round, so `MaxSpans` or
+    more failing spans cannot hide the ones behind them, and a failed span is
+    tried again without a record of failures that could grow or exclude it for
+    good. The position is kept in memory only: a restart, a new archiver lease
+    and each `vmtier compact` run start from the first candidate.
+  - A failed pass never causes an immediate next pass, also when more spans are
+    left: the next one waits for `service.compaction_interval`.
 - **Configuration and operational controls.**
   - Scheduled compaction inside `vmtier serve` is opt-in via
     `service.compaction_interval`, `service.compaction_window` (whole multiple
