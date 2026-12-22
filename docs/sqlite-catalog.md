@@ -127,15 +127,15 @@ window. These windows stay valid and readable.
 ## Offline backup and restore
 
 Stop all owners of the SQLite directory. A second offline command cannot open owned
-state. Backup and restore do not need S3 access, unless restore runs with
-`-check-objects`. Restore creates the catalog of
+state. Backup does not need S3 access. Restore needs it only with `-check-objects`,
+which refuses a backup that references missing objects. Restore creates the catalog of
 its configuration: here `restored.json` is a copy of `serve.json` with
 `catalog.path=".state/restored-sqlite"` and the new `catalog.id="catalog-sqlite-003"`:
 
 ```sh
 mkdir -p .state/backups
 .bin/vmtier catalog backup -config serve.json -out .state/backups/catalog-001
-.bin/vmtier catalog restore -config restored.json -backup .state/backups/catalog-001
+.bin/vmtier catalog restore -config restored.json -backup .state/backups/catalog-001 -check-objects
 ```
 
 Backup creates a fresh directory containing `catalog.db` and `metadata.json`.
@@ -167,18 +167,13 @@ does not restore missing object bytes or expired Hot history.
 
 A backup taken before a window compaction or a manual backfill becomes unusable for
 the replaced windows once garbage collection deletes the superseded objects.
-By default, restore does not detect this: it succeeds with normal coverage, and
+Without `-check-objects`, restore does not detect this: it succeeds with normal coverage, and
 queries over those windows fail with `object not found`. Take a new backup after a compaction or
 backfill, and keep `service.orphan_gc_min_age` longer than the age of the oldest
 backup that may be restored ([operating rule](operations.md#backups-compaction-and-backfill)).
-To check a backup before you use it, stop garbage collection of the old catalog and
-restore with `-check-objects`:
+Keep the old service stopped, so that it deletes nothing during or after the check.
 
-```sh
-.bin/vmtier catalog restore -config restored.json -backup .state/backups/catalog-001 -check-objects
-```
-
-The command requests one byte of every referenced object, one after another and within
+With `-check-objects`, the command requests one byte of every referenced object, one after another and within
 the S3 limits of the configuration. If an object is missing, it creates nothing and
 names the streams and the `[start,end)` ranges in epoch milliseconds that would fail; try
 a newer backup. If the store does not answer, or refuses a request, the restore fails too. AWS S3
@@ -186,7 +181,7 @@ answers 403 instead of 404 for a missing key when the credentials lack
 `s3:ListBucket`; the check then stops there with an access error. It
 skips windows older than the configured `cold_retention`, which the restored service retires in
 its first collection passes. To accept the loss and restore the other windows, omit the
-flag. The check does not read contents; `verify -config restored.json` does, and
+flag, and read [what a lost range means](operations.md#backups-compaction-and-backfill) first. The check does not read contents; `verify -config restored.json` does, and
 reads the whole archive, but it does not skip windows older than `cold_retention`.
 
 Operational recovery still requires backup age plus restore/catch-up time to fit Hot

@@ -55,7 +55,7 @@ collects garbage:
    to check contents as well, run `verify` before serving. `verify` does not skip
    windows past `cold_retention` and stops at the first missing object, so with
    Cold retention it is conclusive only after those windows were retired.
-4. Stop garbage collection of the old catalog before the restore, and keep it
+4. Stop every process of the old catalog before the restore, and keep them
    stopped: its ledger holds keys that the restored catalog references.
 
 Rule 2 is sufficient on its own for compaction and backfill. An object that a
@@ -69,7 +69,7 @@ objects are deleted. Rule 3 detects a violation, but does not repair it.
 
 - It creates the catalog only if every object that the backup references exists.
   Otherwise it creates nothing and names the affected streams and time ranges.
-  When no object at all exists, the error points to the store instead.
+  When none of the checked objects exists, the error also asks to check the store.
 - An answer that does not tell whether an object exists (a timeout, a refused
   request, an absent local store directory) fails the restore. It never counts as
   missing or as present. Losses found before it are still reported. The S3 adapter
@@ -77,13 +77,17 @@ objects are deleted. Rule 3 detects a violation, but does not repair it.
 - Windows that the configured `cold_retention` retires in the first collection
   passes are not checked: their objects may be gone by design (ADR 0007), and a
   backup with such windows is usable.
-- It reads one byte of each object, outside any catalog transaction and through
+- An empty data pack, which a window imported from a JSON v2 catalog can
+  reference, exists like any other object.
+- It reads at most one byte of each object, outside any catalog transaction and through
   the configured S3 budget. It checks existence, not contents; `verify` does that.
 - Without the flag, restore does not contact the store. An operator can therefore
-  still restore a damaged backup on purpose, or restore while the store is down.
+  still restore a damaged backup on purpose, with the consequences that
+  [operations](../operations.md#backups-compaction-and-backfill) lists, or restore while the store is down.
 
 The formal models do not cover restore, so no model changes; the tests
-`TestCatalogRestore*` in `cmd/vmtier` check the requirements on a local store.
+`TestCatalogRestore*` and `TestObjectCheck*` in `cmd/vmtier` check the
+requirements on a local store, and the empty object also on a fake S3 server.
 
 ## Alternatives for tooling
 
