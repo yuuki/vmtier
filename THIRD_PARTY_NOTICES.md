@@ -7,6 +7,7 @@ The repository's existing Apache-2.0 `LICENSE` is preserved. vmtier is an indepe
 | Module | Pinned version | License / notice source |
 | --- | --- | --- |
 | `github.com/VictoriaMetrics/VictoriaMetrics` | `v1.156.0-cluster`, commit `02bcbd7e56a1d341b31dfb74d96d631e8df323f7` | [Apache-2.0 LICENSE](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/02bcbd7e56a1d341b31dfb74d96d631e8df323f7/LICENSE), including Copyright 2019-2026 VictoriaMetrics, Inc. No root NOTICE file was present in the inspected archive. |
+| `github.com/VictoriaMetrics/easyproto` | `v1.2.0` | Generated `vendor/github.com/VictoriaMetrics/easyproto/LICENSE`, Apache-2.0, Copyright 2023-2024 VictoriaMetrics, Inc. Linked through the VM library before; a direct dependency since the OTLP metrics export ([ADR 0036](docs/adr/0036-otlp-metrics-export.md)) encodes its protobuf messages. |
 | `github.com/aws/aws-sdk-go-v2` | `v1.49.1` | Generated `vendor/github.com/aws/aws-sdk-go-v2/LICENSE.txt` and `NOTICE.txt`, Apache-2.0; `internal/sync/singleflight/LICENSE`, BSD-3-Clause. |
 | `github.com/aws/aws-sdk-go-v2/credentials` | `v1.21.11` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |
 | `github.com/aws/aws-sdk-go-v2/service/s3` | `v1.118.1` | AWS SDK Apache-2.0 license and notices retained in generated vendor. |

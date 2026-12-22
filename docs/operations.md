@@ -147,6 +147,13 @@ The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` 
 | `vmtier_cache_hits_total`, `vmtier_cache_misses_total` | Immutable index and block cache activity. |
 | `vmtier_build_info{version,commit,go_version,vm_version}` | Constant 1 identifying the running build; compare `commit` with the release's build record during upgrades. |
 
+The same metrics can also be pushed to an OpenTelemetry receiver over OTLP/HTTP
+when the configuration has an `otlp_metrics` section ([OTLP export](serve.md#otlp-export),
+[ADR 0036](adr/0036-otlp-metrics-export.md)). Alert on a rising
+`vmtier_otlp_failed_exports_total` or a stale `vmtier_otlp_last_success_timestamp_seconds`
+on `/metrics`, or on missing data at the receiver: a down receiver loses only
+resolution, because each export carries cumulative totals.
+
 Both service backends expose archive metrics
 directly; PostgreSQL also exposes `vmtier_archive_leader` for local lease ownership.
 Metrics also consult the catalog. Monitor catalog health, persistent-disk capacity

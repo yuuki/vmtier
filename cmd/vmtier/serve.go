@@ -120,6 +120,12 @@ func validateConfiguredStatus(c *config.Config, status catalog.Status) error {
 func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	// Read the OTLP headers and TLS files first: a missing secret stops the
+	// start before the catalog is opened.
+	export, err := configuredOTLPExport(c)
+	if err != nil {
+		return err
+	}
 	db, err := openConfiguredRepository(ctx, c)
 	if err != nil {
 		return err
@@ -143,6 +149,11 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 		}
 		defer reader.Disk.Close()
 	}
+	// Deferred calls run in reverse order: the last OTLP export runs after the
+	// archive worker and both listeners have stopped, so that it holds the
+	// final counters and delays no client, and before the catalog closes.
+	stopExport := func() {}
+	defer func() { cancel(); stopExport() }()
 	api := gateway.NewWithContext(ctx, serviceBackend{ctx, reader}, c.GatewayLimits())
 	rpc, err := newRPCServer(rpcAddr, api)
 	if err != nil {
@@ -174,6 +185,7 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 	if err != nil {
 		return err
 	}
+	stopExport = export.start(ctx, mux.renderMetrics, &stats.otlp)
 	archiveDone := startServiceArchiver(ctx, db, newArchiver, c, stats)
 	defer func() { cancel(); <-archiveDone }()
 	slog.Info("service started", "catalog_type", c.Catalog.Type, "catalog_id", c.Catalog.ID, "rpc", rpcAddr, "http", ln.Addr().String())
@@ -278,6 +290,8 @@ type serviceStats struct {
 	// passes that found the lease lost, and acquisitions that failed for a
 	// reason other than another holder.
 	leaseAcquisitions, leaseRenewalFailures, leaseLosses, leaseAcquireErrors atomic.Uint64
+	// otlp counts the OTLP exports of this process.
+	otlp otlpStats
 }
 
 func newServiceStats() *serviceStats {
@@ -435,16 +449,47 @@ func (s *sharedCheck) serve(w http.ResponseWriter, r *http.Request, name string,
 type serviceMux struct {
 	*http.ServeMux
 	checks sync.WaitGroup
+	// scrape is the turn of the metric renders: one /metrics scrape or OTLP
+	// export at a time reads the catalog; the others wait for their turn.
+	scrape chan struct{}
+	write  func(context.Context, io.Writer)
+}
+
+// errScrapeBusy means that the scrape turn stayed taken for httpCheckTimeout.
+var errScrapeBusy = errors.New("another scrape is in progress")
+
+// renderMetrics waits up to httpCheckTimeout for the scrape turn, then writes
+// the sample lines of one scrape, with catalog reads bounded by
+// httpCheckTimeout. /metrics and the OTLP export both render with it, so they
+// write the same metrics.
+func (m *serviceMux) renderMetrics(ctx context.Context) ([]byte, error) {
+	wait, stopWait := context.WithTimeout(ctx, httpCheckTimeout)
+	defer stopWait()
+	select {
+	case m.scrape <- struct{}{}:
+	case <-wait.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errScrapeBusy
+	}
+	defer func() { <-m.scrape }()
+	render, cancel := context.WithTimeout(ctx, httpCheckTimeout)
+	defer cancel()
+	var out bytes.Buffer
+	m.write(render, &out)
+	return out.Bytes(), nil
 }
 
 func (m *serviceMux) Wait() { m.checks.Wait() }
 
 func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *gateway.API, blobs objectstore.BlobStore, stats *serviceStats) *serviceMux {
-	mux := &serviceMux{ServeMux: http.NewServeMux()}
+	mux := &serviceMux{ServeMux: http.NewServeMux(), scrape: make(chan struct{}, 1)}
+	mux.write = func(ctx context.Context, w io.Writer) {
+		writeServiceMetrics(ctx, w, c, reader, api, blobs, stats)
+	}
 	serving := sharedCheck{base: ctx, running: &mux.checks}
 	ready := sharedCheck{base: ctx, running: &mux.checks}
-	// One scrape at a time reads the catalog; the others wait for their turn.
-	scrape := make(chan struct{}, 1)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	// /serving is the load balancer check: this process passes the catalog
 	// check that every query runs. It leaves archive lag to /ready, because
@@ -468,25 +513,15 @@ func serveMux(ctx context.Context, c *config.Config, reader *cold.Reader, api *g
 		})
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-		wait, stopWait := context.WithTimeout(r.Context(), httpCheckTimeout)
-		defer stopWait()
-		select {
-		case scrape <- struct{}{}:
-		case <-wait.Done():
-			http.Error(w, "another scrape is in progress", http.StatusServiceUnavailable)
-			return
-		}
 		// Render under the turn, answer after it: a client that reads its
 		// answer slowly, or not at all, must not keep the other scrapes waiting.
-		var out bytes.Buffer
-		func() {
-			defer func() { <-scrape }()
-			ctx, cancel := context.WithTimeout(r.Context(), httpCheckTimeout)
-			defer cancel()
-			writeServiceMetrics(ctx, &out, c, reader, api, blobs, stats)
-		}()
+		out, err := mux.renderMetrics(r.Context())
+		if err != nil {
+			http.Error(w, errScrapeBusy.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		var body bytes.Buffer
-		if err := exposeMetrics(&body, out.Bytes()); err != nil {
+		if err := exposeMetrics(&body, out); err != nil {
 			http.Error(w, "metrics rendering failed", http.StatusInternalServerError)
 			return
 		}
@@ -519,6 +554,7 @@ func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, rea
 	fmt.Fprintf(w, "vmtier_archive_lease_acquisitions_total %d\nvmtier_archive_lease_renewal_failures_total %d\nvmtier_archive_lease_acquire_errors_total %d\nvmtier_archive_lease_losses_total %d\n", stats.leaseAcquisitions.Load(), stats.leaseRenewalFailures.Load(), stats.leaseAcquireErrors.Load(), stats.leaseLosses.Load())
 	writeObjectStoreMetrics(w, blobs)
 	writeCapacityMetrics(ctx, w, reader, api, stats)
+	writeOTLPMetrics(w, &stats.otlp)
 	writeCatalogMetrics(ctx, w, c, reader)
 }
 

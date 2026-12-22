@@ -22,6 +22,11 @@ and [install a Linux package](../docs/getting-started.md#install-a-linux-package
 show where each goes. The unit's sandbox was checked under systemd 252
 ([release validation](../docs/release-validation.md#systemd-deployment-example)).
 
+Both templates leave the [OTLP metrics export](../docs/serve.md#otlp-export) off.
+To push metrics to an OpenTelemetry Collector, add an `otlp_metrics` section and
+put each header value, such as the collector token, in `vmtier.env` under the
+variable that `otlp_metrics.headers_env` names.
+
 For SQLite, copy `serve-sakura.json` to your own configuration file
 and follow the [service guide](../docs/serve.md). Set the bucket, prefix, catalog
 path and ID, tenants, Hot-only source URLs, and archive/retention policy for your
