@@ -130,7 +130,11 @@
  * streams, readers; the lease together with a collector, Cold retention, a
  * backfill or a process that stops; a compaction pass of several
  * spans (the tests set MaxSpans to 1) and its subdivision at the sample
- * limit; a backfill of a range of several stored windows, a backfill whose
+ * limit; the position that a compactor keeps between its passes (a pass that
+ * starts behind it takes a bucket that is not the first, and reads the part
+ * of the stream before it in a second Select when it finds nothing behind it
+ * or when that read failed; every pass here, as in the tests, is the first of
+ * its compactor); a backfill of a range of several stored windows, a backfill whose
  * source disagrees with a stored sample, and a dry run. A backfill is asked
  * for the bounds of a window that is stored at that moment: a range that
  * cuts a span, or one outside the published range, which the code refuses
