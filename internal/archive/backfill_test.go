@@ -2,12 +2,14 @@ package archive
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -19,6 +21,8 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/encoding"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
@@ -179,6 +183,8 @@ type backfillFixture struct {
 	archiver   *Archiver
 	cfg        Config
 	start, end int64
+	// catalogPath is the directory of the SQLite catalog.
+	catalogPath string
 }
 
 // newBackfillFixture archives two hourly windows of a source with one series.
@@ -190,7 +196,7 @@ func newBackfillFixture(t *testing.T) *backfillFixture {
 	for i := int64(0); i < 4; i++ {
 		source.set("a", f.start+i*1800_000, i+1)
 	}
-	f.archiver, _ = newSQLiteArchiver(t, cfg)
+	f.archiver, f.catalogPath = newSQLiteArchiver(t, cfg)
 	for pass := 0; pass < 2; pass++ {
 		if result, err := f.archiver.RunPass(context.Background(), testNow); err != nil || result.CommittedWindows != 1 {
 			t.Fatalf("archive pass %d: %+v %v", pass, result, err)
@@ -498,5 +504,104 @@ func TestCheckStoredKept(t *testing.T) {
 		if err := checkStoredKept(stored, readBack); err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
+	}
+}
+
+// A backfill supersedes objects through the same ledger as a compaction, so a
+// backup taken before it also becomes unusable for the replaced window once
+// garbage collection deletes them. The window that the backfill left alone
+// stays readable (docs/adr/0038-backups-and-superseded-objects.md).
+func TestBackfillInvalidatesOlderBackupAfterCollection(t *testing.T) {
+	ctx := context.Background()
+	f := newBackfillFixture(t)
+	db := f.archiver.Catalog.(*catalog.SQLite)
+	root := t.TempDir()
+	middle := f.start + time.Hour.Milliseconds()
+
+	// read returns the samples that the reader finds in [start, end).
+	read := func(repo *catalog.SQLite, start, end int64) (map[string][]sample, error) {
+		status, err := repo.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		reader := &cold.Reader{
+			Store: f.archiver.Store, Repository: repo, BlobLocator: status.Blob,
+			Tenants: map[string]bool{"7:3": true}, Sources: []string{"hot-a"},
+			SourceFingerprints: map[string]string{"hot-a": status.Contract.Sources[0].Fingerprint},
+			CoverageStart:      f.start, DedupMS: status.Contract.DedupMS, LatenessMS: status.Contract.LatenessMS,
+			Age: f.cfg.Age, Window: f.cfg.Window,
+		}
+		blocks, err := reader.Search(ctx, &storage.SearchQuery{AccountID: 7, ProjectID: 3, MinTimestamp: start, MaxTimestamp: end - 1})
+		if err != nil {
+			return nil, err
+		}
+		out := map[string][]sample{}
+		for i := range blocks {
+			var name storage.MetricName
+			if err := name.Unmarshal(blocks[i].MetricName); err != nil {
+				return nil, err
+			}
+			if err := blocks[i].Block.UnmarshalData(); err != nil {
+				return nil, err
+			}
+			job := string(name.GetTagValue("job"))
+			ts, vs := blocks[i].Block.AppendRowsWithTimeRangeFilter(nil, nil, storage.TimeRange{MinTimestamp: start, MaxTimestamp: end - 1})
+			for j := range ts {
+				out[job] = append(out[job], sample{ts[j], vs[j]})
+			}
+		}
+		return out, nil
+	}
+	requireRows := func(step string, repo *catalog.SQLite, start int64, want map[string][]sample) {
+		t.Helper()
+		if got, err := read(repo, start, f.end); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %v, want %v, error %v", step, got, want, err)
+		}
+	}
+	restore := func(dir, id string) *catalog.SQLite {
+		t.Helper()
+		restored, err := catalog.RestoreSQLite(ctx, dir, filepath.Join(root, id), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { restored.Close() })
+		return restored
+	}
+
+	before, after := filepath.Join(root, "backup-before"), filepath.Join(root, "backup-after")
+	if err := db.Backup(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	original := f.source.rows(f.start, f.end)
+	requireRows("restore before the backfill", restore(before, "restored-before-backfill"), f.start, original)
+
+	f.source.set("a", f.start+5, 10)
+	if result, err := f.backfiller().Run(ctx); err != nil || result.ReplacedWindows != 1 {
+		t.Fatalf("backfill: %+v %v", result, err)
+	}
+	if err := db.Backup(ctx, after); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger, err := sql.Open("sqlite3", "file:"+filepath.Join(f.catalogPath, catalog.SQLiteFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	if _, err := ledger.ExecContext(ctx, `UPDATE pending_objects SET created_ms=created_ms-?`, (25 * time.Hour).Milliseconds()); err != nil {
+		t.Fatal(err)
+	}
+	collector := &Collector{Store: f.archiver.Store.(objectstore.Deleter), Catalog: db, MinAge: 24 * time.Hour}
+	if result, err := collector.RunPass(ctx); err != nil || result.Deleted != 2 {
+		t.Fatalf("collection: %+v %v", result, err)
+	}
+
+	backfilled := f.source.rows(f.start, f.end)
+	requireRows("live catalog after the collection", db, f.start, backfilled)
+	requireRows("newer backup after the collection", restore(after, "restored-newer"), f.start, backfilled)
+	stale := restore(before, "restored-stale")
+	requireRows("window without a backfill", stale, middle, f.source.rows(middle, f.end))
+	if got, err := read(stale, f.start, f.end); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("older backup after the collection: got %v, error %v, want %v", got, err, objectstore.ErrNotFound)
 	}
 }

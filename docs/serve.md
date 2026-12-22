@@ -102,7 +102,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `archive_index_encoding` | Encoding of the index of newly written packs: `"binary"` (default when omitted), a small index with label postings that queries do not decode completely, or `"json"`, the original encoding, which every query decodes completely. The setting does not change the results of queries, the block payload or the immutable contract, and readers accept both encodings in one catalog. See [index encoding](archive-packs.md#index-encoding). |
 | `service.archive_interval`, `service.archive_timeout` | Default `30s` and `2m`; each accepts 10 ms through 24 hours. See [scheduling](#scheduling-and-publication). |
 | `cold_retention` | Optional; omitted keeps Cold data forever. Whole milliseconds greater than `hot_retention`, up to `876000h`. Requires `service.orphan_gc_interval` and a `service.orphan_gc_min_age` of at least `10m`. See [Cold retention](#cold-retention). |
-| `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. See [garbage collection](#garbage-collection). |
+| `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. With compaction or backfill, keep it longer than the age of the oldest catalog backup that may be restored ([backups, compaction, and backfill](operations.md#backups-compaction-and-backfill)). See [garbage collection](#garbage-collection). |
 | `service.compaction_interval`, `service.compaction_window`, `service.compaction_min_age` | Opt-in scheduled [window compaction](#window-compaction); omitted interval disables it. `compaction_window` must be an exact whole multiple >= 2 of `window` (up to `720h`); `compaction_min_age` defaults to `24h` (up to `720h`). Requires `service.orphan_gc_interval` and `service.orphan_gc_min_age` of at least `10m`. |
 | `store.requests_per_second`, `store.max_concurrent_requests`, `store.max_queued_requests` | Shared S3 limits; see [shared S3 budget](#shared-s3-budget). |
 | `store.multipart_threshold_bytes`, `store.multipart_part_bytes` | Opt-in S3 multipart upload for large objects (`store.type = "s3"` and SQLite/PostgreSQL catalogs only); omitted or zero disables it. Threshold accepts 5 MiB–64 MiB (16 MiB recommended); part size defaults to `min(8 MiB, threshold)` and accepts `[5 MiB, min(threshold, 64 MiB)]`. See [ADR 0018](adr/0018-s3-multipart-upload.md). |
@@ -219,8 +219,10 @@ age only keeps garbage collection from discarding attempts that are still runnin
 Only keys this catalog recorded are deleted: never a published object, never an
 orphan created before the [schema upgrade](sqlite-catalog.md#upgrade-an-earlier-schema).
 Another catalog sharing the bucket, such as the one kept for rollback after a
-restore, loses nothing to garbage collection, but [Cold retention](#cold-retention)
-deletes the objects of retired windows that both catalogs reference.
+restore, loses nothing to the collection of failed attempts. It does lose the
+objects that both catalogs reference once this catalog supersedes them by
+[compaction](#window-compaction) or [backfill](operations.md#manual-backfill), or
+retires them by [Cold retention](#cold-retention).
 
 A PostgreSQL catalog restored from an online backup, dumped into another schema
 or database, or promoted onto a new timeline holds the pending keys of attempts
@@ -314,6 +316,14 @@ sample-verified, and then committed in one atomic catalog transaction. Supersede
 source pack keys move into `pending_objects` as `retired` (with post-commit
 settling on PostgreSQL per [ADR 0014](adr/0014-retired-keys-age-from-commit.md))
 and are deleted by garbage collection only after `max(orphan_gc_min_age, 10m)`.
+
+A catalog backup taken before a compaction references the superseded objects.
+Once they are deleted, a restore of that backup still succeeds, but queries over
+the compacted range fail with `object not found`. Take a new backup after a
+compaction, before the superseded objects are deleted, and keep
+`service.orphan_gc_min_age` longer than the age of the oldest backup that may be
+restored; see [backups, compaction, and backfill](operations.md#backups-compaction-and-backfill).
+
 Cold retention retires a compacted span only once its entire interval ends at or
 before the retention boundary.
 vmtier does not enforce ingestion lateness or shorten Hot retention. Expired source

@@ -83,8 +83,10 @@ func upgradeSQLite(ctx context.Context, dir, id string) error {
 	return json.NewEncoder(os.Stdout).Encode(status)
 }
 
-func restoreSQLite(ctx context.Context, backup, dest, id string) error {
-	s, err := catalog.RestoreSQLite(ctx, backup, dest, id)
+// restoreSQLite restores a backup; a non-nil check may refuse the restored
+// catalog before it is created at dest.
+func restoreSQLite(ctx context.Context, backup, dest, id string, check func(context.Context, *catalog.SQLite) error) error {
+	s, err := catalog.RestoreSQLiteChecked(ctx, backup, dest, id, check)
 	if err != nil {
 		return err
 	}

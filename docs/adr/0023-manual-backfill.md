@@ -98,6 +98,9 @@ compaction did not:
 - "Published windows are immutable" has a third exception next to compaction
   and Cold retention: an add-only backfill. The window's bounds and every
   stored sample are still immutable.
+- A catalog backup older than a backfill references the superseded objects and
+  loses the replaced windows once they are deleted
+  ([ADR 0038](0038-backups-and-superseded-objects.md)).
 - Query results over a backfilled window change, by design: they gain the
   added samples once Hot no longer serves them. Before the backfill the
   frontend already returned those samples from Hot, so the union of Hot and

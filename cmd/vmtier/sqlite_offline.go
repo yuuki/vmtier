@@ -77,10 +77,23 @@ func verifyRepository(ctx context.Context, c *config.Config, db catalog.Reposito
 }
 
 func verifyStreamWindows(ctx context.Context, db catalog.Repository, blobs objectstore.BlobStore, state catalog.Status, stream catalog.StreamCoverage) error {
+	return eachStreamWindow(ctx, db, state, stream, func(window catalog.Window) error {
+		for _, ref := range window.Packs {
+			if err := verifyCatalogPack(ctx, blobs, window, ref); err != nil {
+				return fmt.Errorf("verify tenant %s source %s window %d: %w", stream.Tenant, window.SourceID, window.Start, err)
+			}
+		}
+		return nil
+	})
+}
+
+// eachStreamWindow calls visit for every stored window of the stream's
+// observed range in time order, outside any catalog transaction.
+func eachStreamWindow(ctx context.Context, db catalog.Repository, state catalog.Status, stream catalog.StreamCoverage, visit func(catalog.Window) error) error {
 	for start := max(stream.Start, state.Contract.CoverageStart); start < stream.End; {
 		end := start + state.Contract.WindowMS
 		if end <= start {
-			return errors.New("verification interval overflows")
+			return errors.New("window interval overflows")
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		plan, err := db.Select(readCtx, catalog.Selection{Tenant: stream.Tenant, SourceID: stream.SourceID, Start: start, End: end})
@@ -90,10 +103,8 @@ func verifyStreamWindows(ctx context.Context, db catalog.Repository, blobs objec
 		}
 		next := end
 		for _, window := range plan.Windows {
-			for _, ref := range window.Packs {
-				if err := verifyCatalogPack(ctx, blobs, window, ref); err != nil {
-					return fmt.Errorf("verify tenant %s source %s window %d: %w", stream.Tenant, window.SourceID, window.Start, err)
-				}
+			if err := visit(window); err != nil {
+				return err
 			}
 			if window.End > next {
 				next = window.End

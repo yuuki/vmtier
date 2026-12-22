@@ -89,6 +89,13 @@ func SQLiteBackupStatus(backupDir string) (SQLiteStatus, error) {
 // It validates local reference structure without reading every historical S3
 // payload, leaving Hot headroom available for catch-up after recovery.
 func RestoreSQLite(ctx context.Context, backupDir, destDir, newID string) (*SQLite, error) {
+	return RestoreSQLiteChecked(ctx, backupDir, destDir, newID, nil)
+}
+
+// RestoreSQLiteChecked is RestoreSQLite with an optional check of the staged
+// catalog, which has its new ID. When check fails, nothing is created at
+// destDir. The check runs outside any transaction, so it may read objects.
+func RestoreSQLiteChecked(ctx context.Context, backupDir, destDir, newID string, check func(context.Context, *SQLite) error) (*SQLite, error) {
 	meta, err := readBackupMetadata(filepath.Join(backupDir, backupMetadataFile))
 	if err != nil {
 		return nil, err
@@ -111,10 +118,23 @@ func RestoreSQLite(ctx context.Context, backupDir, destDir, newID string) (*SQLi
 	if err := finalizeRestoredSQLite(ctx, stage, meta.Status.ID, newID, expected); err != nil {
 		return nil, err
 	}
+	if check != nil {
+		if err := checkStagedSQLite(ctx, stage, newID, check); err != nil {
+			return nil, err
+		}
+	}
 	if err := publishMaintenanceDirectory(stage, dest); err != nil {
 		return nil, err
 	}
 	return OpenSQLite(ctx, dest, newID)
+}
+
+func checkStagedSQLite(ctx context.Context, stage, id string, check func(context.Context, *SQLite) error) error {
+	s, err := OpenSQLite(ctx, stage, id)
+	if err != nil {
+		return err
+	}
+	return errors.Join(check(ctx, s), s.Close())
 }
 
 func upgradeStagedBackup(ctx context.Context, stage string, expected SQLiteStatus) (SQLiteStatus, error) {

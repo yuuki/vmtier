@@ -2,11 +2,13 @@ package archive_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -612,5 +614,132 @@ func TestCompactorSubdividesAndSkipsOnSampleLimit(t *testing.T) {
 	res3, err := comp.RunPass(ctx)
 	if err != nil || res3.Spans != 0 || store.gets.Load() != 0 {
 		t.Fatalf("pass 3 did not skip uncompactable pair: res=%+v gets=%d err=%v", res3, store.gets.Load(), err)
+	}
+}
+
+// A backup taken before a compaction references the superseded objects. It
+// stays usable until garbage collection deletes them. After that, a restore
+// still succeeds with the same coverage, but queries over the compacted range
+// fail with an error; a backup taken after the compaction is not affected
+// (docs/adr/0038-backups-and-superseded-objects.md).
+func TestCompactionInvalidatesOlderBackupAfterCollection(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hourMS := time.Hour.Milliseconds()
+	origin := (1700000000000 / (4 * hourMS)) * 4 * hourMS
+	end := origin + 4*hourMS
+	tenant := pack.Tenant{AccountID: 1}
+	fp := strings.Repeat("e", 64)
+	blobLoc := catalog.BlobLocator{Type: "local", Path: filepath.Join(root, "blobs")}
+	store, err := objectstore.NewLocal(blobLoc.Path, 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	catalogDir := filepath.Join(root, "catalog")
+	db, err := catalog.CreateSQLite(ctx, catalogDir, "backup-compaction", catalog.Contract{
+		CoverageStart: origin, WindowMS: hourMS, DedupMS: 1,
+		AgeMS: 2 * hourMS, LatenessMS: hourMS,
+		Tenants: []string{tenant.String()},
+		Sources: []catalog.Source{{ID: "hot", Fingerprint: fp}},
+	}, blobLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	labels := map[string]string{"__name__": "backup_metric"}
+	name := pack.MetricName(tenant, labels).MarshalNoAccountIDProjectID(nil)
+	var gen uint64
+	for start := origin; start < end; start += hourMS {
+		gen = publishSyntheticWindow(t, ctx, db, store, tenant, "hot", gen, start, start+hourMS, []pack.CompactedSeries{
+			{Labels: labels, NativeName: name, Samples: []pack.DecimalSample{pack.DecimalSampleFromFloat(start+1000, float64(gen+1))}},
+		})
+	}
+
+	query := func(repo *catalog.SQLite) (map[string]map[int64]uint64, error) {
+		reader := &cold.Reader{
+			Store: store, Repository: repo, BlobLocator: blobLoc,
+			Tenants: map[string]bool{tenant.String(): true},
+			Sources: []string{"hot"}, SourceFingerprints: map[string]string{"hot": fp},
+			CoverageStart: origin, DedupMS: 1, LatenessMS: hourMS,
+			Age: 2 * time.Hour, Window: time.Hour,
+		}
+		blocks, err := reader.Search(ctx, &storage.SearchQuery{AccountID: 1, MinTimestamp: origin, MaxTimestamp: end - 1})
+		if err != nil {
+			return nil, err
+		}
+		return decodeQuerySamples(t, blocks, origin, end-1), nil
+	}
+	want, err := query(db)
+	if err != nil || len(want) != 1 {
+		t.Fatalf("query before compaction: %v %v", want, err)
+	}
+	requireSamples := func(step string, repo *catalog.SQLite) {
+		t.Helper()
+		if got, err := query(repo); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %v, want %v, error %v", step, got, want, err)
+		}
+	}
+	backup := func(name string) string {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := db.Backup(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	restore := func(dir, id string) *catalog.SQLite {
+		t.Helper()
+		restored, err := catalog.RestoreSQLite(ctx, dir, filepath.Join(root, id), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { restored.Close() })
+		return restored
+	}
+	// collect moves the ledger times back by age and runs one pass with the
+	// default minimum age of 24 hours.
+	collect := func(age time.Duration) int {
+		t.Helper()
+		ledger, err := sql.Open("sqlite3", "file:"+filepath.Join(catalogDir, catalog.SQLiteFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+		if _, err := ledger.ExecContext(ctx, `UPDATE pending_objects SET created_ms=created_ms-?`, age.Milliseconds()); err != nil {
+			t.Fatal(err)
+		}
+		result, err := (&archive.Collector{Store: store, Catalog: db, MinAge: 24 * time.Hour}).RunPass(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Deleted
+	}
+
+	before := backup("backup-before")
+	requireSamples("restore before the compaction", restore(before, "restored-before-compaction"))
+	result, err := (&archive.Compactor{Store: store, Catalog: db, TargetWindow: 4 * time.Hour}).RunPass(ctx)
+	if err != nil || result.Spans != 1 || result.ReplacedWindows != 4 {
+		t.Fatalf("compaction: %+v %v", result, err)
+	}
+	after := backup("backup-after")
+
+	if deleted := collect(23 * time.Hour); deleted != 0 {
+		t.Fatalf("collection deleted %d objects before the minimum age", deleted)
+	}
+	requireSamples("older backup within the minimum age", restore(before, "restored-within-age"))
+
+	if deleted := collect(2 * time.Hour); deleted != 8 {
+		t.Fatalf("collection deleted %d objects, want the 8 superseded ones", deleted)
+	}
+	requireSamples("live catalog after the collection", db)
+	requireSamples("newer backup after the collection", restore(after, "restored-newer"))
+	stale := restore(before, "restored-stale")
+	status, err := stale.Status(ctx)
+	if err != nil || len(status.Coverage) != 1 || status.Coverage[0].Start != origin || status.Coverage[0].End != end {
+		t.Fatalf("status of the older backup: %+v %v", status, err)
+	}
+	if got, err := query(stale); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("older backup after the collection: got %v, error %v, want %v", got, err, objectstore.ErrNotFound)
 	}
 }
