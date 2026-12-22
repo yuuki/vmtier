@@ -111,9 +111,8 @@
    }
   },
   {
-   "name": "gcClaim",
-   "outcome": "ok",
-   "upto": 1,
+   "name": "archCrash",
+   "who": 1,
    "state": {
     "generation": 0,
     "coverage": 0,
@@ -123,8 +122,8 @@
      "2": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
+     "1": "Pending",
+     "2": "Pending"
     },
     "order": [
      [
@@ -133,11 +132,134 @@
      ]
     ],
     "arch": {
+     "1": "AIdle"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archLoad",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "ALoaded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archRecord",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending",
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "ARecorded"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
+   "name": "archPutData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending",
+     "3": "Pending",
+     "4": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "arch": {
      "1": "APutData"
     },
     "gc": {
-     "pc": "GDeleting",
-     "next": 1
+     "pc": "GIdle"
     },
     "comp": {
      "pc": "RIdle"
@@ -158,314 +280,12 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MCreated"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archMpRecord",
-   "who": 1,
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MFailed"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archMpAbort",
-   "who": 1,
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archLoad",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "ALoaded"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archRecord",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "gcCrash",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archPutData",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
      "2": "Good",
      "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Pending",
-     "4": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    }
-   }
-  },
-  {
-   "name": "archMpCreate",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
@@ -493,7 +313,6 @@
     },
     "late": [],
     "mpu": {
-     "1": 0,
      "3": 0
     }
    }
@@ -512,8 +331,8 @@
      "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
@@ -541,7 +360,6 @@
     },
     "late": [],
     "mpu": {
-     "1": 0,
      "3": 0
     },
     "uploads": [
@@ -563,8 +381,8 @@
      "4": "Good"
     },
     "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
+     "1": "Pending",
+     "2": "Pending",
      "3": "Pending",
      "4": "Pending"
     },
@@ -592,7 +410,6 @@
     },
     "late": [],
     "mpu": {
-     "1": 0,
      "3": 1
     },
     "uploads": [
@@ -622,9 +439,7 @@
     "order": [
      [
       1,
-      2
-     ],
-     [
+      2,
       3,
       4
      ]
@@ -644,7 +459,108 @@
     },
     "late": [],
     "mpu": {
-     "1": 0,
+     "3": 1
+    },
+    "uploads": [
+     3
+    ]
+   }
+  },
+  {
+   "name": "gcDelete",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good",
+     "4": "Good"
+    },
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting",
+     "3": "Deleting",
+     "4": "Deleting"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData/MPart1"
+    },
+    "gc": {
+     "pc": "GDeleting",
+     "next": 2,
+     "deleted": [
+      1
+     ]
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "mpu": {
+     "3": 1
+    },
+    "uploads": [
+     3
+    ]
+   }
+  },
+  {
+   "name": "gcDelete",
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "4": "Good"
+    },
+    "ledger": {
+     "1": "Deleting",
+     "2": "Deleting",
+     "3": "Deleting",
+     "4": "Deleting"
+    },
+    "order": [
+     [
+      1,
+      2,
+      3,
+      4
+     ]
+    ],
+    "arch": {
+     "1": "APutData/MPart1"
+    },
+    "gc": {
+     "pc": "GDeleting",
+     "next": 3,
+     "deleted": [
+      1,
+      2
+     ]
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": [],
+    "mpu": {
      "3": 1
     },
     "uploads": [
@@ -662,7 +578,6 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "2": "Good",
      "4": "Good"
     },
     "ledger": {
@@ -674,113 +589,7 @@
     "order": [
      [
       1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MParts"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 1
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0,
-     "3": 2
-    },
-    "uploads": [
-     3
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "APutData/MParts"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0,
-     "3": 2
-    },
-    "uploads": [
-     3
-    ]
-   }
-  },
-  {
-   "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
+      2,
       3,
       4
      ]
@@ -804,7 +613,6 @@
     },
     "late": [],
     "mpu": {
-     "1": 0,
      "3": 2
     },
     "uploads": [
@@ -815,14 +623,14 @@
   {
    "name": "archMpComplete",
    "who": 1,
-   "outcome": "ok",
+   "outcome": "torn",
    "state": {
     "generation": 0,
     "coverage": 0,
     "start": 0,
     "windows": [],
     "objects": {
-     "3": "Good",
+     "3": "Bad",
      "4": "Good"
     },
     "ledger": {
@@ -834,9 +642,7 @@
     "order": [
      [
       1,
-      2
-     ],
-     [
+      2,
       3,
       4
      ]
@@ -859,174 +665,6 @@
      "pc": "RIdle"
     },
     "late": [],
-    "mpu": {
-     "1": 0
-    },
-    "uploads": [
-     3
-    ]
-   }
-  },
-  {
-   "name": "archGetData",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AGotData"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 3,
-     "deleted": [
-      1,
-      2
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    },
-    "uploads": [
-     3
-    ]
-   }
-  },
-  {
-   "name": "archGetIndex",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AGotIndex"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 3,
-     "deleted": [
-      1,
-      2
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    },
-    "uploads": [
-     3
-    ]
-   }
-  },
-  {
-   "name": "archPublish",
-   "who": 1,
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "3": "Good",
-     "4": "Good"
-    },
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting",
-     "3": "Deleting",
-     "4": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ],
-     [
-      3,
-      4
-     ]
-    ],
-    "arch": {
-     "1": "AIdle"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 3,
-     "deleted": [
-      1,
-      2
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": [],
-    "mpu": {
-     "1": 0
-    },
     "uploads": [
      3
     ]
@@ -1041,7 +679,7 @@
     "start": 0,
     "windows": [],
     "objects": {
-     "3": "Good",
+     "3": "Bad",
      "4": "Good"
     },
     "ledger": {
@@ -1053,15 +691,13 @@
     "order": [
      [
       1,
-      2
-     ],
-     [
+      2,
       3,
       4
      ]
     ],
     "arch": {
-     "1": "AIdle"
+     "1": "APutIndex"
     },
     "gc": {
      "pc": "GDeleting",
@@ -1078,9 +714,6 @@
      "pc": "RIdle"
     },
     "late": [],
-    "mpu": {
-     "1": 0
-    },
     "uploads": [
      3
     ]

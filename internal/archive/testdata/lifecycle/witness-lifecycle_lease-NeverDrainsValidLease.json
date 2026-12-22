@@ -13,7 +13,7 @@
  "steps": [
   {
    "name": "leaseAcquire",
-   "who": 2,
+   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 0,
@@ -38,19 +38,19 @@
     },
     "late": [],
     "lease": {
-     "owner": 2,
+     "owner": 1,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 0,
-     "2": 1
+     "1": 1,
+     "2": 0
     }
    }
   },
   {
    "name": "leaseRenew",
-   "who": 2,
+   "who": 1,
    "outcome": "lost",
    "state": {
     "generation": 0,
@@ -75,13 +75,13 @@
     },
     "late": [],
     "lease": {
-     "owner": 2,
+     "owner": 1,
      "token": 1,
      "live": true
     },
     "held": {
-     "1": 0,
-     "2": 1
+     "1": 1,
+     "2": 0
     }
    }
   }

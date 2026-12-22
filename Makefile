@@ -169,7 +169,7 @@ test-mbt:
 		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done
-	@set -e; for main in lifecycle_compact lifecycle_backfill lifecycle_replace; do \
+	@set -e; for main in lifecycle_compact lifecycle_compact_resume lifecycle_backfill lifecycle_replace; do \
 		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
 			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
 	done

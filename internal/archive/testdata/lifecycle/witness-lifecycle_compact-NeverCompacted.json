@@ -110,42 +110,6 @@
    }
   },
   {
-   "name": "compLoad",
-   "outcome": "fail",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {
-     "2": "Good"
-    },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "APutData"
-    },
-    "gc": {
-     "pc": "GIdle"
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
    "name": "archPutIndex",
    "who": 1,
    "outcome": "ok",
@@ -260,29 +224,29 @@
    }
   },
   {
-   "name": "compLoad",
+   "name": "archPublish",
+   "who": 1,
    "outcome": "ok",
    "state": {
-    "generation": 0,
-    "coverage": 0,
+    "generation": 1,
+    "coverage": 1,
     "start": 0,
-    "windows": [],
+    "windows": [
+     {
+      "lo": 0,
+      "hi": 1,
+      "att": 1,
+      "fill": []
+     }
+    ],
     "objects": {
      "1": "Good",
      "2": "Good"
     },
-    "ledger": {
-     "1": "Pending",
-     "2": "Pending"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
+    "ledger": {},
+    "order": [],
     "arch": {
-     "1": "AGotIndex"
+     "1": "AIdle"
     },
     "gc": {
      "pc": "GIdle"
@@ -297,9 +261,8 @@
    }
   },
   {
-   "name": "archPublish",
-   "who": 1,
-   "outcome": "ok",
+   "name": "gcClaim",
+   "outcome": "lost",
    "state": {
     "generation": 1,
     "coverage": 1,

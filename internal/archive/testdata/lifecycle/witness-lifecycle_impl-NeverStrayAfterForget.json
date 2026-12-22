@@ -73,6 +73,43 @@
    }
   },
   {
+   "name": "archPutData",
+   "who": 1,
+   "outcome": "ok",
+   "state": {
+    "generation": 0,
+    "coverage": 0,
+    "start": 0,
+    "windows": [],
+    "objects": {
+     "2": "Good"
+    },
+    "ledger": {
+     "1": "Pending",
+     "2": "Pending"
+    },
+    "order": [
+     [
+      1,
+      2
+     ]
+    ],
+    "arch": {
+     "1": "APutData"
+    },
+    "gc": {
+     "pc": "GIdle"
+    },
+    "comp": {
+     "pc": "RIdle"
+    },
+    "bf": {
+     "pc": "RIdle"
+    },
+    "late": []
+   }
+  },
+  {
    "name": "gcClaim",
    "outcome": "ok",
    "upto": 1,
@@ -81,7 +118,9 @@
     "coverage": 0,
     "start": 0,
     "windows": [],
-    "objects": {},
+    "objects": {
+     "2": "Good"
+    },
     "ledger": {
      "1": "Deleting",
      "2": "Deleting"
@@ -93,7 +132,7 @@
      ]
     ],
     "arch": {
-     "1": "ARecorded"
+     "1": "APutData"
     },
     "gc": {
      "pc": "GDeleting",
@@ -110,45 +149,6 @@
   },
   {
    "name": "gcDelete",
-   "outcome": "ok",
-   "state": {
-    "generation": 0,
-    "coverage": 0,
-    "start": 0,
-    "windows": [],
-    "objects": {},
-    "ledger": {
-     "1": "Deleting",
-     "2": "Deleting"
-    },
-    "order": [
-     [
-      1,
-      2
-     ]
-    ],
-    "arch": {
-     "1": "ARecorded"
-    },
-    "gc": {
-     "pc": "GDeleting",
-     "next": 2,
-     "deleted": [
-      1
-     ]
-    },
-    "comp": {
-     "pc": "RIdle"
-    },
-    "bf": {
-     "pc": "RIdle"
-    },
-    "late": []
-   }
-  },
-  {
-   "name": "archPutData",
-   "who": 1,
    "outcome": "ok",
    "state": {
     "generation": 0,
