@@ -1078,6 +1078,41 @@ on purpose, as the TLA+ configuration removes the ledger. The same review
 found that no check showed a defect that only `ReferencedObjectsImmutable`
 sees; `lifecycle_retire_deletes_objects` is that check.
 
+### The search position of the compactor
+
+The measurements of the change that added the search position to the
+life-cycle model and to the tests (issue #149), on a machine with four cores.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| `make test-quint QUINT_SPEC=lifecycle.qnt` | 109 of 109 checks as expected, and `NeverExpiredLeaseRefused`, which came later, in a run of the 21 checks of the lease instances. `lifecycle_compact_resume` has 7,080,408 distinct states (TLC, exhaustive), and `Safety` holds. `lifecycle_compact` has 564,046 (561,761 before) and `lifecycle_compact_two_faults` 2,207,360 (2,192,799 before) | 51 min, two checks at a time; 4 min |
+| `make verify`, without `VMTIER_TEST_POSTGRES_DSN` | the four parts pass: 580 fresh traces of eleven instances and the 58 kept ones show no difference, 8 recorded runs are executions of the model, and 52 of 52 mutants are detected | 23 min |
+| `make test-dst` (400 seeds, 20 on the S3 endpoint, 100 with the lease) | pass | 4 min 29 s |
+| `make test-specular`, `make test-specular-traces`, `make test-specular-mutants` | pass; the canonical TLA+ model accepts the kept traces and the recorded runs, and all 52 mutants get their recorded verdict | 4 min, 2 min, 22 min |
+
+The two instances grew because a failed `compSelect` now has a second
+outcome, `slow`, and the model's state holds the last call. Without that
+outcome both have exactly the earlier number of states: a stream with one
+bucket has no position that makes a difference.
+
+No defect was found in the code. The regenerated kept traces first missed
+two lease mutants, `lease-ignores-expiry` and `lease-retry-extends`. The
+witness `NeverExpiredLeaseRefused` and the seed of `NeverReleased` in
+`specs/checks.json` bring the two situations back.
+
+What did not change, and why:
+
+- `spec/VmtierPublication.tla`: `StartCompact` takes any contiguous span of
+  two or more windows, so it already allows every choice that a position can
+  make. The position only orders the work, and that model has no liveness
+  property.
+- `spec/specular`: the trace validation does not project `compSelect` or the
+  position. Only the verdicts of the two new mutants were added.
+- `spec/veil` has no compaction.
+- `specs/properties.json`: no new property. R-LIFE-1 compares the position,
+  and L-REPL-1 requires that every complete bucket is merged; their notes
+  name the new mutants.
+
 ## Limits
 
 ### Reload after an ambiguous publication
