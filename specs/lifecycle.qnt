@@ -1819,6 +1819,11 @@ module lifecycle {
   // other conjuncts make this publication the refused one.)
   val NeverPublicationFenced = not(last.name == "archPublish" and last.outcome == "ok" and s.fenced > 0 and s.replacements == 0
                                    and s.comp.pc == RIdle and s.attempts == s.coverage + 1)
+  // The same with a lease that expired and that no other process took over:
+  // only the expiry tells the row from a valid one.
+  val NeverExpiredLeaseRefused = not(last.name == "archPublish" and last.outcome == "ok" and s.fenced > 0 and s.replacements == 0
+                                     and s.comp.pc == RIdle and s.attempts == s.coverage + 1 and s.held.get(last.who) > 0
+                                     and not(s.lease.live) and s.lease.owner == last.who and s.lease.token == s.held.get(last.who))
   // A compaction that only the lease check refused (the instance has no
   // fault, so no other refusal reaches this state).
   val NeverCompactionFenced = not(last.name == "compCommit" and last.outcome == "ok" and s.fenced > 0 and s.replacements == 0)

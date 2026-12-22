@@ -366,6 +366,23 @@ class ValidationTest(unittest.TestCase):
         # Calls that one timeout failed share the state after the last.
         spectrace.check_recorded(path, dict(base, steps=[{"name": "archRecord", "who": 1, "outcome": "fail"}] + good["steps"]))
 
+    def test_a_kept_trace_retries_a_lost_acquisition(self):
+        """AcquireLease must return the live lease of its owner as it is. The
+        replay sees that only in a trace with a lost reply and the retry, and
+        no state of the model can require one (the check of NeverReleased)."""
+        def retries(steps):
+            lost = None
+            for step in steps:
+                if step["name"] == "leaseAcquire" and step["outcome"] == "lost":
+                    lost = step["who"]
+                elif step["name"] == "leaseExpire":
+                    lost = None
+                elif step["name"] == "leaseAcquire" and step["outcome"] == "ok" and step["who"] == lost:
+                    return True
+            return False
+        kept = (spectrace.REPO / "internal/archive/testdata/lifecycle").glob("witness-lifecycle_lease-*.json")
+        self.assertTrue(any(retries(json.loads(path.read_text())["steps"]) for path in kept))
+
     def test_every_witness_of_the_model_has_a_kept_trace(self):
         kept = REPO / "internal" / "archive" / "testdata" / "lifecycle"
         checks = spectrace.witness_checks("lifecycle.qnt")

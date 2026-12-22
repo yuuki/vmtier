@@ -50,7 +50,7 @@ scripts/specular.py byom  ->  .cache/specular/byom/  ->  specular run --byom ...
 Existing parts that are reused without change: the TLA+ model and its 25
 configurations, the TLC runner `scripts/tlc.py` and the pinned
 `tla2tools.jar`, the simulation harness `internal/simtest` with its fault
-injection, the recorded-trace format, the 57 kept traces, the mutants of
+injection, the recorded-trace format, the 58 kept traces, the mutants of
 `specs/mutants.json` and `scripts/mutate.py`, and `scripts/with_postgres.py`.
 No production code is instrumented.
 
@@ -97,7 +97,7 @@ Where files go:
 
 ```sh
 make specular-model         # TLC over the derived module: 9 configurations
-make test-specular          # the derived module, 57 kept traces, 14 negative controls
+make test-specular          # the derived module, 58 kept traces, 14 negative controls
 make test-specular-traces   # record SPECULAR_SEEDS seeds of the simulation and check them (Go, PostgreSQL)
 make test-specular-mutants  # the failing run of each of the 52 mutants (Go, PostgreSQL)
 python3 scripts/specular.py check <trace.json|.ndjson>...   # any recorded run
