@@ -722,7 +722,7 @@ The cost of a check decides where it runs. The measured times are under
 | Weekly, and on demand | Every Quint model, the TLA+ model and the inductive invariant, whatever changed | `quint`, `tla`, `veil` |
 | | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
-| Before a release | The kept regression traces and crash tests; `make verify` with 300 traces; 2,000 simulation seeds; no model check | `verification` in `release.yml`, required by `publish` |
+| Before a release | The kept regression traces and crash tests; `make verify-traces` with 300 traces; no model check, mutant or large simulation | `verification` in `release.yml`, required by `publish` |
 | | Recovery, S3 (Moto) and PostgreSQL suites with the packaged binary | `qualify` in `release.yml` |
 
 A model check reads only its model, its runner and the pinned tools, so a
@@ -776,10 +776,11 @@ commit took 32 minutes and the other was stopped at 45. With the lease it has 97
 hundred states takes 17 seconds, most of it the start of Quint and of the
 Java machine, so `scripts/quint.py` now runs two checks at the same time
 (`QUINT_JOBS`); the checks and their results are the same. The `verification` job of `release.yml` has a limit of 60
-minutes for `make verify MBT_TRACES=300` and 2,000 simulation seeds. It runs
-no model check ([ADR 0036](adr/0036-no-model-checks-on-release-tags.md)): on
-the run for `v0.1.0-rc.6` the two commands took 24 and 17 minutes, and the
-model checks that followed them passed the limit.
+minutes for the kept traces, the crash tests and
+`make verify-traces MBT_TRACES=300`. It runs no model check
+([ADR 0036](adr/0036-no-model-checks-on-release-tags.md)), no mutant and no
+large simulation
+([ADR 0037](adr/0037-shorter-release-verification.md)).
 
 The lease adds to each of these. On the pull request that added it, with 92
 model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)` 28 and

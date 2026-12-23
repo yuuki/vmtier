@@ -164,8 +164,9 @@ jobs:
           compression-level: 0
 
   # The verification of the object life cycle on the tagged commit, with more
-  # seeds than a pull request: every safety property of the life cycle, the
-  # crash tests, and every kept regression trace (docs/verification.md).
+  # fresh model traces than a pull request, the crash tests, and every kept
+  # regression trace. The test workflow runs the mutants on the tag (ADR 0037,
+  # docs/verification.md).
   verification:
     # After reproducibility, like qualify: it downloads and runs test tools.
     needs: reproducibility
@@ -191,15 +192,13 @@ jobs:
       - run: make bootstrap
       - name: Kept regression traces and crash tests
         run: go test -mod=vendor -count=1 -run '^TestLifecycle' ./internal/archive
-      - run: make verify MBT_TRACES=300
-      - run: make test-dst DST_SEEDS=2000
+      - run: make verify-traces MBT_TRACES=300
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-verification
           path: |
             .cache/verify/failures/
-            .cache/verify/mutation.json
           if-no-files-found: ignore
 
   publish:
