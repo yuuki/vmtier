@@ -226,6 +226,46 @@ signed through Sigstore:
 [verify a release archive](releasing.md#verify-a-release-archive) to check
 the signatures.
 
+## Tag `v0.1.0-rc.8`
+
+The maintainer pushed `v0.1.0-rc.8` on squash commit
+[`65fcce2`](https://github.com/yuuki/vmtier/commit/65fcce2c8434bbe09c04d0772e70d9ed8941e16c)
+(#151).
+
+| Run | Jobs |
+| --- | --- |
+| [51298333533](https://github.com/yuuki/vmtier/actions/runs/51298333533) (2026-12-23 09:30–09:53 UTC) | `build (first)`, `build (second)`, `reproducibility`, `qualify`, `verification` (17 minutes), `publish`: success |
+
+The `test` workflow, which runs the mutants, passed on the same tag. Three
+earlier candidates were not released. The `verification` job failed on the run
+for `v0.1.0-rc.5`, and passed its limit of 60 minutes on the runs for
+`v0.1.0-rc.6` and `v0.1.0-rc.7`
+([ADR 0036](adr/0036-no-model-checks-on-release-tags.md),
+[ADR 0037](adr/0037-shorter-release-verification.md)).
+
+The maintainer published the draft as a pre-release on 2026-12-23. The six
+published assets were downloaded into an empty directory: `sha256sum --check
+SHA256SUMS` passed, and `python3 scripts/release.py verify` accepted them.
+`gh attestation verify`, with the options of
+[verify a release archive](releasing.md#verify-a-release-archive), accepted the
+provenance and the SBOM attestation of the archive, the `.deb` and the `.rpm`.
+`SHA256SUMS` has SHA-256
+`63a8a9536ff71220ed2cae1322a6d0bc8aefeba56b1f74c494fdd9cc8fc585e9`:
+
+```text
+99d4ca43c0dad8063e9471b63164d5e1524515e633df4d0478a03b275c9ff688  vmtier-v0.1.0-rc.8-linux-amd64.build.json
+20568675b85518261b510eb35c5711286dd7ce9d58287a47cfc847e717d1994c  vmtier-v0.1.0-rc.8-linux-amd64.cdx.json
+df9c43f98e1738e545a4f06a067f4adf998bcebd14f6175e6bcd8301f0d1d354  vmtier-v0.1.0-rc.8-linux-amd64.deb
+c943fb24676ed16dac28e61a6a32f8f5779996f9a7c1a8ad0bdad612a72eb4b5  vmtier-v0.1.0-rc.8-linux-amd64.rpm
+709db7b9234c6cf0c610d79bb5f8327ec59fe389e70a9e0dce6957ed83c07415  vmtier-v0.1.0-rc.8-linux-amd64.tar.gz
+```
+
+The build record names binary SHA-256
+`89893d0fa75ab23ada31253f3e98698adb94267f0f6743ce1ef5811a9a2b2ddd`
+(15,654,040 bytes). The `release-e2e-evidence` artifact
+(ID `17649027966`, ZIP SHA-256
+`2ed18c825568b2872643f3fa628d37538adfd1877e4366443055e9e838095ae6`) is retained until 2027-03-23.
+
 ## Archive contents
 
 The archive has 142 entries. Beside the binary, the top-level `LICENSE`,
