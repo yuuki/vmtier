@@ -144,13 +144,13 @@ The packs of a normalized window hold, for each series, exactly the samples that
 
 ### S-ARCH-2 ArchiverRetentionBounded
 
-While a normalized window is built, the retained encoded input, the normalized blocks, the rows of the series that is being deduplicated and the deduplicated samples each stay within their limit. A window that exceeds a limit of the samples, the export or the raw verification response fails before its first pack is emitted.
+While a normalized window is built, the retained encoded input, the normalized blocks, the rows of the series that is being deduplicated and the deduplicated samples each stay within their limit. A window that exceeds a limit of the samples or of the export, or whose computed minimum size of the raw verification response exceeds the limit of that response, fails before its first pack is emitted. A window that is not normalizable and whose export exceeds the limits of the exported form is not exported again.
 
 - Status: **tested**
 - Formal statement: none
-- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `add` (`internal/archive/raw.go`), `buildWindow` (`internal/archive/pipeline.go`)
+- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `add` (`internal/archive/raw.go`), `buildWindow` (`internal/archive/pipeline.go`), `buildVerifiedPacks` (`internal/archive/pipeline.go`)
 - Checked by: `unit-test`
-- Tests: `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizerBoundsFailBeforeAnyPack`, `TestWindowWithTooLargeRawResponseFailsBeforeAnUpload`
+- Tests: `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizerBoundsFailBeforeAnyPack`, `TestNormalizerCountsSeriesNames`, `TestNormalizerDropsAWindowWithTooManySeries`, `TestSampleLimitDecidesBeforeNormalization`, `TestFallbackNeedsAnExportWithinTheLimitsOfTheExportedForm`, `TestWindowWithTooLargeRawResponseFailsBeforeAnUpload`
 - Note: The limits count encoded bytes and rows, not the heap. The exported form can emit packs before it reaches a limit; they stay unreferenced.
 
 ### S-REPLAY-1 ReplayMatchesDigest

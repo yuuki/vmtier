@@ -656,12 +656,13 @@
    "id": "S-ARCH-2",
    "name": "ArchiverRetentionBounded",
    "class": "safety",
-   "statement": "While a normalized window is built, the retained encoded input, the normalized blocks, the rows of the series that is being deduplicated and the deduplicated samples each stay within their limit. A window that exceeds a limit of the samples, the export or the raw verification response fails before its first pack is emitted.",
+   "statement": "While a normalized window is built, the retained encoded input, the normalized blocks, the rows of the series that is being deduplicated and the deduplicated samples each stay within their limit. A window that exceeds a limit of the samples or of the export, or whose computed minimum size of the raw verification response exceeds the limit of that response, fails before its first pack is emitted. A window that is not normalizable and whose export exceeds the limits of the exported form is not exported again.",
    "formal": [],
    "code": [
     "internal/pack/normalize.go:BuildNormalizedPacks",
     "internal/archive/raw.go:add",
-    "internal/archive/pipeline.go:buildWindow"
+    "internal/archive/pipeline.go:buildWindow",
+    "internal/archive/pipeline.go:buildVerifiedPacks"
    ],
    "methods": [
     "unit-test"
@@ -669,6 +670,10 @@
    "tests": [
     "internal/pack:TestNormalizerRetainsOnlyRowsInsideTheWindow",
     "internal/pack:TestNormalizerBoundsFailBeforeAnyPack",
+    "internal/pack:TestNormalizerCountsSeriesNames",
+    "internal/pack:TestNormalizerDropsAWindowWithTooManySeries",
+    "internal/pack:TestSampleLimitDecidesBeforeNormalization",
+    "internal/archive:TestFallbackNeedsAnExportWithinTheLimitsOfTheExportedForm",
     "internal/archive:TestWindowWithTooLargeRawResponseFailsBeforeAnUpload"
    ],
    "assumes": [],
