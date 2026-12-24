@@ -19,7 +19,8 @@ var errRawResponseTooLarge = errors.New("raw verification response too large; ch
 // rawResponseSize adds up how many bytes the pinned VM needs at least to write
 // the samples of a window as the raw verification response. It leaves out the
 // envelope and the escapes of label values, so it never refuses a response
-// that would fit.
+// that would fit. A response that is slightly too large can pass; the
+// verification then refuses it.
 type rawResponseSize struct {
 	bytes, limit int64
 	buf          []byte
@@ -28,13 +29,18 @@ type rawResponseSize struct {
 func (r *rawResponseSize) add(labels map[string]string, samples []pack.DecimalSample) error {
 	r.bytes += int64(len(`{"metric":{},"values":[]}`))
 	for name, value := range labels {
+		if value == "" {
+			// VM leaves out the name of a series that has none.
+			continue
+		}
 		r.bytes += int64(len(`"":""`) + len(name) + len(value))
 	}
 	for _, s := range samples {
 		// VM divides the milliseconds by 1000 and writes the shortest
 		// decimal form of both numbers, without an exponent.
 		r.buf = strconv.AppendFloat(r.buf[:0], float64(s.Timestamp)/1e3, 'f', -1, 64)
-		r.buf = strconv.AppendFloat(r.buf, s.Float64(), 'f', -1, 64)
+		// Adding zero turns a negative zero, which VM writes as 0, into zero.
+		r.buf = strconv.AppendFloat(r.buf, s.Float64()+0, 'f', -1, 64)
 		r.bytes += int64(len(`[,""]`) + len(r.buf))
 	}
 	// Commas separate the samples of a series.

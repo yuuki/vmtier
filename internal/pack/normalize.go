@@ -27,6 +27,11 @@ var ErrNotNormalizable = errors.New("native window is not stored in normalized f
 // stale marker, such as zero with a scale beyond the float64 range.
 var errOrdinaryNaN = errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
 
+var (
+	errReadLimit       = errors.New("native export exceeds the input limit of bytes read")
+	errNormalizedBytes = errors.New("normalized blocks exceed the input limit")
+)
+
 func notNormalizable(err error) error {
 	return fmt.Errorf("%w: %w", ErrNotNormalizable, err)
 }
@@ -102,20 +107,11 @@ func BuildNormalizedPacks(r io.Reader, tenant Tenant, start, end int64, limits L
 	}
 	w := &normalizedWindow{tenant: tenant, start: start, end: end, limits: l, maxPacks: maxPacks, maxSamples: maxSamples, stats: &stats, observe: observer.Retained, inspect: observer.Series, series: map[string]*normalizedSeries{}, byName: map[string]*normalizedSeries{}}
 	defer observer.Retained(0)
-	for {
-		name, payload, err := readNativeRecord(lr, l)
-		if err == io.EOF { //nolint:errorlint // readNativeRecord returns a bare io.EOF only at a record boundary; anything wrapped is truncation.
-			break
-		}
-		if err != nil {
-			return stats, err
-		}
-		if err := w.add(name, payload); err != nil {
-			return stats, err
-		}
+	if err := w.read(lr); err != nil {
+		return stats, err
 	}
-	if lr.N <= 0 {
-		return stats, errors.New("native export exceeds the limit of bytes read")
+	if w.tooManySeries {
+		return stats, notNormalizable(errNormalizedBytes)
 	}
 	keys := make([]string, 0, len(w.series))
 	for key := range w.series {
@@ -146,6 +142,10 @@ type normalizedWindow struct {
 	// byName finds the series of a native metric name that was seen before,
 	// without parsing the name again.
 	byName map[string]*normalizedSeries
+	// tooManySeries reports that the normalized blocks cannot fit the input
+	// limit, because each series needs one. The rest of the export is then
+	// only counted, and nothing is retained.
+	tooManySeries bool
 	// nativeBytes counts the retained encoded input, and samples the
 	// deduplicated samples.
 	nativeBytes int64
@@ -174,6 +174,27 @@ func (w *normalizedWindow) bounds(ts []int64) (lo, hi int) {
 	return lo, hi
 }
 
+// read adds every record of the export. lr ends one byte after the limit of
+// the bytes read.
+func (w *normalizedWindow) read(lr *io.LimitedReader) error {
+	for {
+		name, payload, err := readNativeRecord(lr, w.limits)
+		if err != nil && lr.N <= 0 {
+			// The limit usually ends the stream inside a record.
+			return errReadLimit
+		}
+		if err == io.EOF { //nolint:errorlint // readNativeRecord returns a bare io.EOF only at a record boundary; anything wrapped is truncation.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := w.add(name, payload); err != nil {
+			return err
+		}
+	}
+}
+
 // add validates one native record, counts its physical rows and retains its
 // rows inside the window, still encoded. Like BuildPacks, it keeps nothing of
 // a record that has no row inside the window.
@@ -196,7 +217,13 @@ func (w *normalizedWindow) add(name, payload []byte) error {
 			return err
 		}
 		lo, hi := w.bounds(pb.ts)
-		if lo == hi {
+		if lo == hi || w.tooManySeries {
+			return nil
+		}
+		if int64(len(w.series)+1)*normalizedBlockOverhead > w.limits.MaxInputBytes {
+			w.tooManySeries = true
+			w.series, w.byName, w.retained = nil, nil, 0
+			w.observe(0)
 			return nil
 		}
 		canonical, _ := json.Marshal(labels)
@@ -267,18 +294,24 @@ func (w *normalizedWindow) decode(s *normalizedSeries) ([]DecimalSample, error) 
 }
 
 // normalize replaces the exported blocks of each series by its normalized
-// blocks, one series at a time. It emits nothing. It returns
-// ErrNotNormalizable unless a sample limit or the inspection ends the window.
+// blocks, one series at a time. It emits nothing. After a series that is not
+// normalizable it still counts and inspects the others, so that a sample limit
+// or the inspection ends the window whatever the order of the series.
 func (w *normalizedWindow) normalize(keys []string) error {
+	var failure error
 	for _, key := range keys {
 		s := w.series[key]
 		w.observe(w.retained + int64(s.rows)*normalizerRowBytes)
 		samples, err := w.decode(s)
-		if err != nil {
-			return notNormalizable(err)
+		if err == nil {
+			samples, err = DeduplicateDecimalSamples(samples)
 		}
-		if samples, err = DeduplicateDecimalSamples(samples); err != nil {
-			return notNormalizable(err)
+		if err != nil {
+			if failure == nil {
+				failure = notNormalizable(err)
+			}
+			w.release(s)
+			continue
 		}
 		if len(samples) > w.maxSamples-w.samples {
 			return errors.New("archive window exceeds the limit of deduplicated samples")
@@ -289,27 +322,41 @@ func (w *normalizedWindow) normalize(keys []string) error {
 				return err
 			}
 		}
-		blocks, err := encodeLosslessBlocks(samples, w.limits.MaxBlockBytes, len(s.payloads))
-		if errors.Is(err, errBlockBudget) {
-			return notNormalizable(fmt.Errorf("a series needs more normalized blocks than its %d exported blocks", len(s.payloads)))
+		if failure == nil {
+			failure = w.encode(s, samples)
 		}
-		if err != nil {
-			return notNormalizable(fmt.Errorf("encode normalized series: %w", err))
-		}
-		for _, payload := range s.payloads {
-			w.retained -= int64(cap(payload)) + retainedBlockOverhead
-		}
-		s.payloads, s.blocks = nil, blocks
-		for _, blk := range blocks {
-			w.normalizedBytes += int64(cap(blk.payload)) + normalizedBlockOverhead
-			w.retained += int64(cap(blk.payload)) + normalizedBlockOverhead
-		}
-		if w.normalizedBytes > w.limits.MaxInputBytes {
-			return notNormalizable(errors.New("normalized blocks exceed the input limit"))
-		}
+		w.release(s)
 		w.observe(w.retained)
 	}
+	return failure
+}
+
+// encode builds the normalized blocks of a series from its samples.
+func (w *normalizedWindow) encode(s *normalizedSeries, samples []DecimalSample) error {
+	blocks, err := encodeLosslessBlocks(samples, w.limits.MaxBlockBytes, len(s.payloads))
+	if errors.Is(err, errBlockBudget) {
+		return notNormalizable(fmt.Errorf("a series needs more normalized blocks than its %d exported blocks", len(s.payloads)))
+	}
+	if err != nil {
+		return notNormalizable(fmt.Errorf("encode normalized series: %w", err))
+	}
+	s.blocks = blocks
+	for _, blk := range blocks {
+		w.normalizedBytes += int64(cap(blk.payload)) + normalizedBlockOverhead
+		w.retained += int64(cap(blk.payload)) + normalizedBlockOverhead
+	}
+	if w.normalizedBytes > w.limits.MaxInputBytes {
+		return notNormalizable(errNormalizedBytes)
+	}
 	return nil
+}
+
+// release drops the exported blocks of a series.
+func (w *normalizedWindow) release(s *normalizedSeries) {
+	for _, payload := range s.payloads {
+		w.retained -= int64(cap(payload)) + retainedBlockOverhead
+	}
+	s.payloads = nil
 }
 
 // place puts the normalized blocks of each series into packs, in the order of

@@ -39,13 +39,10 @@ func (c Config) ReadOverlap(ctx context.Context, tenant, source string, start, e
 		c.MaxSamples = 5000000
 	}
 	s := c.Sources[i]
-	resp, err := openNativeExport(ctx, c, s, t, start, end)
-	if err != nil {
-		return err
+	v, err := c.exportOverlap(ctx, s, t, start, end, true)
+	if errors.Is(err, pack.ErrNotNormalizable) {
+		v, err = c.exportOverlap(ctx, s, t, start, end, false)
 	}
-	defer resp.Body.Close()
-	v := newWindowVerifier(nil, start, end)
-	err = pack.BuildPacks(contextReader{ctx, resp.Body}, t, start, end, c.PackLimits, catalog.MaxPacksPerWindow, c.MaxSamples, v.addPack)
 	if err != nil {
 		return err
 	}
@@ -61,6 +58,25 @@ func (c Config) ReadOverlap(ctx context.Context, tenant, source string, start, e
 		return err
 	}
 	return v.writeOverlap(ctx, n, record)
+}
+
+// exportOverlap reads one interval in the normalized form, whose limits count
+// only the rows inside the interval, or in the exported form. Both hold the
+// same deduplicated samples.
+func (c Config) exportOverlap(ctx context.Context, s Source, t pack.Tenant, start, end int64, normalize bool) (*windowVerifier, error) {
+	resp, err := openNativeExport(ctx, c, s, t, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	v := newWindowVerifier(nil, start, end)
+	body := contextReader{ctx, resp.Body}
+	if normalize {
+		_, err = pack.BuildNormalizedPacks(body, t, start, end, c.PackLimits, catalog.MaxPacksPerWindow, c.MaxSamples, pack.NormalizerObserver{}, v.addPack)
+	} else {
+		err = pack.BuildPacks(body, t, start, end, c.PackLimits, catalog.MaxPacksPerWindow, c.MaxSamples, v.addPack)
+	}
+	return v, err
 }
 
 func (v *windowVerifier) writeOverlap(ctx context.Context, n uint64, record func(string) error) error {

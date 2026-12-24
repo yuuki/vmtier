@@ -44,13 +44,17 @@ type PreflightResult struct {
 	VerifiedSamples uint64 `json:"verified_deduplicated_samples"`
 	// RawResponseBytes is the smallest size of the raw verification response
 	// of a normalized window. MaxRawResponseBytes bounds it.
-	RawResponseBytes int64           `json:"raw_response_bytes"`
-	UniqueSeries     int             `json:"unique_series"`
-	Blocks           int             `json:"blocks"`
-	DataBytes        int64           `json:"data_bytes"`
-	IndexBytes       int64           `json:"index_bytes"`
-	Packs            []PreflightPack `json:"packs"`
-	ElapsedSeconds   float64         `json:"elapsed_seconds"`
+	RawResponseBytes int64 `json:"raw_response_bytes"`
+	// FullWindowQueryBytes is what the reader charges to a query that selects
+	// every series of the window, however short its range is within a block.
+	// Compare it with max_query_bytes.
+	FullWindowQueryBytes int64           `json:"full_window_query_bytes"`
+	UniqueSeries         int             `json:"unique_series"`
+	Blocks               int             `json:"blocks"`
+	DataBytes            int64           `json:"data_bytes"`
+	IndexBytes           int64           `json:"index_bytes"`
+	Packs                []PreflightPack `json:"packs"`
+	ElapsedSeconds       float64         `json:"elapsed_seconds"`
 }
 
 type PreflightPack struct {
@@ -81,7 +85,7 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, func() func(*pack.Index, []byte) error {
 		// Describe only the packs of the attempt that the service would publish.
 		seriesKeys = map[string]bool{}
-		out.Packs, out.Blocks, out.DataBytes, out.IndexBytes = []PreflightPack{}, 0, 0, 0
+		out.Packs, out.Blocks, out.DataBytes, out.IndexBytes, out.FullWindowQueryBytes = []PreflightPack{}, 0, 0, 0, 0
 		return func(idx *pack.Index, data []byte) error {
 			return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits, cfg.IndexEncoding)
 		}
@@ -150,11 +154,15 @@ func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx 
 		p.Blocks += len(series.Blocks)
 		for _, block := range series.Blocks {
 			p.PhysicalSamples += block.Rows
+			// The reader's allowance for each block of its result.
+			out.FullWindowQueryBytes += int64(len(series.NativeName))*2 + 512
 		}
 	}
 	out.Packs = append(out.Packs, p)
 	out.Blocks += p.Blocks
 	out.DataBytes += p.DataBytes
+	// The terms that cold.Reader charges for a pack that it reads completely.
+	out.FullWindowQueryBytes += p.IndexBytes + pack.IndexMemoryEstimate(idx) + p.DataBytes + int64(p.PhysicalSamples)*32
 	out.IndexBytes += p.IndexBytes
 	return nil
 }
