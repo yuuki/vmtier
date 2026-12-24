@@ -90,8 +90,8 @@ the backup is older. Stop if the data cannot be served faithfully at the pin.
 
 Run [preflight](../preflight.md) on representative busy windows before fixing
 the width. Use a separate candidate config pointing to the restored vmselect
-with its actual retention. A window has a 128 MiB native input limit and a
-five-million physical sample limit even with [pack rotation](../archive-packs.md).
+with its actual retention. A window has a 128 MiB input limit and a
+five-million sample limit even with [pack rotation](../archive-packs.md).
 Budget backup downloads, local disk for one generation plus VM working space,
 and Cold PUTs and read-backs. Include other clients sharing provider limits.
 
@@ -146,8 +146,9 @@ output includes that digest and sets `Matched` to true only for a comparison.
 Protect the file and diagnostics as source data. The reader
 compares records sequentially after the archive's native export, 1 ms
 deduplication, raw and count checks. Each invocation holds one bounded
-interval (at most five million physical samples plus archive byte and
-pack limits). Choose a smaller guaranteed overlap if limits are exceeded.
+interval, under the same limits as an archived window: at most five million
+samples inside the interval, or five million exported rows if the interval
+cannot be normalized, plus the byte and pack limits. Choose a smaller guaranteed overlap if limits are exceeded.
 
 Stop on any error, including missing evidence, empty or partial results,
 or a difference. Discard failed captures and use fresh evidence paths.

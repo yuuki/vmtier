@@ -52,7 +52,9 @@ type Config struct {
 	LatenessEnforced                               bool
 	HTTPClient                                     *http.Client
 	PackLimits                                     pack.Limits
-	// MaxSamples bounds verifier expansion independently from compressed pack size.
+	// MaxSamples bounds the samples that the verifier holds, independently
+	// from the compressed pack size: the deduplicated samples of a normalized
+	// window, or the exported rows of a window with NormalizeOff.
 	MaxSamples int
 	// Normalization selects the stored form of a window. It changes neither
 	// the verification against the source nor the publication protocol.
@@ -250,7 +252,16 @@ func request(ctx context.Context, c Config, address string) (*http.Response, err
 		return nil, e
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, e := c.HTTPClient.Do(req)
+	client := c.HTTPClient
+	if _, bounded := ctx.Deadline(); bounded && client.Timeout > 0 {
+		// The deadline of the attempt covers the export and its checks. The
+		// timeout of the client is only for a caller without a deadline: it
+		// would end an export that service.archive_timeout still allows.
+		unlimited := *client
+		unlimited.Timeout = 0
+		client = &unlimited
+	}
+	resp, e := client.Do(req)
 	if e != nil {
 		return nil, e
 	}

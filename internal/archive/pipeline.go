@@ -67,6 +67,9 @@ type windowBuild struct {
 	stats pack.BuildStats
 	// samples counts the deduplicated samples that the source confirmed.
 	samples uint64
+	// rawBytes is the smallest size that the raw verification response can
+	// have. Only a normalized build knows it.
+	rawBytes int64
 	// normalized reports that the packs hold clipped, deduplicated blocks.
 	normalized bool
 	// fallback reports that normalization was attempted first and failed
@@ -79,8 +82,9 @@ type windowBuild struct {
 // window that the builder does not normalize is exported again and archived
 // with its exported blocks unchanged, so that an unusual window does not stop
 // the coverage of its stream (ADR 0021). The builder decides that before it
-// emits a pack, so the first attempt has staged nothing. Every other failure
-// fails the window.
+// emits a pack, so the first attempt has staged nothing. A window whose export
+// exceeds the limits of the exported form is not exported again. Every other
+// failure fails the window.
 func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, attempt func() func(*pack.Index, []byte) error) (windowBuild, error) {
 	if cfg.Normalization == NormalizeOff {
 		return buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
@@ -91,6 +95,17 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return build, ctxErr
+	}
+	// The exported form counts every exported row and byte, and emits packs
+	// before it reaches a limit. The export was read to its end, so a window
+	// that exceeds them fails here, without a second export and without
+	// objects.
+	limits, limitsErr := pack.EffectiveLimits(cfg.PackLimits)
+	if limitsErr != nil {
+		return build, limitsErr
+	}
+	if build.stats.PhysicalSamples > cfg.MaxSamples || build.stats.NativeInputBytes > limits.MaxInputBytes {
+		return build, fmt.Errorf("the window is not normalizable, and its export of %d physical samples and %d bytes exceeds the limits of the exported form (%d and %d): %w", build.stats.PhysicalSamples, build.stats.NativeInputBytes, cfg.MaxSamples, limits.MaxInputBytes, err)
 	}
 	slog.Warn("archive window is not normalizable; archiving its exported blocks unchanged", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "error", err)
 	build, err = buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
@@ -122,7 +137,12 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 	body := contextReader{ctx, resp.Body}
 	if normalize {
 		defer cfg.Memory.setNormalizer(0)
-		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, cfg.Memory.setNormalizer, verified)
+		// The size of the raw response is known before the first upload, so
+		// that a window that is too large to verify leaves no objects.
+		size := rawResponseSize{limit: maxOracleBytes}
+		observer := pack.NormalizerObserver{Retained: cfg.Memory.setNormalizer, Series: size.add}
+		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, observer, verified)
+		build.rawBytes = size.bytes
 	} else {
 		build.stats, err = pack.BuildPacksMeasured(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, verified)
 	}

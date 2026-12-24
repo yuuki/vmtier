@@ -31,6 +31,9 @@ func TestPreflightMeasuresVerifiedWindowAndEmptyWindow(t *testing.T) {
 			if got.Normalization != "lossless" || got.NormalizationFallback || got.StoredSamples != int(got.VerifiedSamples) {
 				t.Fatalf("normalized observation: %+v", got)
 			}
+			if mode != "empty" && (got.RawResponseBytes < 90 || got.RawResponseBytes > 200 || got.FullWindowQueryBytes < got.DataBytes+got.IndexBytes+3*32) {
+				t.Fatalf("raw response or query estimate missing: %+v", got)
+			}
 			cfg.Normalization = NormalizeOff
 			exported, err := Preflight(ctx, cfg, testNow)
 			if err != nil || !exported.Verified || exported.Normalization != "off" || exported.StoredSamples != exported.PhysicalSamples || exported.VerifiedSamples != got.VerifiedSamples {
@@ -38,7 +41,7 @@ func TestPreflightMeasuresVerifiedWindowAndEmptyWindow(t *testing.T) {
 			}
 			example, _ := json.Marshal(got)
 			t.Logf("successful preflight: %s", example)
-			if got.MaxPhysicalSamples != 5000000 || got.MaxPacks < 1 || got.PackLimits.MaxPackBytes != 64<<20 {
+			if got.MaxSamples != 5000000 || got.MaxPhysicalSamples != got.PackLimits.MaxReadRows || exported.MaxPhysicalSamples != 5000000 || got.MaxPacks < 1 || got.PackLimits.MaxPackBytes != 64<<20 {
 				t.Fatalf("effective limits missing: %+v", got)
 			}
 		})

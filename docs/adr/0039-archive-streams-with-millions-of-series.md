@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Nothing here is implemented. The [work items](#work-items) are
+Proposed, except for item 1, which is implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -15,7 +15,7 @@ hold 2,000 to 8,192 rows. A series then has a sample about every 19 seconds.
 
 A stream is a tenant and a source, and one window of a stream is exported,
 verified and published as a whole. The fixed limits therefore apply to all
-series of the tenant together:
+series of the tenant together. The table shows them before item 1:
 
 | Limit for one window | Value | Where |
 | --- | ---: | --- |
@@ -87,6 +87,45 @@ can hold, if the units are three quarters full. At twice the ingestion rate,
 the load on the storage nodes is also twice as high, about eight times the
 table.
 
+### What the object store allows
+
+The bucket is a limit of its own. The
+[standard plan](https://manual.sakura.ad.jp/cloud/objectstorage/about.html) that
+the [examples](../../examples/serve-sakura.json) use allows for each bucket 100
+requests per second, 10 million objects and 10 TiB. A request above the rate gets
+HTTP 429, and an upload above the size or the count gets HTTP 403
+([FAQ](https://manual.sakura.ad.jp/cloud/objectstorage/faq.html)). The provider
+can raise the size and the count on request, but documents no way to raise the
+rate. All processes of a catalog share the bucket and its rate.
+
+A pack is two objects and four requests: two uploads and two reads back.
+Multipart uploads and the deletes of garbage collection add requests. The provider
+also names a limit of 100 concurrent requests. How reads behave in a bucket that
+has reached its size or count limit is not documented, and the provider can
+decline to raise a limit; both belong to the qualification. With
+one pack for each group, and 1.7 bytes for each sample as in the measurement
+above, the target needs (derived, one source, without compaction):
+
+| | Target sample rate | One sample each minute |
+| --- | ---: | ---: |
+| Packs a day | 18,000 | 5,500 |
+| Requests per second to archive, average | 0.8 | 0.3 |
+| Days until 10 million objects | 280 | 900 |
+| Days until 10 TiB | 110 | 350 |
+
+- **Archiving fits the rate**, also at several times the ingestion rate.
+- **Queries do not fit it by themselves.** Every selected pack costs a request for
+  its index and at least one for its blocks. The default budget of 80 requests
+  per second gives a query of 30 seconds at most 2,400 requests, and with two
+  replicas each has half of that. The limit of 4,096 packs is above both. A query
+  also reads its packs one after the other today, with one request in flight, so it
+  reaches 2,400 requests only if each takes less than 12.5 ms. At 50 ms it is about
+  600. One
+  metric with 500,000 series has about 680 packs a day, so its indexes alone use
+  up that time after four days.
+- **The object count and the size are limits of retention.** When one is reached,
+  uploads fail and coverage stops, although reads continue.
+
 ## Decision
 
 ### 1. Bound what is retained, not what is read
@@ -140,8 +179,7 @@ on the existing `vmtier_retention_headroom_seconds`. Item 2 amends ADR 0009.
 ### 3. Split a window into groups of series
 
 A window is exported and verified in groups. Each group has its own export, raw
-comparison and count checks, with the limits above applied to the group, and
-packs of its own.
+comparison and count checks, with the limits above applied to the group.
 
 - The groups are the leaves of a decision tree. A node splits its series
   by one label and a set `P` of nonempty literal prefixes: one child has the
@@ -177,11 +215,29 @@ packs of its own.
   The groups for the next attempt come from the sizes that were verified last,
   also in a failed attempt: small neighbors are merged again, and always before a
   window would exceed 1,024 packs. After a restart the indexes of the last published
-  window give the same sizes. All of this is a hint: a wrong tree costs time, not
+  window give the sizes of the series and their names, from which the groups are
+  computed again; a shared pack does not record its groups. All of this is a hint: a wrong tree costs time, not
   correctness.
 - The archiver evaluates the predicate of the group on every exported series,
   and rejects a series outside its group or present in two groups.
 - A group whose normalization fails falls back alone.
+- **Verified groups that are neighbors in the order of metric names share a pack**,
+  up to a target size and the limits of a pack: 64 MiB and 10,000 series. A pack
+  holds only verified groups, and never those of two shards. Neighbors in the tree
+  are not enough: the second child of a node holds all other names, so its groups
+  can lie on both sides of the first child, and the name range of a shared pack
+  would then cover names that it does not hold.
+- At the pack limits the target has about 1,600 packs a day instead of 18,000, a
+  tenth of the objects and of the requests. With one sample each minute the limit
+  of 10,000 series comes first: about 1,300 instead of 5,500, a quarter.
+- The cost is that a query of a small metric reads the index entries of its
+  neighbors, up to 1.7 MB for each pack, or 4.3 MB with the smaller blocks of
+  section 7. The target size is therefore a setting, and the qualification
+  chooses it from the requests and the index bytes of real queries.
+- A group that falls back to the exported form gets packs of its own, because its
+  blocks can hold rows outside the window. A shared pack stays in memory until its
+  last group is verified and it is read back, up to two copies of 64 MiB for each
+  worker.
 
 The window is still published by one catalog transaction after every group is
 verified and every object is read back. The durability contract, the ledger and
@@ -205,8 +261,9 @@ their own.
 
 ### 4. Split a source into shards that the contract records
 
-Groups alone are not enough: a window of the target needs about 18,000 packs,
-and a restart would lose the work of a whole window. A source can therefore be
+Groups alone are not enough: a window of the target needs about 1,600 packs
+even when groups share them, above the limit of 1,024, and a restart would lose
+the work of a whole window. A source can therefore be
 declared with a fixed set of shards. A shard is a source of the contract: it has
 its own ID, coverage and publications.
 
@@ -223,9 +280,10 @@ its own ID, coverage and publications.
   the archiver and the readers use only the tree of the stored contract.
 - The tree cannot change later. A shard that grows gets more groups, **up to
   1,024 packs for each window**: about 750,000 series at the target's rate, 24
-  hours and three-quarter-full groups. Beyond that its coverage stops, and only a
-  new catalog can divide it, unless a later schema raises the limit. Metrics show the packs of the largest shard, and the
-  proposed tree must leave a reserve.
+  hours and one pack for each three-quarter-full group, and more where groups share
+  packs. Beyond that its coverage stops, and only a
+  new catalog can divide it, unless a later schema raises the limit. Metrics show the packs of the
+  largest shard, and the proposed tree must leave a reserve.
 - The coverage of a tenant is already the minimum over its sources, and a query
   over a required range that one source has not archived already fails.
 - The limit of 100 sources rises to 1,024. With 256 shards, a 24-hour window of
@@ -245,8 +303,15 @@ transaction. After an ambiguous commit, the publisher reloads the generation and
 the coverage before it publishes the finished work of any other worker. The
 retention check runs again after an attempt has waited for its turn to publish.
 When the lease is lost, all workers are canceled and have ended before a new
-pass starts. The memory limit is the group limit times the number of workers. Workers share the
-S3 budget.
+pass starts. The memory limit is the group limit, and one pack under construction,
+or two copies of it during the read-back, times the number of workers.
+
+Workers share the S3 budget with queries, collection and compaction. The budget
+queues 64 requests and refuses more, and each worker waits for one request at a
+time, so the number of workers must stay far below the queue. The configured rate
+of all processes together stays below the rate of the bucket, with room for
+retries: 80 of 100, which PostgreSQL deployments already divide by
+`service.max_replicas`.
 
 One worker verified about 540,000 to 580,000 samples/s, less than the target
 rate. The goal is twice the ingestion rate, so that the archiver can catch up;
@@ -283,6 +348,16 @@ Without a change, a query reads the index of every pack in its range.
   sources a selection took 23 ms instead of 0.3 ms on SQLite, for every query,
   also for one that only Hot answers.
 
+- **Indexes of one query are read in parallel**, with a small bound below the
+  requests in flight of the budget. Without this the latency of the store, not its
+  rate, decides how many packs a query can read.
+- **A query is refused before its first read when it cannot finish.** The plan
+  knows its number of packs. If the indexes that are not cached need more requests
+  than the budget admits before the deadline, the query fails with a reason of its
+  own instead of a timeout that has used up the rate for all others. The plan does
+  not know which packs hold a matching series, so it counts only the indexes. After
+  matching, the check runs again with the reads of the blocks.
+
 ### 7. Use long windows, with smaller blocks
 
 The recommendation for the target is a 24-hour window, because of the table
@@ -308,14 +383,18 @@ whether the target is useful for dashboards (derived, target sample rate):
 | --- | ---: | ---: |
 | Series with raw samples over 1 day | 900 | 7,200 |
 | Series with raw samples over 30 days | 30 | 240 |
-| Size of the metric in which one series can be found, 1 day | 770,000 series | 3 million series |
+| Size of the metric in which one series can be found, 1 day | 770,000 series | 6 million series, if the requests allow it |
 | The same over 30 days | 26,000 series | 100,000 series |
 
 - The first two rows hold only for metrics below the last two. Finding a series
-  reads the index of its whole metric, 174 bytes for each series and day. With 1
-  GiB the limit of 4,096 packs comes first. With the smaller blocks of section 7
+  reads the index of its whole metric, 174 bytes for each series and day. With the smaller blocks of section 7
   the index is 2.5 times as large, and the limits at 128 MiB fall accordingly.
   Recording the range of a second label for each pack could raise them.
+- The requests are a further limit for data that is not cached: at most 2,400
+  indexes, or 1,200 packs with one block read each, in 30 seconds at the default
+  budget, half of that with two replicas, and less when the latency is high. With
+  a pack for each group, 1,200 packs hold about 900,000 series of one day, so this
+  limit comes before the 1 GiB. Shared packs raise it.
 - With one sample each minute (ADR 0040) the first two rows are about three times
   as high.
 - Label names, label values and series lists read blocks like a query. Without a
@@ -331,7 +410,7 @@ needed before dashboards over weeks can use Cold data at this size.
 | --- | --- |
 | Shorter windows | The same blocks are read for every window: 16 to 60 million physical rows/s at one hour |
 | Only raise the limits | One hour of the target is 2.5 billion samples; the verifier alone would hold 40 GB |
-| Groups without shards | Needs 18,000 packs in one publication, and a restart repeats the whole window |
+| Groups without shards | Needs more than 1,024 packs in one publication, also with shared packs, and a restart repeats the whole window |
 | Shards without groups | The partition is fixed, but the size of a shard is not: growth would stop its coverage |
 | Record verified groups in the catalog to resume a window | Adds a staging state to the publication protocol, the ledger and all of its models; shards give a restart point without one |
 | Decode the count response as a stream | Unnecessary: a group is limited to 10,000 series, far below the 16 MiB limit |
@@ -359,16 +438,20 @@ checks the model before the code changes.
 
 ## Work items
 
-In order. Items 1 and 2 are useful alone. The target needs items 1 to 7.
+In order. Items 1 and 2 are useful alone, with limits: a window that only item 1
+admits can exceed the default budget of one query (about 700 series with a sample
+every 15 seconds and a 24-hour window), and one above about 2.5 million samples
+cannot be backfilled or compacted with a neighbor of its size. The target needs
+items 1 to 7.
 
 | # | Change | Effect | Contracts touched |
 | --- | --- | --- | --- |
 | 1 | Clip on arrival; separate limits for rows read and rows retained; raw size checked before upload | For the target's sample rate, about 1,000 series for each 24-hour window, or 23,000 for one hour, instead of about 305 (derived) | Meaning of the sample limit, preflight fields |
 | 2 | Publication allowance, and lag metrics from the eligible end | Queries keep working while a window is archived | Timing contract, configuration, readiness, metrics |
-| 3 | Decision trees, their first guess and groups inside a window, with the proof, the stock-VM test and the audit | A stream is limited by time and by 1,024 packs | Metrics, preflight, commands |
+| 3 | Packs that several groups share. Decision trees, their first guess and groups inside a window, with the proof, the stock-VM test and the audit | A stream is limited by time and by 1,024 packs | Metrics, preflight, commands |
 | 4 | Shards in the contract, one selection query for all of them, and a command that proposes a tree and checks the source's limits | Restart point and unit of parallel work | Configuration, catalog contract |
 | 5 | Concurrent workers | Throughput | Configuration, metrics |
-| 6 | Selection by shard and by the name range of a pack | Queries of one metric read few indexes | Catalog schemas, upgrade |
+| 6 | Selection by shard and by the name range of a pack; parallel index reads; refusal of a query that the request budget cannot serve | Queries of one metric read few indexes | Catalog schemas, upgrade |
 | 7 | Smaller normalized blocks | Short queries over long windows | ADR 0021 |
 | 8 | Qualification | Evidence | Limits documentation |
 
@@ -382,8 +465,11 @@ the real series must show:
   groups and workers, the memory, and the added load on the storage nodes recorded for 6
   and 24 hours;
 - recovery after the archiver is killed in the middle of a window;
-- the index bytes and latency of the dashboards' real queries over 1 hour, 1
-  day and 30 days.
+- the index bytes, the requests and the latency of the dashboards' real queries
+  over 1 hour, 1 day and 30 days, on a bucket of the provider, with archiving at
+  the same time and no HTTP 429;
+- the bytes for each sample of the real data, from which the size and the object
+  count of the bucket follow for the planned retention.
 
 The four scans of each block are the main risk for Hot. If the measured load is
 too high, the choices are a longer window, an isolated copy of Hot, or one count
@@ -399,6 +485,9 @@ needs its own decision.
 - A sharded tenant has as many streams as shards, in the catalog, in the
   metrics with a source label, and in compaction.
 - The tenant's coverage advances at the speed of its slowest shard.
+- A catalog has one bucket, so its size and object count bound the retention of
+  Cold. They are agreed with the provider, or `cold_retention` is set, before the
+  target starts.
 - Hot retention grows by `G`, and the flags of the source (`-search.maxQueryLen`,
   the series and duration limits) become part of the deployment requirements.
 - What is archived stays deduplicated at 1 ms. [ADR

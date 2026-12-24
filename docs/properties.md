@@ -131,6 +131,28 @@ A live lease ends only by its owner's release or by its expiry, and a lease that
 - Assumes: A-CAT-1
 - Note: As S-LEASE-1. The catalog properties do not depend on this one: the lease check refuses the earlier holder also when another process takes a live lease (the variant lifecycle_lease_steals violates only this property). It is what keeps two processes from working at the same time. The model and the Go tests compare the lease row before and after every acquisition, renewal and release. The TLA+ model has no statement of this property.
 
+### S-ARCH-1 NormalizedWindowExact
+
+The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window.
+
+- Status: **tested**
+- Formal statement: none
+- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `clipBlock` (`internal/pack/normalize.go`), `checkNormalizedRows` (`internal/archive/pipeline.go`)
+- Checked by: `unit-test`
+- Tests: `TestClipBlockKeepsDecimalPairs`, `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizedPacksReturnTheSamplesOfPhysicalPacks`, `FuzzBuildNormalizedPacks`
+- Note: No model states this property: the normalizer is sequential and works on one stream. The tests compare it with the exported form of the same export, through the pinned decoder and deduplicator, on fixed, random and fuzzed exports. scripts/e2e_normalization.py compares both forms with a stock cluster. The source oracle checks every published window again.
+
+### S-ARCH-2 ArchiverRetentionBounded
+
+While a normalized window is built, the retained encoded input, the normalized blocks, the rows of the series that is being deduplicated and the deduplicated samples each stay within their limit. A window that exceeds a limit of the samples or of the export, or whose computed minimum size of the raw verification response exceeds the limit of that response, fails before its first pack is emitted. A window that is not normalizable and whose export exceeds the limits of the exported form is not exported again.
+
+- Status: **tested**
+- Formal statement: none
+- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `add` (`internal/archive/raw.go`), `buildWindow` (`internal/archive/pipeline.go`), `buildVerifiedPacks` (`internal/archive/pipeline.go`)
+- Checked by: `unit-test`
+- Tests: `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizerBoundsFailBeforeAnyPack`, `TestNormalizerCountsSeriesNames`, `TestNormalizerDropsAWindowWithTooManySeries`, `TestSampleLimitDecidesBeforeNormalization`, `TestFallbackNeedsAnExportWithinTheLimitsOfTheExportedForm`, `TestWindowWithTooLargeRawResponseFailsBeforeAnUpload`
+- Note: The limits count encoded bytes and rows, not the heap. The exported form can emit packs before it reaches a limit; they stay unreferenced.
+
 ### S-REPLAY-1 ReplayMatchesDigest
 
 An acknowledged publication replay matches the stored stream, span bounds and publication digest.

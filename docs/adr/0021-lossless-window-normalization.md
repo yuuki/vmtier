@@ -143,16 +143,18 @@ places every block in a dry run before it emits the first pack. It returns
 - any other step of the normalization fails after the complete read.
 
 The archiver then exports the window again and archives its exported blocks
-unchanged. Nothing was uploaded for the normalized form, so the window leaves
+unchanged. The exported form counts the whole export, so a window whose export
+exceeds those limits fails at this point, without a second export and without an
+upload. Nothing was uploaded for the normalized form, so the window leaves
 no unreferenced object. Each such attempt is counted in
 `vmtier_archive_normalization_fallbacks_total` and logged as a warning. Both
 exports run inside the same attempt deadline (`service.archive_timeout`).
 Coverage of the stream is not blocked by a window that only the normalized
-form cannot hold, and a published normalized series never has more rows or
+form cannot hold, as long as the exported form can hold it, and a published normalized series never has more rows or
 more blocks than its exported form.
 
-Every other failure fails the attempt as before: a truncated export, an input
-or sample limit, an invalid series name, an upload error, or a difference
+Every other failure fails the attempt as before: a truncated export, an input,
+read or sample limit, an invalid series name, an upload error, or a difference
 from the oracle.
 
 ### Verification and publication are unchanged
@@ -182,17 +184,33 @@ from the oracle.
 
 ### Resource accounting
 
-- The limit of five million physical samples and the 128 MiB native input
-  limit of one window still apply to the exported stream: physical rows are
-  counted before clipping and deduplication, in both forms. Normalization does
-  not raise the size of a window that can be archived.
-- The normalizer retains the encoded blocks that have a row inside the window
-  until the export ends, at most the native input limit. It then replaces the
+- The bounds of a normalized window apply to what the archiver retains, not to
+  what it reads ([ADR 0039](0039-archive-streams-with-millions-of-series.md),
+  item 1; before that, both limits applied to the whole export). A block that
+  reaches outside the window is clipped and encoded again when it arrives. The
+  limit of five million samples counts the deduplicated samples of the window,
+  and the rows of any one series inside the window before deduplication. The
+  128 MiB native input limit counts the clipped blocks and the names of their
+  series. The stream has separate limits of 4 GiB and 500 million rows, and the
+  attempt deadline.
+- The exported form, also as the fallback, keeps the earlier limits on the whole
+  export: it stores complete blocks. A window above them that cannot be
+  normalized fails.
+- The smallest possible size of the raw verification response is computed from
+  the deduplicated samples before the first pack is emitted. When that size
+  exceeds the 128 MiB limit, nothing is uploaded. A response that is only slightly
+  larger than its computed size can still exceed the limit; the verification then
+  refuses the window after its uploads.
+- Every series needs a normalized block of at least 192 accounted bytes. As soon
+  as the number of series shows that the blocks cannot fit the input limit (about
+  699,000 series), the normalizer drops what it retained and only counts the rest.
+- The normalizer retains the clipped blocks until the export ends, at most the
+  native input limit. It then replaces the
   exported blocks of one series at a time by its normalized blocks, which it
   retains until they are placed, at most the native input limit as well. While
   a series is deduplicated it needs 40 bytes for each of its rows inside the
-  window. One series that holds every row of a window at the default limit of
-  five million physical samples therefore needs about 190 MiB for a short
+  window. One series that holds five million rows inside the window, the
+  default limit, therefore needs about 190 MiB for a short
   time; the exported form does not have this cost.
   `vmtier_archive_normalizer_bytes` and `vmtier_archive_normalizer_peak_bytes`
   report the estimate. It does not include the scratch memory of one block
@@ -259,7 +277,7 @@ full-history stock cluster.
 - A window is stored with one row for each sample. Query work, index size and
   decode work fall in proportion to the removed rows.
 - The archiver does more work for each window: it decodes each exported block
-  twice, deduplicates, encodes, verifies each new block, and places the blocks
+  twice, clips and encodes the blocks that reach outside the window, deduplicates, encodes, verifies each new block, and places the blocks
   twice. A window is uploaded only after its export has ended.
 - Data bytes do not fall in proportion to rows. The pinned codec stores an
   encoded column without compression when it is shorter than 128 bytes, so
@@ -271,7 +289,8 @@ full-history stock cluster.
   [upgrade procedure](../compatibility.md#codec-and-upgrades) therefore
   compares the function before the pin moves.
 - Operators can return to the exported form with
-  `"archive_normalization": "off"` at any restart, without a migration.
+  `"archive_normalization": "off"` at any restart, without a migration, if their
+  windows fit the limits of the exported form.
 
 ## Upgrade and rollback
 
@@ -280,7 +299,10 @@ full-history stock cluster.
   touched. Watch `vmtier_archive_normalization_fallbacks_total` and the
   resident memory of the archiver during the first passes.
 - **Return to the exported form.** Set `"archive_normalization": "off"` and
-  restart. Windows that were already normalized stay normalized and readable.
+  restart. Windows that were already normalized stay normalized and readable. New
+  windows must fit the limits of the exported form, which count the whole export;
+  otherwise coverage stops. Run `vmtier preflight` with that setting first. The
+  same holds for a downgrade.
 - **Downgrade.** A release without this change rejects the unknown key
   `archive_normalization`, so remove the key first. With the same
   VictoriaMetrics pin it reads normalized windows without a migration and

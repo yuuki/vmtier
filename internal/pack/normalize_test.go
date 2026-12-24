@@ -272,7 +272,7 @@ func TestNormalizedPacksReturnTheSamplesOfPhysicalPacks(t *testing.T) {
 				t.Fatal(err)
 			}
 			peak, last := int64(0), int64(-1)
-			stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 16, 1000, func(n int64) { peak, last = max(peak, n), n }, collectPacks(&normalized))
+			stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 16, 1000, NormalizerObserver{Retained: func(n int64) { peak, last = max(peak, n), n }}, collectPacks(&normalized))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +305,7 @@ func TestNormalizedPacksKeepNativeNamesAndDecimalPairs(t *testing.T) {
 	// float64 would change them.
 	export, _ := nativeFixture(200, 401, labels, []int64{100, 200, 300, 400, 500}, []int64{9007199254740991, 9007199254740992, 9007199254740993, -9007199254740993, 7}, -3)
 	var packs []builtPack
-	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{7, 8}, 200, 401, Limits{}, 4, 100, nil, collectPacks(&packs)); err != nil {
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{7, 8}, 200, 401, Limits{}, 4, 100, NormalizerObserver{}, collectPacks(&packs)); err != nil {
 		t.Fatal(err)
 	}
 	if len(packs) != 1 || len(packs[0].idx.Series) != 1 || len(packs[0].idx.Series[0].Blocks) != 1 {
@@ -334,7 +334,7 @@ func TestNormalizedPacksRotateAndKeepInputBounds(t *testing.T) {
 	}
 	export := nativeExport(start, end, records...)
 	var packs []builtPack
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{MaxBlocks: 1}, 3, 10, nil, collectPacks(&packs))
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{MaxBlocks: 1}, 3, 10, NormalizerObserver{}, collectPacks(&packs))
 	if err != nil || len(packs) != 3 || stats.PhysicalSamples != 10 || stats.StoredSamples != 5 || stats.StoredBlocks != 3 {
 		t.Fatalf("rotation: packs=%d stats=%+v err=%v", len(packs), stats, err)
 	}
@@ -352,17 +352,17 @@ func TestNormalizedPacksRotateAndKeepInputBounds(t *testing.T) {
 		maxSamples int
 		want       string
 	}{
-		// The cap counts every exported row, also the rows that clipping and
-		// deduplication remove afterwards.
-		"physical rows":   {export, Limits{}, 9, "physical sample"},
-		"input bytes":     {export, Limits{MaxInputBytes: int64(len(export)) - 1}, 10, "input limit"},
+		// Five samples remain of the ten exported rows.
+		"samples":         {export, Limits{}, 4, "sample"},
+		"physical rows":   {export, Limits{MaxReadRows: 9}, 10, "physical sample"},
+		"input bytes":     {export, Limits{MaxReadBytes: int64(len(export)) - 1}, 10, "input limit"},
 		"truncated":       {export[:len(export)-1], Limits{}, 10, "native block"},
 		"header mismatch": {nativeExport(start+1, end, records...), Limits{}, 10, "header"},
 		"oversized block": {export, Limits{MaxBlockBytes: 4}, 10, "frame length"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			emitted := 0
-			_, err := BuildNormalizedPacks(bytes.NewReader(tc.data), Tenant{1, 2}, start, end, tc.limits, 3, tc.maxSamples, nil, func(*Index, []byte) error {
+			_, err := BuildNormalizedPacks(bytes.NewReader(tc.data), Tenant{1, 2}, start, end, tc.limits, 3, tc.maxSamples, NormalizerObserver{}, func(*Index, []byte) error {
 				emitted++
 				return nil
 			})
@@ -376,13 +376,13 @@ func TestNormalizedPacksRotateAndKeepInputBounds(t *testing.T) {
 		})
 	}
 	callback := errors.New("upload failed")
-	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 3, 10, nil, func(*Index, []byte) error { return callback }); !errors.Is(err, callback) || errors.Is(err, ErrNotNormalizable) {
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 3, 10, NormalizerObserver{}, func(*Index, []byte) error { return callback }); !errors.Is(err, callback) || errors.Is(err, ErrNotNormalizable) {
 		t.Fatalf("callback error: %v", err)
 	}
-	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 0, 10, nil, collectPacks(&packs)); err == nil {
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 0, 10, NormalizerObserver{}, collectPacks(&packs)); err == nil {
 		t.Fatal("invalid pack bound accepted")
 	}
-	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 3, 10, nil, nil); err == nil {
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{1, 2}, start, end, Limits{}, 3, 10, NormalizerObserver{}, nil); err == nil {
 		t.Fatal("nil callback accepted")
 	}
 }
@@ -422,7 +422,7 @@ func TestSeriesThatNeedsMoreBlocksThanItsExportIsNotNormalized(t *testing.T) {
 		t.Fatalf("physical packs=%d: %v", len(physical), err)
 	}
 	peak, last := int64(0), int64(-1)
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 10000, func(n int64) { peak, last = max(peak, n), n }, collectPacks(&normalized))
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 10000, NormalizerObserver{Retained: func(n int64) { peak, last = max(peak, n), n }}, collectPacks(&normalized))
 	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "more normalized blocks than its 2 exported blocks") {
 		t.Fatalf("error: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestNormalizedBlocksSplitOnlyWhereTheScaleForcesIt(t *testing.T) {
 	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 100000, collectPacks(&physical)); err != nil {
 		t.Fatal(err)
 	}
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 100000, nil, collectPacks(&normalized))
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 100000, NormalizerObserver{}, collectPacks(&normalized))
 	if err != nil || stats.StoredBlocks != 2 || stats.StoredSamples != 2*rows {
 		t.Fatalf("stats=%+v err=%v", stats, err)
 	}
@@ -486,7 +486,7 @@ func TestNormalizedBlocksThatDoNotFitThePacksEmitNothing(t *testing.T) {
 	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 10000, collectPacks(&physical)); err != nil || len(physical) != 1 {
 		t.Fatalf("physical packs=%d: %v", len(physical), err)
 	}
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 10000, nil, collectPacks(&normalized))
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 16, 10000, NormalizerObserver{}, collectPacks(&normalized))
 	if err != nil || len(normalized) != 1 {
 		t.Fatalf("normalized packs=%d: %v", len(normalized), err)
 	}
@@ -501,7 +501,7 @@ func TestNormalizedBlocksThatDoNotFitThePacksEmitNothing(t *testing.T) {
 	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1, 10000, collectPacks(&physical)); err != nil || len(physical) != 1 {
 		t.Fatalf("physical packs=%d: %v", len(physical), err)
 	}
-	_, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1, 10000, nil, collectPacks(&normalized))
+	_, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, limits, 1, 10000, NormalizerObserver{}, collectPacks(&normalized))
 	if !errors.Is(err, ErrNotNormalizable) || !strings.Contains(err.Error(), "pack count limit") {
 		t.Fatalf("error: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestNormalizedBlocksThatDoNotFitThePacksEmitNothing(t *testing.T) {
 func TestBlockThatOnlyTheBatchDecoderServesIsNotNormalized(t *testing.T) {
 	export, _ := nativeFixture(0, 100, map[string]string{"__name__": "x"}, []int64{1, 2}, []int64{0, 0}, 400)
 	emitted := 0
-	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 4, 100, nil, func(*Index, []byte) error {
+	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 4, 100, NormalizerObserver{}, func(*Index, []byte) error {
 		emitted++
 		return nil
 	})
@@ -549,7 +549,7 @@ func TestInvalidLabelFailsBeforeAnyNormalizedPackIsEmitted(t *testing.T) {
 		t.Fatalf("exported form: %v", err)
 	}
 	emitted := 0
-	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, limits, 4, 100, nil, func(*Index, []byte) error {
+	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, limits, 4, 100, NormalizerObserver{}, func(*Index, []byte) error {
 		emitted++
 		return nil
 	})
@@ -584,7 +584,7 @@ func TestRecordOutsideTheWindowDoesNotAffectTheNormalizedForm(t *testing.T) {
 	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, collectPacks(&physical)); err != nil {
 		t.Fatal(err)
 	}
-	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, nil, collectPacks(&normalized))
+	stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, NormalizerObserver{}, collectPacks(&normalized))
 	if err != nil || stats.StoredSamples != 2 || stats.Records != 2 || stats.PhysicalSamples != 4 {
 		t.Fatalf("stats=%+v err=%v", stats, err)
 	}
@@ -598,13 +598,13 @@ func TestRecordOutsideTheWindowDoesNotAffectTheNormalizedForm(t *testing.T) {
 	if err := BuildPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, func(*Index, []byte) error { return nil }); err == nil {
 		t.Fatal("exported form accepted two label orders of one series")
 	}
-	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, nil, func(*Index, []byte) error { return nil }); err == nil || errors.Is(err, ErrNotNormalizable) {
+	if _, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, NormalizerObserver{}, func(*Index, []byte) error { return nil }); err == nil || errors.Is(err, ErrNotNormalizable) {
 		t.Fatalf("error: %v", err)
 	}
 	// A window whose every record lies outside retains nothing.
 	peak := int64(0)
 	export = exportOf(start, end, record(&a, 900, 2100), record(&b, 100))
-	if stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, func(n int64) { peak = max(peak, n) }, func(*Index, []byte) error { return nil }); err != nil || peak != 0 || stats.StoredSamples != 0 {
+	if stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 4, 100, NormalizerObserver{Retained: func(n int64) { peak = max(peak, n) }}, func(*Index, []byte) error { return nil }); err != nil || peak != 0 || stats.StoredSamples != 0 {
 		t.Fatalf("peak=%d stats=%+v err=%v", peak, stats, err)
 	}
 }
@@ -624,7 +624,7 @@ func TestConflictingZerosKeepTheSignThatThePinnedDeduplicatorSelects(t *testing.
 		if err := BuildPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 16, 1000, collectPacks(&physical)); err != nil {
 			t.Fatal(err)
 		}
-		stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 16, 1000, nil, collectPacks(&normalized))
+		stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, 0, 100, Limits{}, 16, 1000, NormalizerObserver{}, collectPacks(&normalized))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -776,7 +776,7 @@ func FuzzBuildNormalizedPacks(f *testing.F) {
 		limits := fuzzLimits
 		limits.MaxBlocks = int(maxBlocks%4) + 1
 		var normalized []builtPack
-		stats, err := BuildNormalizedPacks(bytes.NewReader(data), Tenant{3, 4}, 0, 100, limits, 1024, 10000000, nil, func(idx *Index, packData []byte) error {
+		stats, err := BuildNormalizedPacks(bytes.NewReader(data), Tenant{3, 4}, 0, 100, limits, 1024, 10000000, NormalizerObserver{}, func(idx *Index, packData []byte) error {
 			if len(idx.Series) == 0 {
 				t.Fatal("empty pack emitted")
 			}

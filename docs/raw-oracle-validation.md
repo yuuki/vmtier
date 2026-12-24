@@ -13,8 +13,8 @@ accepted: values preceding their metric use a temporary, sample-bounded buffer
 for that series. Unknown extension fields are skipped incrementally. Duplicate
 envelope, data, and series members are rejected instead of allowing later values
 to hide earlier data. The raw response remains independently capped at 128 MiB;
-the existing physical native-sample cap is applied before deduplication, including
-replicated blocks. These changes do not increase the supported window size.
+the native-sample cap applied before deduplication, including replicated blocks,
+when this was measured (now only in the exported form). These changes do not increase the supported window size.
 
 ## Allocation evidence
 
