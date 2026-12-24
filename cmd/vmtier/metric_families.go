@@ -186,6 +186,8 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_archive_lag_seconds":               {gauge, "Time from the coverage end to the end of the newest eligible window, by tenant."},
 	"vmtier_retention_headroom_seconds":        {gauge, "Coverage end plus Hot retention minus now, by tenant."},
 	"vmtier_catalog_generation":                {gauge, "Persisted generation of the catalog."},
+	"vmtier_publication_allowance_seconds":     {gauge, "Configured publication allowance: how long queries do without an eligible window."},
+	"vmtier_required_end_ms":                   {gauge, "End of the range that queries require in Cold now, in milliseconds. A tenant whose coverage ends before it is not ready."},
 	"vmtier_ready":                             {gauge, "1 when the catalog answers and every tenant has the required coverage, else 0."},
 }
 

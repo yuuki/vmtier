@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 )
 
 func TestAllowanceDelaysTheRequiredEndOnly(t *testing.T) {
@@ -44,8 +46,25 @@ func TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance(t *testing.T) {
 	}
 	for _, invalid := range []time.Duration{-time.Second, time.Microsecond} {
 		f.reader.Allowance = invalid
-		if _, err := f.reader.Search(ctx, query()); err == nil {
-			t.Fatalf("allowance %v accepted", invalid)
+		if _, err := f.reader.Search(ctx, query()); err == nil || !strings.Contains(err.Error(), "invalid Cold reader configuration") {
+			t.Fatalf("allowance %v: %v", invalid, err)
+		}
+	}
+}
+
+// The window [0,100) is published and later ones are required. A query that
+// reaches the first missing millisecond is an error. One that ends before it, or
+// starts behind the required end, is not.
+func TestQueryBoundaryAtTheCoverageEnd(t *testing.T) {
+	f := fixtureWithAge(t, time.Millisecond)
+	future := time.Now().Add(time.Hour).UnixMilli()
+	for _, tc := range []struct {
+		from, to int64
+		complete bool
+	}{{0, 99, true}, {0, 100, false}, {100, 100, false}, {99, future, false}, {future, future + 1, true}} {
+		_, err := f.reader.Search(ctx, storage.NewSearchQuery(1, 2, tc.from, tc.to, nil, 100))
+		if tc.complete && err != nil || !tc.complete && (err == nil || !strings.Contains(err.Error(), "unarchived required interval")) {
+			t.Fatalf("query [%d,%d]: %v", tc.from, tc.to, err)
 		}
 	}
 }

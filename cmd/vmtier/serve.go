@@ -553,12 +553,15 @@ func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
 // coverage that queries require. Lag counts from the time that a window is
 // eligible, also while the publication allowance keeps the process ready.
 func writeCatalogMetrics(ctx context.Context, w io.Writer, c *config.Config, reader *cold.Reader) {
+	fmt.Fprintf(w, "vmtier_publication_allowance_seconds %.3f\n", reader.Allowance.Seconds())
 	state, err := reader.CatalogStatus(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "vmtier_ready %d\n", 0)
 		return
 	}
 	ready, now := 1, time.Now()
+	required := reader.RequiredEnd(now)
+	fmt.Fprintf(w, "vmtier_required_end_ms %d\n", required)
 	coverage := make(map[string]int64)
 	for _, stream := range state.Coverage {
 		if end, ok := coverage[stream.Tenant]; !ok || stream.End < end {
@@ -576,7 +579,7 @@ func writeCatalogMetrics(ctx context.Context, w io.Writer, c *config.Config, rea
 	}
 	for tenant, end := range coverage {
 		lag := max(float64(reader.EligibleEnd(now)-end)/1000, 0)
-		if end < reader.RequiredEnd(now) {
+		if end < required {
 			ready = 0
 		}
 		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", tenant, end, tenant, lag, tenant, float64(end+c.Retention().Milliseconds()-now.UnixMilli())/1000)

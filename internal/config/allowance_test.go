@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,16 @@ func TestPublicationAllowance(t *testing.T) {
 	r, err := c.RepositoryReader(store, nil)
 	if err != nil || r.Allowance != 90*time.Minute {
 		t.Fatalf("reader allowance %v: %v", r.Allowance, err)
+	}
+	// The configuration file sets it, and an error names it.
+	var parsed Config
+	if err := json.Unmarshal([]byte(`{"publication_allowance":"90m"}`), &parsed); err != nil || parsed.PublicationAllowance != "90m" {
+		t.Fatalf("parsed %q: %v", parsed.PublicationAllowance, err)
+	}
+	broken := good()
+	broken.PublicationAllowance = "1d"
+	if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), "publication_allowance") {
+		t.Fatalf("the error does not name the setting: %v", err)
 	}
 	// Only readers use it: the immutable contract stays the same.
 	without := good()

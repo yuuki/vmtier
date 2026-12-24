@@ -426,16 +426,23 @@ func serviceDuration(value string, defaultValue, minimum time.Duration) (time.Du
 // lateness and coverage contract they define.
 func (c *Config) validatePolicy() error {
 	fields := []struct {
-		s string
-		p *time.Duration
-	}{{cmp.Or(c.PublicationAllowance, "0s"), &c.allowance}, {c.ArchiveAge, &c.age}, {c.HotRetention, &c.retention}, {c.Lateness, &c.lateness}, {c.SafetyMargin, &c.safety}, {c.Window, &c.window}}
+		key, s string
+		p      *time.Duration
+	}{
+		{"publication_allowance", cmp.Or(c.PublicationAllowance, "0s"), &c.allowance},
+		{"archive_age", c.ArchiveAge, &c.age},
+		{"hot_retention", c.HotRetention, &c.retention},
+		{"lateness", c.Lateness, &c.lateness},
+		{"safety_margin", c.SafetyMargin, &c.safety},
+		{"window", c.Window, &c.window},
+	}
 	for _, f := range fields {
 		v, e := time.ParseDuration(f.s)
 		if e != nil {
-			return e
+			return fmt.Errorf("%s: %w", f.key, e)
 		}
 		if v%time.Millisecond != 0 {
-			return errors.New("durations must be whole milliseconds")
+			return fmt.Errorf("%s: durations must be whole milliseconds", f.key)
 		}
 		*f.p = v
 	}
