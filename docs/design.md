@@ -455,7 +455,8 @@ not required for the first release.
 Restore into a new state directory and explicit new catalog ID with the old writer
 stopped. Validate the backup checksum, schema, contract, and reference structure,
 then configure that path and ID and start `serve`. Its scheduler rearchives the
-missing suffix from Hot before declaring readiness. Each query
+missing suffix from Hot before declaring readiness; with a publication allowance,
+readiness allows windows to be missing for that time. Each query
 continues to verify fetched objects. A full historical object scrub is bounded
 maintenance after catch-up, not a prerequisite that consumes urgent Hot headroom;
 suspected object-store data loss requires a separate recovery assessment.

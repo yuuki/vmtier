@@ -90,7 +90,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `store.endpoint`, `store.region`, `store.bucket`, `store.prefix` | S3 location. Bucket is required. Omitted endpoint uses the AWS endpoint; omitted region is `us-east-1`; omitted prefix uses the bucket root. Custom endpoints are HTTP(S) origins without credentials, query, or path. The client uses path-style addressing. |
 | `tenants` | 1–100 unique account/project IDs, for example `"1:2"`. |
 | `sources` | 1–100 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries. Each URL is a Hot-only vmselect base URL covering all shards for that source. Requests go directly to it: vmtier follows no redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY` for sources. IDs use the catalog ID character rules. |
-| `archive_age`, `lateness`, `hot_retention`, `safety_margin`, `window` | Required timing policy: `H > L >= 0`, positive safety margin and window, and `R > H + safety_margin + window`. Set retention to match the actual Hot deployment. |
+| `archive_age`, `lateness`, `hot_retention`, `safety_margin`, `window` | Required timing policy: `H > L >= 0`, positive safety margin and window, and `R > H + safety_margin + window`, plus `publication_allowance` if it is set. `safety_margin` must also exceed the longest query plus the clock difference between the Hot nodes and the gateways. Set retention to match the actual Hot deployment. |
 | `publication_allowance` | Optional duration, default `0s`: how long after a window becomes eligible queries and `/ready` may do without it, because Hot still answers for it. Requires `R > H + publication_allowance + safety_margin + window`. See [publication allowance](#publication-allowance). |
 | `coverage_start_ms` | Required positive epoch milliseconds, divisible by the window width in milliseconds. Choose the earliest complete window still available from Hot; history before it is outside the coverage guarantee. |
 | `lateness_enforced` | Must be `true` only after every ingestion path enforces `lateness`: Hot serves each accepted sample within `lateness` of its timestamp, on this host's clock, which includes Hot's delay between accepting and serving a write ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)). This is an operator assertion, not an ingestion control. |
@@ -120,7 +120,9 @@ change.
 Cache/query budgets, `max_pack_blocks`, `archive_normalization`, `archive_index_encoding`, scheduling intervals, S3 limits, and S3 multipart thresholds can
 change on restart. `hot_retention`, `safety_margin` and `publication_allowance` are validated runtime
 settings rather than persisted contract fields; changes must still reflect the
-real Hot policy and leave enough time to archive and recover.
+real Hot policy and leave enough time to archive and recover. Before you raise
+`hot_retention` or `publication_allowance`, read
+[changing the allowance](#changing-the-allowance).
 
 ## Add tenants or sources
 
@@ -279,8 +281,8 @@ fail on the missing objects until the first collection pass retires them again.
 Retirement deletes objects that a catalog kept for rollback may still reference;
 see [ADR 0007](adr/0007-cold-retention.md) for the design and its consequences.
 
-The time contract is unchanged: `H > L >= 0` and
-`R > H + safety_margin + window`. H, L, window, coverage start, tenants, sources,
+Cold retention does not change the time contract: `H > L >= 0` and
+`R > H + publication_allowance + safety_margin + window`. H, L, window, coverage start, tenants, sources,
 and blob location are fixed. Retention is checked before work and before commit.
 
 ## Publication allowance
@@ -292,20 +294,70 @@ the window is published. That is short for a small window, but not for a window
 that takes minutes or hours to archive.
 
 With `publication_allowance` queries require the window only that much later. Until
-then Hot answers for it. Set it to the time that the archiver needs for one window
-of all streams, plus the outage during which queries must not fail. Hot has to keep
-data longer for it: `R > H + publication_allowance + safety_margin + window`.
+then Hot answers for it, so Hot has to keep data longer:
+`R > H + publication_allowance + safety_margin + window`.
 
-- **It does not give the archiver more time.** A window must be published within
-  `R - H - safety_margin - window` after it becomes eligible. After that Hot no
-  longer holds it safely and the coverage of the stream stops for good. Choose `R`
-  above the minimum, so that an operator can act after queries begin to fail.
-- **Alert on lag, not only on `/ready`.** `vmtier_stream_archive_lag_seconds` counts
-  from the moment a window is eligible, also while the allowance keeps `/ready`
-  successful.
-- It is not part of the catalog contract. It can change at a restart, and gateways
-  of one catalog may have different values. A release without this setting rejects
-  the key, so remove it before a downgrade.
+**It does not give the archiver more time.** A window must be published within
+`R - H - safety_margin - window` after it becomes eligible. After that Hot no
+longer holds it safely and the coverage of the stream stops for good. Choose `R`
+above the minimum, so that an operator can act after queries begin to fail.
+
+### Choosing the allowance
+
+An interrupted attempt starts again from the beginning of the window of its stream.
+The allowance that also covers an outage at the worst moment is the sum of
+
+- the time to archive one window of all streams,
+- the time to archive that window of the largest stream once more,
+- the outage during which queries must not fail, and
+- a few `archive_interval`s, for the wait before a pass and after a failure.
+
+For example, with one stream whose 24-hour window takes 2 hours, and an outage of
+12 hours, 17 hours are enough. With `H` = 48h and a safety margin of 1h, `R` must then be more
+than 90h. Set `service.archive_timeout` (default 2 minutes, at most 24 hours) above
+the time for one window of one stream. Otherwise a long window is never published,
+whatever the allowance is.
+
+### Monitoring the allowance
+
+`/ready` and `vmtier_ready` do not show a delay before the allowance has ended.
+The lag metrics count from the moment that a window is eligible. They are
+therefore above zero during every normal archive run.
+
+| Event | Condition for `vmtier_stream_retention_headroom_seconds` |
+| --- | --- |
+| Queries that reach the missing window begin to fail | at or below `R - H - publication_allowance - window` |
+| The coverage of the stream stops for good | at or below `safety_margin` |
+
+Alert when `vmtier_stream_archive_lag_seconds` stays above zero for longer than a
+window normally takes, and on the headroom well before the first value. Queries of
+new data already fail when `vmtier_coverage_end_ms < vmtier_required_end_ms`.
+
+During the allowance a frontend that reads **only Cold** gets a successful but
+incomplete answer for the missing window, because Hot is expected to answer for it.
+To check that Cold has caught up, for example after a restore or before Hot is
+replaced, wait until every `vmtier_stream_archive_lag_seconds` is 0. `/ready` is
+not enough.
+
+### Changing the allowance
+
+The allowance is not part of the catalog contract, so it can change at a restart.
+
+- **Never use it to clear a stream whose headroom is used up.** A longer Hot
+  retention does not bring expired samples back. If `R` and the allowance are
+  raised after samples of an unpublished window have expired, queries succeed
+  without those samples, and the archiver then publishes the incomplete window.
+  vmtier cannot detect this, because it does not know the earlier retention.
+- To raise the allowance, first raise the retention of Hot itself. Change
+  `hot_retention` and `publication_allowance` only if every
+  `vmtier_stream_retention_headroom_seconds` was above zero, with the earlier `R`,
+  when the new retention of Hot took effect.
+- Gateways of one catalog should have the same value. With different values the
+  same query can succeed on one gateway and fail on another, and `/serving` keeps
+  both behind the load balancer. Compare
+  `vmtier_publication_allowance_seconds` between them.
+- A release without this setting refuses to start with the key. Upgrade every host
+  that reads the configuration before you add it, and remove it before a downgrade.
 
 ## Window compaction
 
@@ -465,8 +517,10 @@ health checks. `/ready` returns 503 until every configured stream
 has required coverage and catalog checks pass. It does not scrub all S3 payloads or
 prove that external ingestion/retention settings match the contract. A stream
 missing required coverage makes global readiness fail; another tenant's fully
-covered queries can still succeed. Coverage falls behind the required end each time
-a window becomes eligible, until that window is published, so `/ready` is a signal
+covered queries can still succeed. Without a
+[publication allowance](#publication-allowance), coverage falls behind the required
+end each time a window becomes eligible, until that window is published. With one,
+this happens only when a window is late by the allowance. `/ready` is a signal
 for monitoring and for gating traffic after a restore, not for removing a gateway
 from a load balancer: all gateways of a catalog would fail it together. A stopped service can fail Hot-only queries as well because stock
 vmselect fans out to both storage nodes and partial responses are disabled.
@@ -486,6 +540,7 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_archive_last_commit_timestamp_seconds` | Last commit observed by this process; zero before one occurs |
 | `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source. Lag counts from the newest eligible window, without `publication_allowance` |
 | `vmtier_catalog_generation` | Current persisted generation |
+| `vmtier_publication_allowance_seconds`, `vmtier_required_end_ms` | The configured [publication allowance](#publication-allowance), and the end of the range that queries require in Cold now. Alert when the replicas of one catalog report different allowances |
 | `vmtier_ready` | Catalog/required coverage readiness, 1 or 0 |
 | `vmtier_s3_attempts_total`, `vmtier_s3_waited_requests_total`, `vmtier_s3_wait_seconds_total` | Budget admissions and queue/pacing waits |
 | `vmtier_s3_rejected_requests_total`, `vmtier_s3_canceled_requests_total` | Queue refusals and canceled waits |
@@ -533,7 +588,7 @@ Published windows survive restart; an interrupted attempt does not advance cover
 | Startup rejects missing state or an unexpected ID | Confirm the working directory, catalog path, and ID. Initialize only a new deployment; restore missing existing state from backup. |
 | State-directory lock error | Stop the current owner before maintenance. Use `/ready` and `/metrics` to observe a running service. |
 | Contract or blob locator mismatch | Compare the configured fixed fields with offline `status -config FILE`, which prints the stored contract and blob locator before it reports the difference; do not initialize over existing state. |
-| `/health` succeeds but `/ready` returns 503 | Read the response and archive error logs; inspect per-stream lag/headroom metrics. Initial catch-up and an unavailable source can both leave coverage incomplete, and so does each newly eligible window until it is published. If `/serving` also returns 503, the catalog check fails: read the `HTTP check failed` warning in the service log. The response does not repeat the error, which can name the database. |
+| `/health` succeeds but `/ready` returns 503 | Read the response and archive error logs; inspect per-stream lag/headroom metrics. Initial catch-up and an unavailable source can both leave coverage incomplete, and so does each newly eligible window until it is published, unless a [publication allowance](#publication-allowance) covers that time. If `/serving` also returns 503, the catalog check fails: read the `HTTP check failed` warning in the service log. The response does not repeat the error, which can name the database. |
 | Metadata or broad queries time out | Check query range/cardinality, S3 budget waits, and the frontend deadline. Larger deadlines do not increase throughput or remove the gateway's 30-second cap. |
 | A window exceeds a pack or verifier limit | Use [preflight](preflight.md) on representative data before initialization. Rotation does not remove whole-window or single-record bounds; a bound catalog's window width cannot be edited in place. |
 | Queries fail with `memory_admission` | Check `vmtier_query_memory_reserved_bytes` and refusal metrics. The shared budget permits only a bounded number of full per-query reservations; changing it requires workload/memory qualification. |
