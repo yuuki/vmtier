@@ -1315,7 +1315,7 @@
    "id": "T-TIME-2",
    "name": "QueryComplete",
    "class": "safety",
-   "statement": "For an accepted query, R ≥ H + w prevents a retention gap at the coverage end. A sample on the Hot side must also be searchable by query time.",
+   "statement": "For an accepted query, R ≥ H + G + w prevents a retention gap at the coverage end, where G is the publication allowance: a window that Cold does not have and that is not required yet is still in Hot. A sample on the Hot side must also be searchable by query time.",
    "formal": [
     {
      "tool": "lean",
@@ -1335,20 +1335,40 @@
     {
      "tool": "lean",
      "spec": "spec/lean/VmtierTiming.lean",
+     "name": "eligibleEnd_le"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "requiredEnd_eq_eligibleEnd"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "archivable_after_allowance"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
      "name": "query_no_gap"
     }
    ],
    "code": [
     "internal/gateway/gateway.go:search",
     "internal/cold/reader.go:Search",
-    "internal/cold/reader.go:RequiredEnd"
+    "internal/cold/reader.go:RequiredEnd",
+    "internal/cold/reader.go:EligibleEnd",
+    "internal/config/config.go:validatePolicy"
    ],
    "methods": [
     "proof",
     "unit-test"
    ],
    "tests": [
-    "internal/gateway:TestFailClosed"
+    "internal/gateway:TestFailClosed",
+    "internal/cold:TestAllowanceDelaysTheRequiredEndOnly",
+    "internal/cold:TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance",
+    "internal/config:TestPublicationAllowance"
    ],
    "assumes": [
     "A-CLOCK-2",

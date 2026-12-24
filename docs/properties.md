@@ -268,13 +268,13 @@ A window is exported only while Hot still holds every sample of it and no later 
 
 ### T-TIME-2 QueryComplete
 
-For an accepted query, R ≥ H + w prevents a retention gap at the coverage end. A sample on the Hot side must also be searchable by query time.
+For an accepted query, R ≥ H + G + w prevents a retention gap at the coverage end, where G is the publication allowance: a window that Cold does not have and that is not required yet is still in Hot. A sample on the Hot side must also be searchable by query time.
 
 - Status: **checked**
-- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
-- Code: `search` (`internal/gateway/gateway.go`), `Search` (`internal/cold/reader.go`), `RequiredEnd` (`internal/cold/reader.go`)
+- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `eligibleEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_eq_eligibleEnd` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `archivable_after_allowance` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
+- Code: `search` (`internal/gateway/gateway.go`), `Search` (`internal/cold/reader.go`), `RequiredEnd` (`internal/cold/reader.go`), `EligibleEnd` (`internal/cold/reader.go`), `validatePolicy` (`internal/config/config.go`)
 - Checked by: `proof`, `unit-test`
-- Tests: `TestFailClosed`
+- Tests: `TestFailClosed`, `TestAllowanceDelaysTheRequiredEndOnly`, `TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance`, `TestPublicationAllowance`
 - Assumes: A-CLOCK-2, A-HOT-1
 
 ### T-TIME-3 RetentionComplete
