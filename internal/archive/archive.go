@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 type Source struct {
@@ -63,6 +65,9 @@ type Config struct {
 	// (ADR 0022). A pack whose index the binary encoding cannot store keeps
 	// the JSON encoding. Readers accept both encodings in one catalog.
 	IndexEncoding pack.IndexEncoding
+	// Groups optionally keeps the groups of series of each stream between
+	// windows. An Archiver without one uses its own.
+	Groups *GroupHints
 	// Memory optionally observes retained components during SQLite archiving.
 	Memory *MemoryStats
 	// Hook is for failure-injection tests. It is never enabled by the CLI.
@@ -83,6 +88,9 @@ type Result struct {
 	// not, that fell back to the exported blocks.
 	NormalizedWindows      int `json:"normalized_windows"`
 	NormalizationFallbacks int `json:"normalization_fallbacks"`
+	// SeriesGroups counts the groups of series that the committed windows
+	// were built from: one for a window within the limits (ADR 0039).
+	SeriesGroups int `json:"series_groups"`
 }
 
 // Validate checks the declared operational contract. LatenessEnforced is an
@@ -266,16 +274,23 @@ func request(ctx context.Context, c Config, address string) (*http.Response, err
 		return nil, e
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
+		defer resp.Body.Close()
+		if message, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && sourceSizeLimit.Match(message) {
+			return nil, pack.TooLarge(fmt.Sprintf("source HTTP status %d: the request exceeds a size limit of the source", resp.StatusCode))
+		}
 		return nil, fmt.Errorf("source HTTP status %d", resp.StatusCode)
 	}
 	return resp, nil
 }
 
-// sourceSelector matches every series of a tenant. The pinned VM rewrites
-// `__name__!=""` to `__name__=~".+"`, which leaves out series that have no
-// metric name, so the selector also names them.
-const sourceSelector = `__name__!="" or __name__=""`
+// sourceSizeLimit finds the errors of the pinned VM for a request that selects
+// too many series or samples. Fewer series can stay within these limits. It
+// leaves out limits of the duration or of the concurrent load, because they
+// say nothing about the size.
+var sourceSizeLimit = regexp.MustCompile(`the number of matching timeseries exceeds [0-9]+|` +
+	`cannot select more than -search\.maxSamplesPerQuery=|` +
+	`the response contains more than -search\.maxResponseSeries=|` +
+	`according to -search\.maxMemoryPerQuery=`)
 
 // oracleLabels gives the labels of a query response the form of
 // pack.nativeLabels: a series without a metric name has an empty one.
@@ -289,8 +304,8 @@ func oracleLabels(labels map[string]string) map[string]string {
 	return labels
 }
 
-func openNativeExport(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64) (*http.Response, error) {
-	q := url.Values{"match[]": {"{" + sourceSelector + "}"}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
+func openNativeExport(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64) (*http.Response, error) {
+	q := url.Values{"match[]": {"{" + g.Selector() + "}"}, "start": {seconds(start)}, "end": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, err := request(ctx, c, endpoint(s, t, "export/native", q))
 	if err != nil {
 		return nil, err
@@ -395,8 +410,8 @@ func rawTimestamp(b []byte) (int64, error) {
 // exact deduplicated raw series as a single matrix JSON document whose closing
 // footer is emitted only after every worker succeeded. Native framing alone has
 // no equivalent end marker. The comparison is exact (no numeric tolerance).
-func verifyRaw(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64, want map[string][]sample) error {
-	expr := fmt.Sprintf(`{%s}[%dms]`, sourceSelector, end-start)
+func verifyRaw(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64, want map[string][]sample) error {
+	expr := fmt.Sprintf(`{%s}[%dms]`, g.Selector(), end-start)
 	q := url.Values{"query": {expr}, "time": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, e := request(ctx, c, endpoint(s, t, "query", q))
 	if e != nil {
@@ -406,9 +421,9 @@ func verifyRaw(ctx context.Context, c Config, s Source, t pack.Tenant, start, en
 	return verifyRawResponse(resp.Body, maxOracleBytes, c.MaxSamples, start, end, want)
 }
 
-func verifyCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64, want map[string]count) error {
+func verifyCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64, want map[string]count) error {
 	for _, mode := range []string{"count_over_time", "stale_samples_over_time"} {
-		got, err := queryCounts(ctx, c, s, t, start, end, mode)
+		got, err := queryCounts(ctx, c, s, t, g, start, end, mode)
 		if err != nil {
 			return err
 		}
@@ -448,8 +463,8 @@ type countSeries struct {
 
 // queryCounts returns the per-series counts that a complete source reports for
 // mode over [start,end), keyed by encoded labels.
-func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, end int64, mode string) (map[string]int, error) {
-	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, sourceSelector, end-start)
+func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64, mode string) (map[string]int, error) {
+	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, g.Selector(), end-start)
 	q := url.Values{"query": {expr}, "time": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, e := request(ctx, c, endpoint(s, t, "query", q))
 	if e != nil {
@@ -461,7 +476,7 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, start, 
 		return nil, e
 	}
 	if len(b) > 16<<20 {
-		return nil, errors.New("verification response too large")
+		return nil, pack.TooLarge("verification response too large")
 	}
 	var v countResponse
 	if e = json.Unmarshal(b, &v); e != nil {

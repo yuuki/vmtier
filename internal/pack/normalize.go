@@ -28,8 +28,8 @@ var ErrNotNormalizable = errors.New("native window is not stored in normalized f
 var errOrdinaryNaN = errors.New("ordinary NaN is unsupported by the pinned VM native decimal codec")
 
 var (
-	errReadLimit       = errors.New("native export exceeds the input limit of bytes read")
-	errNormalizedBytes = errors.New("normalized blocks exceed the input limit")
+	errReadLimit       = TooLarge("native export exceeds the input limit of bytes read")
+	errNormalizedBytes = TooLarge("normalized blocks exceed the input limit")
 )
 
 func notNormalizable(err error) error {
@@ -204,7 +204,7 @@ func (w *normalizedWindow) add(name, payload []byte) error {
 		return fmt.Errorf("portable block: %w", err)
 	}
 	if int64(len(pb.ts)) > w.limits.MaxReadRows-int64(w.stats.PhysicalSamples) {
-		return errors.New("native export exceeds the limit of physical samples read")
+		return TooLarge("native export exceeds the limit of physical samples read")
 	}
 	w.stats.PhysicalSamples += len(pb.ts)
 	w.stats.Records++
@@ -245,7 +245,7 @@ func (w *normalizedWindow) add(name, payload []byte) error {
 	}
 	payload = clipBlock(pb, lo, hi, payload)
 	if w.nativeBytes += int64(len(payload)); w.nativeBytes > w.limits.MaxInputBytes {
-		return errors.New("native rows inside the window exceed the input limit")
+		return TooLarge("native rows inside the window exceed the input limit")
 	}
 	s.payloads = append(s.payloads, payload)
 	s.rows += hi - lo
@@ -314,7 +314,7 @@ func (w *normalizedWindow) normalize(keys []string) error {
 			continue
 		}
 		if len(samples) > w.maxSamples-w.samples {
-			return errors.New("archive window exceeds the limit of deduplicated samples")
+			return TooLarge("archive window exceeds the limit of deduplicated samples")
 		}
 		w.samples += len(samples)
 		if w.inspect != nil {

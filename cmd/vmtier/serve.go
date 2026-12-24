@@ -265,10 +265,10 @@ type serviceStats struct {
 	// and storedSamples the rows that their packs hold; normalizedWindows
 	// counts the committed windows in the normalized form, and
 	// normalizationFallbacks the windows that could not take it.
-	sourceSamples, storedSamples              atomic.Uint64
-	normalizedWindows, normalizationFallbacks atomic.Uint64
-	lastCommit                                atomic.Int64
-	leader                                    atomic.Bool
+	sourceSamples, storedSamples                            atomic.Uint64
+	normalizedWindows, normalizationFallbacks, seriesGroups atomic.Uint64
+	lastCommit                                              atomic.Int64
+	leader                                                  atomic.Bool
 	// lastSuccess is the Unix time of the last pass without an error.
 	lastSuccess atomic.Int64
 	// passDuration observes each pass of the worker, with the compaction and
@@ -312,6 +312,7 @@ func runArchiveLoop(ctx context.Context, worker archivePassRunner, interval time
 		}
 		if result != nil && result.CommittedWindows > 0 {
 			stats.windows.Add(uint64(result.CommittedWindows))
+			stats.seriesGroups.Add(uint64(result.SeriesGroups))
 			stats.samples.Add(result.Samples)
 			stats.sourceSamples.Add(result.SourceSamples)
 			stats.storedSamples.Add(result.StoredSamples)
@@ -504,7 +505,7 @@ func writeArchiveMetrics(w io.Writer, stats *serviceStats) {
 	fmt.Fprintf(w, "vmtier_archive_last_success_timestamp_seconds %d\n", stats.lastSuccess.Load())
 	stats.passDuration.Write(w, "vmtier_archive_pass_duration_seconds", "")
 	stats.windowDuration.Write(w, "vmtier_archive_window_duration_seconds", "")
-	fmt.Fprintf(w, "vmtier_archive_source_samples_total %d\nvmtier_archive_stored_samples_total %d\nvmtier_archive_normalized_windows_total %d\nvmtier_archive_normalization_fallbacks_total %d\n", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
+	fmt.Fprintf(w, "vmtier_archive_source_samples_total %d\nvmtier_archive_stored_samples_total %d\nvmtier_archive_normalized_windows_total %d\nvmtier_archive_normalization_fallbacks_total %d\nvmtier_archive_series_groups_total %d\n", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load(), stats.seriesGroups.Load())
 }
 
 // writeServiceMetrics writes every metric of one scrape.

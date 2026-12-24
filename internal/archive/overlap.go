@@ -47,7 +47,7 @@ func (c Config) ReadOverlap(ctx context.Context, tenant, source string, start, e
 		return err
 	}
 	v.deduplicate()
-	n, err := verifySamples(ctx, c, s, t, start, end, v.samples)
+	n, err := verifySamples(ctx, c, s, t, nil, start, end, v.samples)
 	if err != nil {
 		return err
 	}
@@ -64,12 +64,12 @@ func (c Config) ReadOverlap(ctx context.Context, tenant, source string, start, e
 // only the rows inside the interval, or in the exported form. Both hold the
 // same deduplicated samples.
 func (c Config) exportOverlap(ctx context.Context, s Source, t pack.Tenant, start, end int64, normalize bool) (*windowVerifier, error) {
-	resp, err := openNativeExport(ctx, c, s, t, start, end)
+	resp, err := openNativeExport(ctx, c, s, t, nil, start, end)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	v := newWindowVerifier(nil, start, end)
+	v := newWindowVerifier(nil, nil, start, end)
 	body := contextReader{ctx, resp.Body}
 	if normalize {
 		_, err = pack.BuildNormalizedPacks(body, t, start, end, c.PackLimits, catalog.MaxPacksPerWindow, c.MaxSamples, pack.NormalizerObserver{}, v.addPack)

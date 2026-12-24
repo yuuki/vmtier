@@ -31,6 +31,7 @@ type Archiver struct {
 	// It must return promptly.
 	OnWindowCommitted func(tenant, source string, elapsed time.Duration)
 	retryAfter        map[string]time.Time
+	groups            GroupHints
 }
 
 // RunPass archives at most one oldest eligible window per tenant/source. A failed
@@ -189,6 +190,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 		p.out.SourceSamples += result.SourceSamples
 		p.out.StoredSamples += result.StoredSamples
 		p.out.NormalizedWindows += result.NormalizedWindows
+		p.out.SeriesGroups += result.SeriesGroups
 		p.out.Bytes += result.Bytes
 		slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", p.generation)
 	}
@@ -233,6 +235,9 @@ func (a *Archiver) passConfig() (Config, error) {
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000
+	}
+	if cfg.Groups == nil {
+		cfg.Groups = &a.groups
 	}
 	return cfg, nil
 }
@@ -290,6 +295,7 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 	}
 	out.CommittedWindows, out.Entries, out.Samples, out.Bytes = 1, 1, build.samples, uploaded
 	out.SourceSamples, out.StoredSamples = uint64(build.stats.PhysicalSamples), uint64(build.stats.StoredSamples)
+	out.SeriesGroups = build.groups
 	if build.normalized {
 		out.NormalizedWindows = 1
 	}

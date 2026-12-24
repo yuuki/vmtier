@@ -45,10 +45,15 @@ estimate. No coverage is published in either case.
   and metric-name bounds, and the bounds of the whole export for the normalized
   form (`MaxReadBytes`, `MaxReadRows`); `max_packs_per_window`,
   `max_physical_samples`, `max_samples`, and `max_raw_response_bytes` report
-  independent whole-window/verifier bounds. `max_samples` bounds the samples that
+  independent bounds of one attempt and of its verifier. `max_samples` bounds the samples that
   the verifier holds. For the exported form it equals `max_physical_samples`.
+- `series_groups` is the number of [groups](archive-packs.md#groups-of-series) from
+  which the window was built: one for a window within the bounds. The bounds of the
+  input, of the samples and of the raw response apply to each group; the counters below
+  are sums over the groups. A preflight finds the groups from the start, as
+  the first window of a service does.
 - `raw_response_bytes` is the smallest size that the raw verification response of
-  a normalized window can have. It is compared with `max_raw_response_bytes`
+  a normalized window can have, or the largest one of its groups. It is compared with `max_raw_response_bytes`
   before any upload; it is zero for the exported form. The estimate is a lower
   bound, so a response slightly above the limit is refused by the verification.
 - `full_window_query_bytes` is the work that the gateway charges for a query that

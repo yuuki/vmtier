@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/yuuki/vmtier/internal/catalog"
@@ -124,6 +125,9 @@ func (b *Backfiller) prepare(ctx context.Context, out *BackfillResult) (*backfil
 	}
 	if !catalog.ContractCovers(state.Contract, archiveContract(cfg)) {
 		return nil, errors.New("catalog contract differs from archive configuration")
+	}
+	if cfg.Groups == nil {
+		cfg.Groups = &GroupHints{}
 	}
 	run := &backfillRun{b: b, cfg: cfg, repo: repo, contract: state.Contract, out: out}
 	if run.tenant, err = pack.ParseTenant(b.Tenant); err != nil {
@@ -308,14 +312,21 @@ func (r *backfillRun) exportWindow(ctx context.Context, w catalog.Window, maxSam
 	exported := map[string]*compactSeriesAcc{}
 	for start := w.Start; start < w.End; start += r.contract.WindowMS {
 		var window map[string]*compactSeriesAcc
-		before := *rows
 		err := r.timed(ctx, func(ctx context.Context) error {
-			_, err := buildVerifiedPacks(ctx, r.cfg, r.source, r.tenant, start, start+r.contract.WindowMS, func() func(*pack.Index, []byte) error {
-				// A window that is not normalizable is exported again.
-				window, *rows = map[string]*compactSeriesAcc{}, before
-				return func(idx *pack.Index, data []byte) error {
-					return appendSourcePackSeries(idx, data, maxSamples, rows, window)
-				}
+			window = map[string]*compactSeriesAcc{}
+			var group map[string]*compactSeriesAcc
+			kept := *rows
+			_, err := buildVerifiedPacks(ctx, r.cfg, r.source, r.tenant, start, start+r.contract.WindowMS, packSink{
+				// A group can be exported again in another form, or in parts.
+				begin: func() { group, *rows = map[string]*compactSeriesAcc{}, kept },
+				emit: func(idx *pack.Index, data []byte) error {
+					return appendSourcePackSeries(idx, data, maxSamples, rows, group)
+				},
+				keep: func() error {
+					kept = *rows
+					maps.Copy(window, group)
+					return nil
+				},
 			})
 			return err
 		})
@@ -415,7 +426,7 @@ func (r *backfillRun) stage(ctx context.Context, w catalog.Window, stored map[st
 	limits := normalizePackLimits(r.cfg.PackLimits)
 	cfg := Config{PackLimits: limits, IndexEncoding: r.cfg.IndexEncoding, Hook: r.cfg.Hook}
 	hooks := newPackLedgerHooks(r.b.Catalog, w.Tenant)
-	verified := newWindowVerifier(nil, w.Start, w.End)
+	verified := newWindowVerifier(nil, nil, w.Start, w.End)
 	var refs []catalog.PackRef
 	_, err := pack.BuildCompactedPacks(r.tenant, w.Start, w.End, union, limits, catalog.MaxPacksPerWindow, func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {

@@ -611,7 +611,7 @@ func (c *Compactor) compactSpan(ctx context.Context, repoCompactor catalog.Compa
 	hooks := newPackLedgerHooks(c.Catalog, cand.tenant)
 	var refs []catalog.PackRef
 	var newBytes int64
-	verified := newWindowVerifier(c.Memory, cand.start, cand.end)
+	verified := newWindowVerifier(c.Memory, nil, cand.start, cand.end)
 	defer c.Memory.setVerifier(0)
 
 	_, err = pack.BuildCompactedPacks(tenant, cand.start, cand.end, sourceSeries, limits, catalog.MaxPacksPerWindow, func(idx *pack.Index, data []byte) error {

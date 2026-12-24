@@ -48,6 +48,10 @@ func (f *sqliteSource) handler(t *testing.T) http.Handler {
 		if q.Get("deny_partial_response") != "1" {
 			t.Error("partial response guard missing")
 		}
+		if strings.HasSuffix(r.URL.Path, "/status/tsdb") {
+			http.Error(w, "no index statistics", http.StatusNotFound)
+			return
+		}
 		native := strings.HasSuffix(r.URL.Path, "/export/native")
 		if native {
 			f.mu.Lock()

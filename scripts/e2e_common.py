@@ -531,7 +531,7 @@ class Cluster:
         self.storage_procs.clear()
 
 
-def start_select(processes, name, port, nodes, labels_api_duration=None, result_cache_offset=None):
+def start_select(processes, name, port, nodes, labels_api_duration=None, result_cache_offset=None, flags=()):
     """Start a stock vmselect; its result cache is disabled unless an offset is given.
 
     result_cache_offset enables the stock rollup result cache with that
@@ -545,7 +545,7 @@ def start_select(processes, name, port, nodes, labels_api_duration=None, result_
         '-storageNode=' + ','.join(f'127.0.0.1:{p}' for p in nodes),
         '-replicationFactor=1', '-globalReplicationFactor=1', '-search.skipSlowReplicas=false', '-search.denyPartialResponse=true',
         *cache, '-dedup.minScrapeInterval=1ms', '-memory.allowedBytes=128MiB',
-        f'-cacheDataPath={processes.work / name}', *extra], f'http://127.0.0.1:{port}/health')
+        f'-cacheDataPath={processes.work / name}', *extra, *flags], f'http://127.0.0.1:{port}/health')
 
 
 def normalize(value):

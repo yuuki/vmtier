@@ -95,7 +95,7 @@ func TestPhysicalSampleCapBeforeOracleDeduplication(t *testing.T) {
 	native = append(native, native[16:]...)
 	// Collect the samples as the archive pipeline does for a window.
 	build := func(maxSamples int) (map[string][]sample, error) {
-		verifier := newWindowVerifier(nil, 1000, 2000)
+		verifier := newWindowVerifier(nil, nil, 1000, 2000)
 		_, err := pack.BuildPacksMeasured(bytes.NewReader(native), pack.Tenant{}, 1000, 2000, pack.Limits{}, catalog.MaxPacksPerWindow, maxSamples, verifier.addPack)
 		verifier.deduplicate()
 		return verifier.samples, err
@@ -187,7 +187,7 @@ func TestRawOracleExactValuesAndCompletedEnvelope(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := Config{HTTPClient: server.Client(), MaxSamples: 100}
-			err := verifyRaw(context.Background(), cfg, Source{URL: server.URL}, pack.Tenant{}, start, start+100, map[string][]sample{key: expected})
+			err := verifyRaw(context.Background(), cfg, Source{URL: server.URL}, pack.Tenant{}, nil, start, start+100, map[string][]sample{key: expected})
 			if mode == "valid" && err != nil {
 				t.Fatal(err)
 			}
