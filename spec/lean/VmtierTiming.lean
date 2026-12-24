@@ -135,9 +135,9 @@ theorem archivable_interval_nonempty (c : Contract) (start : Int) :
   omega
 
 /-- A window that no accepted query requires yet can still be published for
-some time after the allowance has passed: from `start + w + H` for `G`
-milliseconds nothing requires it, and at the end of that time `validateTime`
-still accepts it. -/
+some time after the allowance has passed: `requiredEnd_le` shows that nothing
+requires it for `G` milliseconds from `start + w + H`, and at the end of that
+time `validateTime` still accepts it. -/
 theorem archivable_after_allowance (c : Contract) (start : Int) :
     timeValid c.toTiming start (start + c.w) (start + c.w + c.H + c.G) := by
   rw [timeValid_iff]
@@ -172,6 +172,20 @@ theorem query_no_gap (c : Timing) (cov lo hi now t : Int)
   unfold gatewayAccepts at hacc
   have hreq := requiredEnd_gt c now
   generalize requiredEnd c now = req at *
+  omega
+
+/-- Hot applies its retention with its own clock, when it runs its part of
+the query. Under the full policy the safety margin covers that: the range has
+no gap if Hot's time is at most `s` ahead of the time of the coverage check. -/
+theorem query_no_gap_with_delay (c : Contract) (cov lo hi now hotNow t : Int)
+    (hdelay : hotNow ≤ now + c.s)
+    (hacc : gatewayAccepts c.toTiming cov lo hi now)
+    (ht : lo ≤ t ∧ t ≤ hi) :
+    t < cov ∨ hotNow - c.R < t := by
+  unfold gatewayAccepts at hacc
+  have hreq := requiredEnd_gt c.toTiming now
+  have := c.retention_headroom
+  generalize requiredEnd c.toTiming now = req at *
   omega
 
 /-- For a sample searchable from time a, the Hot alternative requires

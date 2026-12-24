@@ -218,6 +218,7 @@ and `archive.RetentionBoundary`.
 | `timeValid_iff`, `archivable_interval_nonempty` | A window can be archived exactly while `start + w + H ≤ now < start + R - s`, an interval of `R - H - s - w > 0` milliseconds. |
 | `export_complete` | With `validateTime` checked at the export's start and before publication, every sample ingress accepts for the window was searchable in Hot before the export, and Hot retained it throughout: the window is complete. |
 | `query_no_gap` | For `R ≥ H + G + w`, every requested timestamp in an accepted range falls below the coverage end or within Hot retention. |
+| `query_no_gap_with_delay` | Under the full policy the same holds when Hot applies its retention up to the safety margin later than the coverage check, by its own clock. |
 | `query_complete` | For a sample searchable by query time, the Hot alternative includes both visibility and retention. The Cold alternative gives the upper bound only. |
 | `retentionBoundary_le` | A Cold retention pass that runs (its boundary passed the origin) never retires a window younger than `cold_retention` plus one window. |
 | `retention_complete` | For a sample searchable by query time, at or after its stream origin and younger than `cold_retention`, the sample falls in the retained Cold interval or is visible and within Hot retention. The catalog clock at retirement may lead the query clock by at most one window. |

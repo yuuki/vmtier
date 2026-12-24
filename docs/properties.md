@@ -271,11 +271,11 @@ A window is exported only while Hot still holds every sample of it and no later 
 For an accepted query, R ≥ H + G + w prevents a retention gap at the coverage end, where G is the publication allowance: a window that Cold does not have and that is not required yet is still in Hot. A sample on the Hot side must also be searchable by query time.
 
 - Status: **checked**
-- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `eligibleEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_eq_eligibleEnd` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `archivable_after_allowance` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
+- Formal statement: `query_complete` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_gt` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `eligibleEnd_le` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `requiredEnd_eq_eligibleEnd` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `archivable_after_allowance` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean); `query_no_gap_with_delay` in [`spec/lean/VmtierTiming.lean`](../spec/lean/VmtierTiming.lean) (lean)
 - Code: `search` (`internal/gateway/gateway.go`), `Search` (`internal/cold/reader.go`), `RequiredEnd` (`internal/cold/reader.go`), `EligibleEnd` (`internal/cold/reader.go`), `validatePolicy` (`internal/config/config.go`)
 - Checked by: `proof`, `unit-test`
-- Tests: `TestFailClosed`, `TestAllowanceDelaysTheRequiredEndOnly`, `TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance`, `TestPublicationAllowance`
-- Assumes: A-CLOCK-2, A-HOT-1
+- Tests: `TestFailClosed`, `TestAllowanceDelaysTheRequiredEndOnly`, `TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance`, `TestQueryBoundaryAtTheCoverageEnd`, `TestPublicationAllowance`
+- Assumes: A-CLOCK-2, A-CLOCK-3, A-HOT-1
 
 ### T-TIME-3 RetentionComplete
 
@@ -524,6 +524,7 @@ No tool checks these. A property that lists one holds only while it holds.
 | A-KEY-1 | The 16 random bytes of an attempt's key prefix never repeat. |
 | A-CLOCK-1 | Between a retirement and the end of a query that selected the window before it, the catalog's clock does not step ahead of the gateway's by more than MinRetiredObjectAge minus the request cap (9.5 minutes). Outside it a query fails; it never returns a shorter result. |
 | A-CLOCK-2 | The clocks of the archiver, the gateways and the catalog differ by less than the configured safety margin and one window. |
+| A-CLOCK-3 | When Hot applies its retention to its part of a query, its clock is at most the configured safety margin ahead of the gateway's clock at the coverage check. The difference includes the duration of the query and the clock difference between the two hosts. |
 | A-HOT-1 | Every write path into Hot enforces the configured lateness, Hot keeps data for its configured retention, and deduplication is 1 ms: the operator's contract (LatenessEnforced). |
 | A-VM-1 | The stock vmselect server and client behave as in VictoriaMetrics v1.156.0-cluster: the client checks its own context after the end marker. |
 | A-SDK-1 | Every HTTP attempt of the AWS SDK, retries included, goes through the one budget transport, and the SDK closes an attempt's response body before the next attempt. |

@@ -1351,6 +1351,11 @@
      "tool": "lean",
      "spec": "spec/lean/VmtierTiming.lean",
      "name": "query_no_gap"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierTiming.lean",
+     "name": "query_no_gap_with_delay"
     }
    ],
    "code": [
@@ -1368,10 +1373,12 @@
     "internal/gateway:TestFailClosed",
     "internal/cold:TestAllowanceDelaysTheRequiredEndOnly",
     "internal/cold:TestQueryDoesWithoutAnUnpublishedWindowDuringTheAllowance",
+    "internal/cold:TestQueryBoundaryAtTheCoverageEnd",
     "internal/config:TestPublicationAllowance"
    ],
    "assumes": [
     "A-CLOCK-2",
+    "A-CLOCK-3",
     "A-HOT-1"
    ],
    "status": "checked"
@@ -1531,6 +1538,10 @@
   {
    "id": "A-CLOCK-2",
    "statement": "The clocks of the archiver, the gateways and the catalog differ by less than the configured safety margin and one window."
+  },
+  {
+   "id": "A-CLOCK-3",
+   "statement": "When Hot applies its retention to its part of a query, its clock is at most the configured safety margin ahead of the gateway's clock at the coverage check. The difference includes the duration of the query and the clock difference between the two hosts."
   },
   {
    "id": "A-HOT-1",
