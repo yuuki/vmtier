@@ -352,5 +352,8 @@ needs its own decision.
 - The tenant's coverage advances at the speed of its slowest shard.
 - Hot retention grows by `G`, and the flags of the source (`-search.maxQueryLen`,
   the series and duration limits) become part of the deployment requirements.
-- Deduplication stays at 1 ms. Archiving a source that uses a longer interval
-  is outside this decision.
+- What is archived stays deduplicated at 1 ms. [ADR
+  0040](0040-hot-deduplication-longer-than-1ms.md) proposes how a Hot cluster with
+  a longer interval can be archived. If Hot keeps one sample each minute, the
+  target has 19 billion samples a day instead of 60, and the numbers of groups
+  here fall to about a third.
