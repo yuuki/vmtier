@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 /**
  * How the archiver builds one window from groups of series:
- * groupedWindow (internal/archive/groups.go), the decision trees of
+ * buildVerifiedPacks (internal/archive/groups.go), the decision trees of
  * internal/seriesgroup and stageVerifiedPacks (internal/archive/pipeline.go).
  *
  * ADR 0039, item 3: the groups of a window are exported and verified one after

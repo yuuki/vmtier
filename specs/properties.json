@@ -669,7 +669,54 @@
     "A-VM-2"
    ],
    "status": "checked",
-   "note": "The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet."
+   "note": "The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin."
+  },
+  {
+    "id": "S-GROUP-2",
+    "name": "EverySeriesPublishedOnce",
+    "class": "safety",
+    "statement": "A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split or of an attempt that failed. Every series is in the packs of exactly one group.",
+    "formal": [
+      {
+        "tool": "quint",
+        "spec": "specs/groups.qnt",
+        "name": "EverySeriesPublishedOnce"
+      },
+      {
+        "tool": "quint",
+        "spec": "specs/groups.qnt",
+        "name": "TreeDividesSeries"
+      },
+      {
+        "tool": "quint",
+        "spec": "specs/groups.qnt",
+        "name": "AttemptAccountsForEverySeries"
+      }
+    ],
+    "code": [
+      "internal/archive/groups.go:buildVerifiedPacks",
+      "internal/archive/groups.go:splitTooLarge",
+      "internal/archive/pipeline.go:stageVerifiedPacks",
+      "internal/archive/pipeline.go:addSeries"
+    ],
+    "methods": [
+      "model-checking",
+      "mutation",
+      "unit-test"
+    ],
+    "tests": [
+      "internal/archive:TestArchiverPublishesEveryGroup",
+      "internal/archive:TestWindowIsBuiltFromGroupsOfSeries",
+      "internal/archive:TestPacksOfASplitGroupAreNotKept",
+      "internal/archive:TestSeriesOutsideItsGroupFailsTheWindow",
+      "internal/archive:TestFailedAttemptKeepsItsGroups",
+      "internal/archive:TestDivideRandomValues"
+    ],
+    "assumes": [
+      "A-VM-2"
+    ],
+    "status": "checked",
+    "note": "The model takes the split into two parts as given; S-GROUP-1 proves it for the trees of the code."
   },
   {
    "id": "S-ARCH-1",
@@ -704,8 +751,8 @@
    "code": [
     "internal/pack/normalize.go:BuildNormalizedPacks",
     "internal/archive/raw.go:add",
-    "internal/archive/pipeline.go:buildWindow",
-    "internal/archive/pipeline.go:buildVerifiedPacks"
+    "internal/archive/pipeline.go:buildAttempt",
+    "internal/archive/groups.go:buildVerifiedPacks"
    ],
    "methods": [
     "unit-test"

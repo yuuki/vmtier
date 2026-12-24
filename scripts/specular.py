@@ -351,7 +351,9 @@ def mutants(args) -> int:
                            "simulation suite keeps as its failure, for every deliberate defect of specs/mutants.json. "
                            "'rejected' and 'violation': the search rejects the run or finds a broken property. "
                            "'accepted': the failing run is a behavior of the TLA+ model, so this check cannot see the "
-                           "defect; the suite that kept the run detects it. See docs/specular.md.",
+                           "defect; the suite that kept the run detects it. "
+                           "'no run kept': the simulation passes, because its windows have one series and are never "
+                           "split; the suite 'groups' detects the defect. See docs/specular.md.",
             "verdicts": {k: {f: v for f, v in row.items() if f in ("suite", "verdict", "detail")}
                          for k, row in sorted(merged.items())}}, indent=1) + "\n")
     if args.report:

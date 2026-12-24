@@ -141,7 +141,20 @@ For every decision tree, each series is in exactly one group. The selector of a 
 - Checked by: `proof`, `unit-test`
 - Tests: `TestEverySeriesIsInExactlyOneGroup`, `TestInvalidTrees`, `TestStockIndexSelectsTheSeriesOfEachGroup`, `TestStockIndexDoesNotComplementEveryExpression`
 - Assumes: A-VM-2
-- Note: The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet.
+- Note: The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin.
+
+### S-GROUP-2 EverySeriesPublishedOnce
+
+A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split or of an attempt that failed. Every series is in the packs of exactly one group.
+
+- Status: **checked**
+- Formal statement: `EverySeriesPublishedOnce` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `TreeDividesSeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `AttemptAccountsForEverySeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint)
+- Code: `buildVerifiedPacks` (`internal/archive/groups.go`), `splitTooLarge` (`internal/archive/groups.go`), `stageVerifiedPacks` (`internal/archive/pipeline.go`), `addSeries` (`internal/archive/pipeline.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestArchiverPublishesEveryGroup`, `TestWindowIsBuiltFromGroupsOfSeries`, `TestPacksOfASplitGroupAreNotKept`, `TestSeriesOutsideItsGroupFailsTheWindow`, `TestFailedAttemptKeepsItsGroups`, `TestDivideRandomValues`
+- Code mutants that a suite must detect through it: `publish-with-group-left` (groups), `split-loses-part` (groups), `split-keeps-packs` (groups)
+- Assumes: A-VM-2
+- Note: The model takes the split into two parts as given; S-GROUP-1 proves it for the trees of the code.
 
 ### S-ARCH-1 NormalizedWindowExact
 
@@ -160,7 +173,7 @@ While a normalized window is built, the retained encoded input, the normalized b
 
 - Status: **tested**
 - Formal statement: none
-- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `add` (`internal/archive/raw.go`), `buildWindow` (`internal/archive/pipeline.go`), `buildVerifiedPacks` (`internal/archive/pipeline.go`)
+- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `add` (`internal/archive/raw.go`), `buildAttempt` (`internal/archive/pipeline.go`), `buildVerifiedPacks` (`internal/archive/groups.go`)
 - Checked by: `unit-test`
 - Tests: `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizerBoundsFailBeforeAnyPack`, `TestNormalizerCountsSeriesNames`, `TestNormalizerDropsAWindowWithTooManySeries`, `TestSampleLimitDecidesBeforeNormalization`, `TestFallbackNeedsAnExportWithinTheLimitsOfTheExportedForm`, `TestWindowWithTooLargeRawResponseFailsBeforeAnUpload`
 - Note: The limits count encoded bytes and rows, not the heap. The exported form can emit packs before it reaches a limit; they stay unreferenced.

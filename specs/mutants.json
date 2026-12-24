@@ -38,6 +38,13 @@
       },
       "when": "expected",
       "what": "40 fixed seeds of the deterministic simulation on a PostgreSQL catalog with the archiver lease; it runs only on the mutants that expect a detection of it, and needs VMTIER_TEST_POSTGRES_DSN (make test-mutation starts a server)"
+    },
+    "groups": {
+      "package": "./internal/archive",
+      "run": "^TestArchiverPublishesEveryGroup$",
+      "env": {},
+      "when": "expected",
+      "what": "one window of five series that a source lets the archiver verify only one at a time; the simulations have one series for each window and never split. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -953,6 +960,54 @@
       "expect": {
         "mbt": "R-LIFE-1",
         "pg": "R-LIFE-1"
+      }
+    },
+    {
+      "id": "publish-with-group-left",
+      "class": "a step is left out",
+      "description": "buildVerifiedPacks ends after the second group and reports a complete window.",
+      "file": "internal/archive/groups.go",
+      "model": "groups_partial",
+      "edits": [
+        {
+          "find": "done, todo = append(done, group), todo[1:]\n",
+          "replace": "done, todo = append(done, group), todo[1:]\n\t\tif len(done) == 2 {\n\t\t\tbreak\n\t\t}\n"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "split-loses-part",
+      "class": "a step is left out",
+      "description": "A split puts only its first part in the place of the group.",
+      "file": "internal/archive/groups.go",
+      "model": "groups_lose_part",
+      "edits": [
+        {
+          "find": "todo = append(parts, todo[1:]...)",
+          "replace": "todo = append(parts[:1], todo[1:]...)"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "split-keeps-packs",
+      "class": "an attempt keeps what it must drop",
+      "description": "The packs that a group uploaded before it was split are published with those of its parts.",
+      "file": "internal/archive/pipeline.go",
+      "model": "groups_keep_split_packs",
+      "edits": [
+        {
+          "find": "begin: func() { staged = nil },",
+          "replace": "begin: func() {},"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
       }
     }
   ]
