@@ -26,12 +26,15 @@ def Tree.groups {Pred : Type} : Tree Pred → List (List (Condition Pred))
   | .node p a b =>
       a.groups.map (⟨p, false⟩ :: ·) ++ b.groups.map (⟨p, true⟩ :: ·)
 
-/-- A source selects a series for a group if it does so for every condition. -/
+/-- A source selects a series for a group if it does so for every condition.
+This is itself a part of the assumption about the source (A-VM-2): the engine
+does not evaluate the filters of a selector independently. That `sel` is a
+function says that the answer does not change between the groups. -/
 def selects {Pred Series : Type} (sel : Condition Pred → Series → Bool)
     (g : List (Condition Pred)) (s : Series) : Bool :=
   g.all (sel · s)
 
-/-- The assumption about the source (A-VM-2): for each series, exactly one of
+/-- The main part of the assumption about the source (A-VM-2): for each series, exactly one of
 a predicate and its negation is true. -/
 def Complementary {Pred Series : Type} (sel : Condition Pred → Series → Bool) : Prop :=
   ∀ p s, sel ⟨p, true⟩ s = !sel ⟨p, false⟩ s

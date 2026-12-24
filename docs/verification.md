@@ -714,7 +714,7 @@ The cost of a check decides where it runs. The measured times are under
 | --- | --- | --- |
 | Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `go-tests` |
 | | Static analysis | `lint`; the `security` workflow |
-| | Lean proofs of the timing contract | `lean` |
+| | Lean proofs of the timing contract and of the groups of series | `lean` |
 | | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs. The runner starts a temporary PostgreSQL server from its installation or a container | `verify` |
 | A pull request or push that changes their inputs | Model checking of the changed Quint models and of the TLA+ model | `quint`, `tla` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |

@@ -284,8 +284,8 @@ specular-diff:
 # is weaker than the canonical one. No AI.
 specular-results:
 	$(SPECULAR) results
-# Lean proofs of the timing contract in spec/lean. Needs elan on PATH, which
-# installs the toolchain that spec/lean/lean-toolchain pins.
+# Lean proofs of the timing contract and of the groups of series in spec/lean.
+# Needs elan on PATH, which installs the toolchain that spec/lean/lean-toolchain pins.
 test-lean:
 	cd spec/lean && lake build
 # PostgreSQL repository and CLI tests, which skip without a database. They

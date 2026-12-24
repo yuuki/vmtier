@@ -669,7 +669,7 @@
     "A-VM-2"
    ],
    "status": "checked",
-   "note": "The proof covers the first sentence, for the code's predicates and for any source that satisfies A-VM-2. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet."
+   "note": "The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet."
   },
   {
    "id": "S-ARCH-1",
@@ -1596,7 +1596,7 @@
   },
   {
    "id": "A-VM-2",
-   "statement": "The pinned VictoriaMetrics selects each series for exactly one of a filter label=~\"(p1|p2|...).*\" and its negation, when the prefixes are nonempty literals of the form that seriesgroup.Node.validate accepts. No check of a window would notice a series that is in neither."
+   "statement": "The pinned VictoriaMetrics selects each series for exactly one of a filter label=~\"(p1|p2|...).*\" and its negation, when the prefixes are nonempty literals of the form that seriesgroup.Node.validate accepts. A selector with several such filters selects the series that each of them selects. The two alternatives __name__!=\"\" and __name__=\"\", each with the same filters, together select the series of both kinds, and without filters every series. The answer for a series is the same in every request for one window. No check of a window would notice a series that is in no group."
   },
   {
    "id": "A-SDK-1",

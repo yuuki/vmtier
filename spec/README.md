@@ -211,7 +211,11 @@ Two consequences for the design:
 | `matches_partition` | The predicates of the code are complements, so its own check puts each series into exactly one group. |
 | `missing_label_is_without` | With nonempty prefixes, a series without the label is on the side of the negation. |
 
-The premise of `partition` is the assumption A-VM-2 about stock VictoriaMetrics.
+The premise of `partition` is a part of the assumption A-VM-2 about stock
+VictoriaMetrics. The definitions contain the rest of it: `selects` says that a source
+evaluates the conditions of a group one by one, and `sel` is one function for all
+groups. The two alternatives of a selector, for series with and without a metric
+name, are not in the model.
 Two examples show what happens without it: a series is in two groups, or in none.
 The tests of `internal/seriesgroup` compare the predicates with the storage
 engine of the pin.
