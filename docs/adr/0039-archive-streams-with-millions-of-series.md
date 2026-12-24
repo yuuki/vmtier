@@ -196,12 +196,25 @@ comparison and count checks, with the limits above applied to the group.
   complements.
 - Only `label=~"(p1|p2|...).*"` with quoted literals, and its negation, is
   used, because arbitrary regular expressions are not complementary in stock
-  VictoriaMetrics. Prefixes are valid UTF-8 and end at a character boundary. The
+  VictoriaMetrics. Prefixes are valid UTF-8 and end at a character boundary. They
+  have no U+FFFD, which the regular expressions of the source also match for an
+  invalid byte, and none of the bytes 0, 1 and 2, which the index escapes: with
+  several alternatives its search then also finds values with another of these
+  bytes. They also do not have the four characters `\x00`, `\x01` or `\x02`, such
+  as in the path `C:\x01`: the source rewrites this text in a regular expression and
+  then looks for `\x001`. The groups stay complements in that case, but the
+  archiver would refuse the exported series as outside of their group, in every
+  attempt. A differential test found the second case, and a review the third. The
   label `__graphite__` is never used, because stock VictoriaMetrics gives it
   another meaning. The predicate is added to both branches of the `or` selector
   that also names series without a metric name.
 - The complete selector must fit `-search.maxQueryLen` (16 KiB by default). A
-  long selector is refused before the first request.
+  long selector is refused before the first request. Whole metric names as prefixes
+  reach the limit with a few hundred names, so a tree uses the shortest prefixes that
+  divide the names. The query is part of the URL, where the encoding can make it more
+  than twice as long; a proxy between the archiver and the source must accept that.
+- Only labels of the form `[a-zA-Z_][a-zA-Z0-9_]*` divide series, because other names
+  need an escape in a selector. A label such as `service.name` is not used.
 - A tree splits by `__name__` first, and by another label only where one name is
   known. Otherwise every pack would span all names, and selection by name would
   not save anything. A prefix also matches longer names that appear later. This

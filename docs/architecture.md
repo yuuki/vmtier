@@ -66,6 +66,7 @@ fail queries rather than returning successful partial data.
 | [`internal/archive`](../internal/archive) | Export, independent oracle verification, packing/publication pipeline, preflight, garbage collection |
 | [`internal/catalog`](../internal/catalog) | SQLite/PostgreSQL repositories, leases, migration and maintenance |
 | [`internal/pack`](../internal/pack) | Native pack/index format, validation, rotation, codec version pins |
+| [`internal/seriesgroup`](../internal/seriesgroup) | Decision trees that divide the series of a tenant into groups, their selectors and predicates; not used by the archiver yet |
 | [`internal/cold`](../internal/cold) | Coverage checks, selection, cache, range reads, query work accounting |
 | [`internal/gateway`](../internal/gateway) | vmstorage-compatible read RPCs, result conversion and admission |
 | [`internal/querylimit`](../internal/querylimit) | Query limit errors and refusal classification |

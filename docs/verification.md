@@ -25,7 +25,7 @@ which does not meet the stated checks is not accepted.
 | Existing | Tool | Covers | Did not cover |
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
-| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`) | Clocks and processes |
+| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector |
 | [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
@@ -714,7 +714,7 @@ The cost of a check decides where it runs. The measured times are under
 | --- | --- | --- |
 | Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `go-tests` |
 | | Static analysis | `lint`; the `security` workflow |
-| | Lean proofs of the timing contract | `lean` |
+| | Lean proofs of the timing contract and of the groups of series | `lean` |
 | | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs. The runner starts a temporary PostgreSQL server from its installation or a container | `verify` |
 | A pull request or push that changes their inputs | Model checking of the changed Quint models and of the TLA+ model | `quint`, `tla` |
 | | The inductive invariant of the life cycle for any number of keys | `veil` |

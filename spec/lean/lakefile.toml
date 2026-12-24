@@ -1,5 +1,8 @@
 name = "vmtier_spec"
-defaultTargets = ["VmtierTiming"]
+defaultTargets = ["VmtierTiming", "VmtierGroups"]
 
 [[lean_lib]]
 name = "VmtierTiming"
+
+[[lean_lib]]
+name = "VmtierGroups"

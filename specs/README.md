@@ -12,7 +12,7 @@ They complement the models in [`spec/`](../spec/README.md):
 | Where | Tool | What it covers |
 |---|---|---|
 | [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) | TLA+, TLC | The archiver lease and fencing token, the upload, the publication transaction, the object ledger, garbage collection and retirement of unpublished and retired keys |
-| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract: `validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check |
+| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract: `validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check; and that a decision tree puts each series into exactly one group |
 | `specs/*.qnt` (here) | Quint, Apalache, TLC | Readers against publication, retirement and garbage collection; the S3 request budget; shared reads and the immutable cache; query admission and result iterators; the life cycle of an archive object, call by call |
 | [`spec/veil`](../spec/veil/README.md) | Veil (Lean, SMT) | An inductive invariant of the object life cycle for any number of keys |
 

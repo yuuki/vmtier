@@ -131,6 +131,18 @@ A live lease ends only by its owner's release or by its expiry, and a lease that
 - Assumes: A-CAT-1
 - Note: As S-LEASE-1. The catalog properties do not depend on this one: the lease check refuses the earlier holder also when another process takes a live lease (the variant lifecycle_lease_steals violates only this property). It is what keeps two processes from working at the same time. The model and the Go tests compare the lease row before and after every acquisition, renewal and release. The TLA+ model has no statement of this property.
 
+### S-GROUP-1 SeriesInExactlyOneGroup
+
+For every decision tree, each series is in exactly one group. The selector of a group makes the pinned storage engine return exactly the series for which the group's own check is true.
+
+- Status: **checked**
+- Formal statement: `partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `matches_partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `missing_label_is_without` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Code: `Groups` (`internal/seriesgroup/seriesgroup.go`), `Matches` (`internal/seriesgroup/seriesgroup.go`), `Selector` (`internal/seriesgroup/seriesgroup.go`)
+- Checked by: `proof`, `unit-test`
+- Tests: `TestEverySeriesIsInExactlyOneGroup`, `TestInvalidTrees`, `TestStockIndexSelectsTheSeriesOfEachGroup`, `TestStockIndexDoesNotComplementEveryExpression`
+- Assumes: A-VM-2
+- Note: The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet.
+
 ### S-ARCH-1 NormalizedWindowExact
 
 The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window.
@@ -527,6 +539,7 @@ No tool checks these. A property that lists one holds only while it holds.
 | A-CLOCK-3 | When Hot applies its retention to its part of a query, its clock is at most the configured safety margin ahead of the gateway's clock at the coverage check. The difference includes the duration of the query and the clock difference between the two hosts. |
 | A-HOT-1 | Every write path into Hot enforces the configured lateness, Hot keeps data for its configured retention, and deduplication is 1 ms: the operator's contract (LatenessEnforced). |
 | A-VM-1 | The stock vmselect server and client behave as in VictoriaMetrics v1.156.0-cluster: the client checks its own context after the end marker. |
+| A-VM-2 | The pinned VictoriaMetrics selects each series for exactly one of a filter label=~"(p1|p2|...).*" and its negation, when the prefixes are nonempty literals of the form that seriesgroup.Node.validate accepts. A selector with several such filters selects the series that each of them selects. The two alternatives __name__!="" and __name__="", each with the same filters, together select the series of both kinds, and without filters every series. The answer for a series is the same in every request for one window. No check of a window would notice a series that is in no group. |
 | A-SDK-1 | Every HTTP attempt of the AWS SDK, retries included, goes through the one budget transport, and the SDK closes an attempt's response body before the next attempt. |
 | A-GO-1 | Go's mutex critical sections are atomic, context cancellation is monotone, and sync.Once runs at most once. |
 | A-FAIR-1 | Every process that is ready eventually runs, and the source, the catalog and the store eventually answer. |

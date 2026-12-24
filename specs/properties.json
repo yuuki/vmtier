@@ -629,6 +629,49 @@
    "note": "As S-LEASE-1. The catalog properties do not depend on this one: the lease check refuses the earlier holder also when another process takes a live lease (the variant lifecycle_lease_steals violates only this property). It is what keeps two processes from working at the same time. The model and the Go tests compare the lease row before and after every acquisition, renewal and release. The TLA+ model has no statement of this property."
   },
   {
+   "id": "S-GROUP-1",
+   "name": "SeriesInExactlyOneGroup",
+   "class": "safety",
+   "statement": "For every decision tree, each series is in exactly one group. The selector of a group makes the pinned storage engine return exactly the series for which the group's own check is true.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "partition"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "matches_partition"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "missing_label_is_without"
+    }
+   ],
+   "code": [
+    "internal/seriesgroup/seriesgroup.go:Groups",
+    "internal/seriesgroup/seriesgroup.go:Matches",
+    "internal/seriesgroup/seriesgroup.go:Selector"
+   ],
+   "methods": [
+    "proof",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/seriesgroup:TestEverySeriesIsInExactlyOneGroup",
+    "internal/seriesgroup:TestInvalidTrees",
+    "internal/seriesgroup:TestStockIndexSelectsTheSeriesOfEachGroup",
+    "internal/seriesgroup:TestStockIndexDoesNotComplementEveryExpression"
+   ],
+   "assumes": [
+    "A-VM-2"
+   ],
+   "status": "checked",
+   "note": "The proof covers the first sentence, for a model of the tree that was written by hand after the Go code, and for any source that satisfies A-VM-2. Its values are lists of characters, so values that are not valid UTF-8 are only tested. The second sentence is tested with generated labels and selectors against the storage engine of the pin. The archiver does not use groups yet."
+  },
+  {
    "id": "S-ARCH-1",
    "name": "NormalizedWindowExact",
    "class": "safety",
@@ -1550,6 +1593,10 @@
   {
    "id": "A-VM-1",
    "statement": "The stock vmselect server and client behave as in VictoriaMetrics v1.156.0-cluster: the client checks its own context after the end marker."
+  },
+  {
+   "id": "A-VM-2",
+   "statement": "The pinned VictoriaMetrics selects each series for exactly one of a filter label=~\"(p1|p2|...).*\" and its negation, when the prefixes are nonempty literals of the form that seriesgroup.Node.validate accepts. A selector with several such filters selects the series that each of them selects. The two alternatives __name__!=\"\" and __name__=\"\", each with the same filters, together select the series of both kinds, and without filters every series. The answer for a series is the same in every request for one window. No check of a window would notice a series that is in no group."
   },
   {
    "id": "A-SDK-1",

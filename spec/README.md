@@ -199,6 +199,27 @@ Two consequences for the design:
 - Liveness. Faults are unbounded within their budgets, so progress is not
   checked.
 
+## The groups of series in Lean
+
+[`lean/VmtierGroups.lean`](lean/VmtierGroups.lean) proves that a decision tree of
+`internal/seriesgroup` puts every series into exactly one group
+([ADR 0039](../docs/adr/0039-archive-streams-with-millions-of-series.md), item 3).
+
+| Theorem | Meaning |
+|---|---|
+| `partition` | For every tree and every series, exactly one group selects the series, if the source evaluates each predicate and its negation as complements. |
+| `matches_partition` | The predicates of the code are complements, so its own check puts each series into exactly one group. |
+| `missing_label_is_without` | With nonempty prefixes, a series without the label is on the side of the negation. |
+
+The premise of `partition` is a part of the assumption A-VM-2 about stock
+VictoriaMetrics. The definitions contain the rest of it: `selects` says that a source
+evaluates the conditions of a group one by one, and `sel` is one function for all
+groups. The two alternatives of a selector, for series with and without a metric
+name, are not in the model.
+Two examples show what happens without it: a series is in two groups, or in none.
+The tests of `internal/seriesgroup` compare the predicates with the storage
+engine of the pin.
+
 ## The timing contract in Lean
 
 [`lean/VmtierTiming.lean`](lean/VmtierTiming.lean) proves, for every
