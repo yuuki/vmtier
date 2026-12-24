@@ -1,0 +1,164 @@
+// Package seriesgroup divides the series of a tenant into groups that an
+// archiver can export and verify one after the other (ADR 0039, item 3).
+//
+// The groups are the leaves of a decision tree. Each node asks whether the
+// value of one label starts with one of some prefixes, so every series is in
+// exactly one leaf. This holds for the source as well if it evaluates the
+// selector of a node and its negation as complements, which is an assumption
+// about the pinned VictoriaMetrics (A-VM-2) and the reason for the narrow form
+// of the predicates.
+package seriesgroup
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	// NameLabel is the label that holds the metric name.
+	NameLabel = "__name__"
+	// MaxGroups bounds the leaves of a tree.
+	MaxGroups = 4096
+	// MaxSelectorBytes bounds the selector of a group. Stock vmselect refuses
+	// a query above 16 KiB (-search.maxQueryLen), and the verification puts
+	// the selector into a longer expression.
+	MaxSelectorBytes = 15 << 10
+)
+
+// A label name of this form needs no escape in a selector.
+var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// Node is a node of a decision tree. It divides its series by one label: With
+// has the series whose value starts with one of the prefixes, and Without has
+// all others, also those that do not have the label. A nil node is a leaf.
+type Node struct {
+	Label string
+	// Prefixes are in ascending order, and none starts with another.
+	Prefixes      []string
+	With, Without *Node
+}
+
+// Condition is one predicate of a group.
+type Condition struct {
+	Label    string
+	Prefixes []string
+	// Negated selects the series for which the predicate is false.
+	Negated bool
+}
+
+// Group is one leaf of a tree: the series that satisfy every condition. The
+// empty group has every series.
+type Group []Condition
+
+// Groups returns the leaves of the tree, those of With before those of Without.
+// A nil tree has one leaf, the empty group. It fails if a node is not valid, if
+// the tree has more than MaxGroups leaves, or if the selector of a leaf exceeds
+// MaxSelectorBytes.
+func (n *Node) Groups() ([]Group, error) {
+	var groups []Group
+	if err := n.appendGroups(nil, len(Group(nil).Selector()), &groups); err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
+	// Every node has a leaf below it, so this also bounds the depth.
+	if selectorBytes > MaxSelectorBytes {
+		return fmt.Errorf("the selector of a series group exceeds %d bytes", MaxSelectorBytes)
+	}
+	if n == nil {
+		if len(*out) == MaxGroups {
+			return fmt.Errorf("a tree has more than %d series groups", MaxGroups)
+		}
+		*out = append(*out, slices.Clone(path))
+		return nil
+	}
+	if err := n.validate(); err != nil {
+		return err
+	}
+	for _, child := range []struct {
+		node    *Node
+		negated bool
+	}{{n.With, false}, {n.Without, true}} {
+		c := Condition{Label: n.Label, Prefixes: n.Prefixes, Negated: child.negated}
+		if err := child.node.appendGroups(append(path, c), selectorBytes+2*len(c.filter()), out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *Node) validate() error {
+	if !labelName.MatchString(n.Label) {
+		return fmt.Errorf("label %q cannot divide series", n.Label)
+	}
+	if n.Label == "__graphite__" {
+		return errors.New("label __graphite__ cannot divide series: the source gives it another meaning")
+	}
+	if len(n.Prefixes) == 0 {
+		return errors.New("a series group needs a prefix")
+	}
+	for i, p := range n.Prefixes {
+		// An empty prefix would also match a missing label.
+		if p == "" {
+			return errors.New("a prefix of a series group is empty")
+		}
+		// The regular expressions of the source read an invalid byte as
+		// U+FFFD, so that character would match values that do not have it.
+		if !utf8.ValidString(p) || strings.ContainsRune(p, utf8.RuneError) {
+			return fmt.Errorf("prefix %q is not valid UTF-8 or has the replacement character", p)
+		}
+		// The index of the source escapes these bytes, and its search with
+		// several alternatives then also finds values with another of them.
+		if strings.ContainsAny(p, "\x00\x01\x02") {
+			return fmt.Errorf("prefix %q has a byte that the source escapes", p)
+		}
+		if i > 0 && (n.Prefixes[i-1] >= p || strings.HasPrefix(p, n.Prefixes[i-1])) {
+			return fmt.Errorf("prefixes %q and %q are not in order or overlap", n.Prefixes[i-1], p)
+		}
+	}
+	return nil
+}
+
+// Matches reports whether a series is in the group. A label that the series
+// does not have counts as empty, as in the source.
+func (g Group) Matches(labels map[string]string) bool {
+	for _, c := range g {
+		value := labels[c.Label]
+		if slices.ContainsFunc(c.Prefixes, func(p string) bool { return strings.HasPrefix(value, p) }) == c.Negated {
+			return false
+		}
+	}
+	return true
+}
+
+// Selector returns the filters of the group for a series selector, without the
+// braces. The pinned VictoriaMetrics rewrites `__name__!=""` to
+// `__name__=~".+"`, which leaves out series that have no metric name, so the
+// selector also names them.
+func (g Group) Selector() string {
+	var filters strings.Builder
+	for _, c := range g {
+		filters.WriteString(c.filter())
+	}
+	return NameLabel + `!=""` + filters.String() + ` or ` + NameLabel + `=""` + filters.String()
+}
+
+// filter returns the condition as one more filter of a selector.
+func (c Condition) filter() string {
+	quoted := make([]string, len(c.Prefixes))
+	for i, p := range c.Prefixes {
+		quoted[i] = regexp.QuoteMeta(p)
+	}
+	op := "=~"
+	if c.Negated {
+		op = "!~"
+	}
+	return "," + c.Label + op + strconv.Quote("("+strings.Join(quoted, "|")+").*")
+}
