@@ -204,24 +204,28 @@ Two consequences for the design:
 [`lean/VmtierTiming.lean`](lean/VmtierTiming.lean) proves, for every
 integer input, the arithmetic of the timing contract in
 [docs/design.md](../docs/design.md#data-and-time-contract). It models
-`cold.Reader.RequiredEnd` (Go's truncating `/` is `Int.tdiv`),
+`cold.Reader.RequiredEnd` and `EligibleEnd` (Go's truncating `/` is `Int.tdiv`),
 `archive.Config.validateTime`, the coverage check of `cold.Reader.Search`
 and `archive.RetentionBoundary`.
 
 | Theorem | Meaning |
 |---|---|
-| `requiredEnd_gt` | The required end trails `now - H` by less than one window, whatever the sign. |
-| `requiredEnd_le` | Once `now ≥ H`, the gateway never requires a window `validateTime` would refuse as too young. |
+| `requiredEnd_gt` | The required end trails `now - H - G` by less than one window, whatever the sign. `G` is the publication allowance. |
+| `eligibleEnd_le` | Once `now ≥ H`, the archiver never selects a window `validateTime` would refuse as too young. |
+| `requiredEnd_le` | Once `now ≥ H + G`, a window that the gateway requires has been eligible for at least `G`. |
+| `requiredEnd_eq_eligibleEnd` | With `G = 0` both ends are the same. |
+| `archivable_after_allowance` | A window can still be archived when its allowance ends. |
 | `timeValid_iff`, `archivable_interval_nonempty` | A window can be archived exactly while `start + w + H ≤ now < start + R - s`, an interval of `R - H - s - w > 0` milliseconds. |
 | `export_complete` | With `validateTime` checked at the export's start and before publication, every sample ingress accepts for the window was searchable in Hot before the export, and Hot retained it throughout: the window is complete. |
-| `query_no_gap` | For `R ≥ H + w`, every requested timestamp in an accepted range falls below the coverage end or within Hot retention. |
+| `query_no_gap` | For `R ≥ H + G + w`, every requested timestamp in an accepted range falls below the coverage end or within Hot retention. |
 | `query_complete` | For a sample searchable by query time, the Hot alternative includes both visibility and retention. The Cold alternative gives the upper bound only. |
 | `retentionBoundary_le` | A Cold retention pass that runs (its boundary passed the origin) never retires a window younger than `cold_retention` plus one window. |
 | `retention_complete` | For a sample searchable by query time, at or after its stream origin and younger than `cold_retention`, the sample falls in the retained Cold interval or is visible and within Hot retention. The catalog clock at retirement may lead the query clock by at most one window. |
 
-The archive policy requires `R > H + s + w` to leave a nonempty export
-interval. The query bound alone allows equality at `R = H + w`. Lean checks
-a counterexample one millisecond below this bound. It also checks that
+The archive policy requires `R > H + G + s + w` to leave a nonempty export
+interval. The query bound alone allows equality at `R = H + G + w`. Lean checks
+a counterexample one millisecond below this bound, and one in which `R` leaves
+out `G`. It also checks that
 ingress can accept a write at 104 that first becomes searchable at 109,
 after a query at 105, even with the full policy. The visibility premise
 uses the query's clock. See [ADR 0010](../docs/adr/0010-lateness-until-searchable.md).
