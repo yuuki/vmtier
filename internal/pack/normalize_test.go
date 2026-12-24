@@ -352,10 +352,10 @@ func TestNormalizedPacksRotateAndKeepInputBounds(t *testing.T) {
 		maxSamples int
 		want       string
 	}{
-		// The cap counts every exported row, also the rows that clipping and
-		// deduplication remove afterwards.
-		"physical rows":   {export, Limits{}, 9, "physical sample"},
-		"input bytes":     {export, Limits{MaxInputBytes: int64(len(export)) - 1}, 10, "input limit"},
+		// Five samples remain of the ten exported rows.
+		"samples":         {export, Limits{}, 4, "sample"},
+		"physical rows":   {export, Limits{MaxReadRows: 9}, 10, "physical sample"},
+		"input bytes":     {export, Limits{MaxReadBytes: int64(len(export)) - 1}, 10, "input limit"},
 		"truncated":       {export[:len(export)-1], Limits{}, 10, "native block"},
 		"header mismatch": {nativeExport(start+1, end, records...), Limits{}, 10, "header"},
 		"oversized block": {export, Limits{MaxBlockBytes: 4}, 10, "frame length"},

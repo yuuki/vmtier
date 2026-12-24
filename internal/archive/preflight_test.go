@@ -38,7 +38,7 @@ func TestPreflightMeasuresVerifiedWindowAndEmptyWindow(t *testing.T) {
 			}
 			example, _ := json.Marshal(got)
 			t.Logf("successful preflight: %s", example)
-			if got.MaxPhysicalSamples != 5000000 || got.MaxPacks < 1 || got.PackLimits.MaxPackBytes != 64<<20 {
+			if got.MaxSamples != 5000000 || got.MaxPhysicalSamples != got.PackLimits.MaxReadRows || exported.MaxPhysicalSamples != 5000000 || got.MaxPacks < 1 || got.PackLimits.MaxPackBytes != 64<<20 {
 				t.Fatalf("effective limits missing: %+v", got)
 			}
 		})

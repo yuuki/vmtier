@@ -195,7 +195,11 @@ func testMultiPackFailedAttempt(t *testing.T, form packForm, mode string) {
 		}
 	}
 	if mode == "physical-limit" {
+		// The window has 15 exported rows and nine samples.
 		cfg.MaxSamples = 14
+		if form.normalization == NormalizeLossless {
+			cfg.MaxSamples = 8
+		}
 	}
 	a, _ := newSQLiteArchiver(t, cfg)
 	ctx := context.Background()
