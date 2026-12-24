@@ -38,6 +38,15 @@ would have failed only the queries that intersect the missing range
   window boundary, so an alert needs a duration) and for gating traffic after a
   restore, where an operator waits for catch-up on purpose.
 
+**Amended by [ADR 0039](0039-archive-streams-with-millions-of-series.md), item
+2.** `publication_allowance` moves the required end back, so `/ready` and queries
+do without a window for that time. The objection below, that a grace period hides
+a real gap from monitoring, is answered in two ways: Hot still holds the window,
+so there is no gap for queries, and the lag metrics do not use the allowance. They
+count from the moment a window is eligible, also while `vmtier_ready` is 1. An
+operator who waits for catch-up after a restore must then wait for a lag of 0
+instead of `/ready`. The default is no allowance.
+
 ## Alternatives
 
 | Alternative | Reason not selected |

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,7 @@ type Config struct {
 	ColdRetention                                       string            `json:"cold_retention,omitempty"`
 	Lateness                                            string            `json:"lateness"`
 	SafetyMargin                                        string            `json:"safety_margin"`
+	PublicationAllowance                                string            `json:"publication_allowance,omitempty"`
 	Window                                              string            `json:"window"`
 	LatenessEnforced                                    bool              `json:"lateness_enforced"`
 	CoverageStart                                       int64             `json:"coverage_start_ms"`
@@ -88,7 +90,7 @@ type Config struct {
 	ArchiveNormalization                                string            `json:"archive_normalization,omitempty"`
 	ArchiveIndexEncoding                                string            `json:"archive_index_encoding,omitempty"`
 	QueryMemoryBytes                                    int64             `json:"query_memory_bytes,omitempty"`
-	age, retention, lateness, safety, window            time.Duration
+	age, retention, lateness, safety, window, allowance time.Duration
 	archiveInterval                                     time.Duration
 	archiveLeaseTTL                                     time.Duration
 	orphanGCInterval, orphanGCMinAge                    time.Duration
@@ -424,21 +426,32 @@ func serviceDuration(value string, defaultValue, minimum time.Duration) (time.Du
 // lateness and coverage contract they define.
 func (c *Config) validatePolicy() error {
 	fields := []struct {
-		s string
-		p *time.Duration
-	}{{c.ArchiveAge, &c.age}, {c.HotRetention, &c.retention}, {c.Lateness, &c.lateness}, {c.SafetyMargin, &c.safety}, {c.Window, &c.window}}
+		key, s string
+		p      *time.Duration
+	}{
+		{"publication_allowance", cmp.Or(c.PublicationAllowance, "0s"), &c.allowance},
+		{"archive_age", c.ArchiveAge, &c.age},
+		{"hot_retention", c.HotRetention, &c.retention},
+		{"lateness", c.Lateness, &c.lateness},
+		{"safety_margin", c.SafetyMargin, &c.safety},
+		{"window", c.Window, &c.window},
+	}
 	for _, f := range fields {
 		v, e := time.ParseDuration(f.s)
 		if e != nil {
-			return e
+			return fmt.Errorf("%s: %w", f.key, e)
 		}
 		if v%time.Millisecond != 0 {
-			return errors.New("durations must be whole milliseconds")
+			return fmt.Errorf("%s: durations must be whole milliseconds", f.key)
 		}
 		*f.p = v
 	}
 	if c.lateness < 0 || c.age <= c.lateness || c.safety <= 0 || c.window <= 0 || c.window.Milliseconds() == 0 || c.age <= 0 || c.retention <= c.age || c.retention-c.age <= c.safety || c.retention-c.age-c.safety <= c.window {
 		return errors.New("require H>L>=0, window>0, safety>0 and R-H>safety+window")
+	}
+	// Hot answers for an unpublished window until the allowance has passed.
+	if c.allowance < 0 || c.retention-c.age-c.safety-c.window <= c.allowance {
+		return errors.New("require publication_allowance>=0 and R-H>publication_allowance+safety+window")
 	}
 	if !c.LatenessEnforced {
 		return errors.New("bounded lateness must be enforced outside vmtier; set lateness_enforced only after enforcing ingress policy")
@@ -655,7 +668,7 @@ func (c *Config) RepositoryReader(s objectstore.BlobStore, db catalog.Repository
 	if err != nil {
 		return nil, err
 	}
-	r := &cold.Reader{Store: s, Repository: db, BlobLocator: blob, DedupMS: 1, LatenessMS: c.lateness.Milliseconds(), Tenants: map[string]bool{}, SourceFingerprints: map[string]string{}, CoverageStart: c.CoverageStart, Age: c.age, Window: c.window, CacheBytes: c.CacheBytes, MaxQueryBytes: c.MaxQueryBytes}
+	r := &cold.Reader{Store: s, Repository: db, BlobLocator: blob, DedupMS: 1, LatenessMS: c.lateness.Milliseconds(), Tenants: map[string]bool{}, SourceFingerprints: map[string]string{}, CoverageStart: c.CoverageStart, Age: c.age, Allowance: c.allowance, Window: c.window, CacheBytes: c.CacheBytes, MaxQueryBytes: c.MaxQueryBytes}
 	for _, t := range c.Tenants {
 		r.Tenants[t] = true
 	}

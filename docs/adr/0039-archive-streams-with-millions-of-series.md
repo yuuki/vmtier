@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, except for item 1, which is implemented. The [work items](#work-items) are
+Proposed, except for items 1 and 2, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -160,8 +160,10 @@ A publication allowance `G` separates the two:
 
 Until `G` has passed, Hot answers for a window that is not published, which the
 retention inequality guarantees. `G` must hold the time to archive one window of
-all shards plus the outage of the archiver during which queries must not fail.
-The default is zero, which is today's behavior. `spec/lean` proves the new
+all shards, the time of the largest shard once more, because an interrupted
+attempt starts again, and the outage of the archiver during which queries must not
+fail.
+The setting is `publication_allowance`. The default is zero, the earlier behavior. `spec/lean` proves the new
 inequality before the code changes.
 
 `G` does not give the archiver more time before data is lost. A window must be
@@ -173,8 +175,13 @@ needs a reserve above the minimum in which an operator can act.
 The allowance must not hide an outage, which is why
 [ADR 0009](0009-load-balancer-check.md) refused a grace period for `/ready`.
 Readiness and queries use the required end. The lag metrics use the eligible end
-and therefore show a late window at once, and operators must alert on them and
-on the existing `vmtier_retention_headroom_seconds`. Item 2 amends ADR 0009.
+and therefore count a late window from the start. They also count a window that is
+being archived normally, so an alert needs a duration. Operators must alert on them
+and on the existing `vmtier_retention_headroom_seconds`. This amends ADR 0009. The
+allowance is not part of the catalog contract: it only delays when a process
+requires a window, so it can change at a restart. Raising it together with the Hot
+retention after samples have expired would hide their loss, and vmtier cannot detect
+that ([operating rule](../serve.md#changing-the-allowance)).
 
 ### 3. Split a window into groups of series
 

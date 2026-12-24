@@ -50,8 +50,9 @@ type StreamAdder interface {
 	AddStreams(ctx context.Context, next Contract) ([]StreamCoverage, error)
 }
 
-// streamOrigin is the archive-age boundary at nowMS, which the gateway already
-// requires: a stream starting there is complete from the start.
+// streamOrigin is the archive-age boundary at nowMS. The gateway requires no
+// later end, with or without a publication allowance: a stream starting there
+// is complete from the start.
 func streamOrigin(c Contract, nowMS int64) int64 {
 	return max((nowMS-c.AgeMS)/c.WindowMS*c.WindowMS, c.CoverageStart)
 }

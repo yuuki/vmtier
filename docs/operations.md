@@ -133,13 +133,13 @@ No actual Sakura bucket or credentials have been used to validate connectivity, 
 
 Liveness reports a running process. Readiness checks configured coverage and retention headroom, but does not prove that actual VM retention and ingestion rules match the configuration. Monitor archive outcomes, last commit, unarchived windows, lag, retention headroom, object requests/bytes/errors, gateway failures, and query-limit rejections.
 
-The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` returns HTTP 503 only when the catalog check of a query fails; use it for load balancer checks. `/ready` returns HTTP 503 unless contiguous coverage for every tenant and source reaches `floor((now-H)/window)*window`. Reading an old catalog successfully is insufficient. A query requiring an unarchived interval fails; a query entirely within previously committed coverage can still work while archival of newer windows is delayed.
+The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` returns HTTP 503 only when the catalog check of a query fails; use it for load balancer checks. `/ready` returns HTTP 503 unless contiguous coverage for every tenant and source reaches `floor((now-H-G)/window)*window`, where `G` is the [publication allowance](serve.md#publication-allowance), zero by default. Reading an old catalog successfully is insufficient. A query requiring an unarchived interval fails; a query entirely within previously committed coverage can still work while archival of newer windows is delayed.
 
 | Metric | Meaning |
 | --- | --- |
 | `vmtier_ready` | Result of catalog and coverage checks. |
 | `vmtier_coverage_end_ms{tenant=...}` | Contiguous coverage end across all configured sources. |
-| `vmtier_archive_lag_seconds{tenant=...}` | Difference from the currently required archive boundary. |
+| `vmtier_archive_lag_seconds{tenant=...}` | Difference from the end of the newest window that is eligible for archiving. `publication_allowance` does not reduce it. |
 | `vmtier_retention_headroom_seconds{tenant=...}` | `coverage_end + R - now`, using configured retention rather than an automatically read VM setting. |
 | `vmtier_query_requests_total`, `vmtier_query_errors_total`, `vmtier_blocks_total` | Gateway requests, errors, and returned blocks; metadata uses the same read path. |
 | `vmtier_object_get_requests_total`, `vmtier_object_range_requests_total`, `vmtier_object_download_bytes_total`, `vmtier_object_put_requests_total` | Per-process object-store I/O (single-object `PutObject` requests are counted separately from multipart part PUTs). |
@@ -152,7 +152,7 @@ directly; PostgreSQL also exposes `vmtier_archive_leader` for local lease owners
 Metrics also consult the catalog. Monitor catalog health, persistent-disk capacity
 and I/O errors, and backup status separately.
 
-Retention headroom is the finite time until the oldest unarchived sample can no longer be queried or exported. An alert does not extend it. VM can exclude samples through its retention filter even while their physical parts remain on disk, so physical file existence is not extra recovery time.
+Retention headroom is the finite time until the oldest unarchived sample expires in Hot. The archiver stops earlier, when the headroom has fallen to `safety_margin`. An alert does not extend it. VM can exclude samples through its retention filter even while their physical parts remain on disk, so physical file existence is not extra recovery time.
 
 ### Service capacity and failure accounting
 
@@ -264,6 +264,8 @@ Although the gateway rejects delete, write, and administration RPCs, a delete se
 ## Retention changes and rollback
 
 vmtier does not shorten Hot retention automatically. Before changing retention, check contiguous coverage for all tenants and sources, query the affected range through Cold alone, exercise failure responses, verify the lateness contract and recovery copies, and assess worst-case archive lag. These checks do not create protection against an unbounded outage.
+
+A longer Hot retention does not bring expired samples back. If an unpublished window lost samples before the change, vmtier cannot detect that afterwards: it archives the window without them, and with a [publication allowance](serve.md#changing-the-allowance) queries succeed without them at once. Raise `hot_retention` only if every stream had positive retention headroom, with the earlier value, when the new retention of Hot took effect.
 
 If Hot still holds the entire history, removing the Cold node restores a Hot-only frontend. If older history is absent from Hot, removing the gateway is not a complete rollback: restore and validate the data in an isolated VM with sufficient retention before switching. Do not restore into an active vmstorage data directory.
 

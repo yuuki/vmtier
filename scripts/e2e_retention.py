@@ -166,7 +166,7 @@ def query_offsets(schedule):
 
 
 def next_eligibility_transition_ms(now_ms, archive_age_ms, window_ms):
-    """Return (required_end_ms, next_eligible_at_ms) matching cold.Reader.RequiredEnd."""
+    """Return (required_end_ms, next_eligible_at_ms) matching cold.Reader.RequiredEnd without a publication allowance."""
     required_end_ms = ((now_ms - archive_age_ms) // window_ms) * window_ms
     return required_end_ms, required_end_ms + window_ms + archive_age_ms
 

@@ -549,37 +549,40 @@ func writeObjectStoreMetrics(w io.Writer, blobs objectstore.BlobStore) {
 }
 
 // writeCatalogMetrics writes the coverage of each stream and of each tenant,
-// then vmtier_ready: 1 when the catalog answers and no tenant has archive lag.
+// then vmtier_ready: 1 when the catalog answers and every tenant has the
+// coverage that queries require. Lag counts from the time that a window is
+// eligible, also while the publication allowance keeps the process ready.
 func writeCatalogMetrics(ctx context.Context, w io.Writer, c *config.Config, reader *cold.Reader) {
+	fmt.Fprintf(w, "vmtier_publication_allowance_seconds %.3f\n", reader.Allowance.Seconds())
 	state, err := reader.CatalogStatus(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "vmtier_ready %d\n", 0)
 		return
 	}
-	ready := 1
+	ready, now := 1, time.Now()
+	required := reader.RequiredEnd(now)
+	fmt.Fprintf(w, "vmtier_required_end_ms %d\n", required)
 	coverage := make(map[string]int64)
 	for _, stream := range state.Coverage {
 		if end, ok := coverage[stream.Tenant]; !ok || stream.End < end {
 			coverage[stream.Tenant] = stream.End
 		}
-		lag := float64(reader.RequiredEnd(time.Now())-stream.End) / 1000
+		lag := float64(reader.EligibleEnd(now)-stream.End) / 1000
 		if lag < 0 {
 			lag = 0
 		}
-		fmt.Fprintf(w, "vmtier_stream_coverage_end_ms{tenant=%q,source=%q} %d\nvmtier_stream_archive_lag_seconds{tenant=%q,source=%q} %.3f\nvmtier_stream_retention_headroom_seconds{tenant=%q,source=%q} %.3f\n", stream.Tenant, stream.SourceID, stream.End, stream.Tenant, stream.SourceID, lag, stream.Tenant, stream.SourceID, float64(stream.End+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
+		fmt.Fprintf(w, "vmtier_stream_coverage_end_ms{tenant=%q,source=%q} %d\nvmtier_stream_archive_lag_seconds{tenant=%q,source=%q} %.3f\nvmtier_stream_retention_headroom_seconds{tenant=%q,source=%q} %.3f\n", stream.Tenant, stream.SourceID, stream.End, stream.Tenant, stream.SourceID, lag, stream.Tenant, stream.SourceID, float64(stream.End+c.Retention().Milliseconds()-now.UnixMilli())/1000)
 	}
 	fmt.Fprintf(w, "vmtier_catalog_retired_windows %d\n", state.RetiredWindows)
 	for _, stream := range state.Coverage {
 		fmt.Fprintf(w, "vmtier_stream_coverage_start_ms{tenant=%q,source=%q} %d\n", stream.Tenant, stream.SourceID, stream.Start)
 	}
 	for tenant, end := range coverage {
-		lag := float64(reader.RequiredEnd(time.Now())-end) / 1000
-		if lag > 0 {
+		lag := max(float64(reader.EligibleEnd(now)-end)/1000, 0)
+		if end < required {
 			ready = 0
-		} else {
-			lag = 0
 		}
-		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", tenant, end, tenant, lag, tenant, float64(end+c.Retention().Milliseconds()-time.Now().UnixMilli())/1000)
+		fmt.Fprintf(w, "vmtier_coverage_end_ms{tenant=%q} %d\nvmtier_archive_lag_seconds{tenant=%q} %.3f\nvmtier_retention_headroom_seconds{tenant=%q} %.3f\n", tenant, end, tenant, lag, tenant, float64(end+c.Retention().Milliseconds()-now.UnixMilli())/1000)
 	}
 	fmt.Fprintf(w, "vmtier_catalog_generation %d\n", state.Generation)
 	fmt.Fprintf(w, "vmtier_ready %d\n", ready)

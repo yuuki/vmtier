@@ -152,7 +152,8 @@ use disposable credentials and do not connect to an existing VM or real S3 bucke
    Set the endpoint, region, existing bucket, prefix, tenants, and Hot-only
    vmselect source URLs. Do not export from a combined Hot/Cold frontend.
 2. Choose archive age H, enforced lateness L, Hot retention R, safety margin, and
-   window width such that `H > L >= 0` and `R > H + safety_margin + window`.
+   window width such that `H > L >= 0` and `R > H + safety_margin + window`
+   (more with a [publication allowance](serve.md#publication-allowance)).
    Durations use Go syntax (`720h`, not `30d`). Set a positive, window-aligned
    `coverage_start_ms` within retained source history. The example intentionally
    uses zero and `lateness_enforced=false`; set the latter to true only after all

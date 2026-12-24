@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,6 +312,25 @@ func TestServingCheckIgnoresArchiveLag(t *testing.T) {
 	if got := status("/serving"); got != http.StatusOK {
 		t.Fatalf("/serving with missing coverage: status %d", got)
 	}
+	if got := status("/metrics"); got != http.StatusOK || !strings.Contains(body, "\nvmtier_ready 0") || !strings.Contains(body, "\nvmtier_publication_allowance_seconds 0.000\n") {
+		t.Fatalf("metrics with missing coverage: status %d\n%s", got, body)
+	}
+	// The publication allowance makes the process ready while Hot answers for
+	// the missing windows, and must not hide the lag from monitoring.
+	allowance := reader.Allowance
+	reader.Allowance = time.Since(time.UnixMilli(c.CoverageStart)).Truncate(time.Millisecond)
+	if got := status("/ready"); got != http.StatusOK {
+		t.Fatalf("/ready during the allowance: status %d, body %q", got, body)
+	}
+	if got := status("/metrics"); got != http.StatusOK || !strings.Contains(body, "\nvmtier_ready 1") || strings.Contains(body, "\nvmtier_publication_allowance_seconds 0.000\n") || !strings.Contains(body, "\nvmtier_required_end_ms "+strconv.FormatInt(reader.RequiredEnd(time.Now()), 10)+"\n") {
+		t.Fatalf("metrics during the allowance: status %d\n%s", got, body)
+	}
+	for _, zero := range []string{`vmtier_archive_lag_seconds{tenant="1:2"} 0.000`, `vmtier_stream_archive_lag_seconds{tenant="1:2",source="hot"} 0.000`} {
+		if strings.Contains(body, zero) || !strings.Contains(body, strings.TrimSuffix(zero, "0.000")) {
+			t.Fatalf("the allowance hides the archive lag:\n%s", body)
+		}
+	}
+	reader.Allowance = allowance
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

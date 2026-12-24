@@ -166,7 +166,9 @@ The restore configuration must preserve the saved contract and blob locator:
 creates anything. Once the old owner is
 isolated, start `serve` with it. Its scheduler automatically resumes from restored coverage
 and rearchives the missing suffix while Hot retention permits. `/ready` remains
-unsuccessful until all required streams catch up. Restoring the metadata alone
+unsuccessful until all required streams catch up. With a
+[publication allowance](serve.md#monitoring-the-allowance) it succeeds earlier: wait
+until every `vmtier_stream_archive_lag_seconds` is 0. Restoring the metadata alone
 does not restore missing object bytes or expired Hot history.
 
 A backup taken before a window compaction or a manual backfill becomes unusable for

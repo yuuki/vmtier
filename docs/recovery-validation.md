@@ -120,7 +120,8 @@ and [offline backup/restore](sqlite-catalog.md#offline-backup-and-restore).
    Copying only the live main database file may omit WAL data.
 4. For recovery, isolate the old owner, restore into a fresh directory/new ID,
    and start `serve` with the saved contract and original object location. Keep
-   traffic gated on readiness and verify the missing suffix through Cold alone.
+   traffic gated on readiness, and with a publication allowance also on a
+   `vmtier_stream_archive_lag_seconds` of 0 for every stream, and verify the missing suffix through Cold alone.
    Compare backup age plus restore/catch-up time against remaining Hot headroom,
    including the safety margin. This small fixture does not choose that margin
    for an operator's workload.

@@ -34,11 +34,14 @@ type Reader struct {
 	DedupMS            int64
 	LatenessMS         int64
 	Age, Window        time.Duration
-	MaxQueryBytes      int64
-	Disk               *indexdisk.Manager
-	CacheBytes         int64
-	cache              immutableCache
-	work               workCounters
+	// Allowance is how long after a window becomes eligible queries may still
+	// do without it (ADR 0039). Retention must exceed Age + Allowance + Window.
+	Allowance     time.Duration
+	MaxQueryBytes int64
+	Disk          *indexdisk.Manager
+	CacheBytes    int64
+	cache         immutableCache
+	work          workCounters
 	// indexReads counts the directories that searches read, by encoding:
 	// JSON first, then binary. indexNanos is the time that the searches
 	// spent to decode and select from them, without object I/O.
@@ -58,7 +61,20 @@ func (r *Reader) corrupt(message string) error {
 	return errors.New(message)
 }
 
+// RequiredEnd is the end of the range that queries need in Cold: every window
+// that ends at or before it has been eligible for at least the publication
+// allowance. Hot answers for a later window that is not published yet.
 func (r *Reader) RequiredEnd(now time.Time) int64 {
+	return r.windowEnd(now.Add(-r.Allowance))
+}
+
+// EligibleEnd is the end of the newest window that the archiver can publish.
+// Archive lag is measured from it, so that the allowance hides no delay.
+func (r *Reader) EligibleEnd(now time.Time) int64 {
+	return r.windowEnd(now)
+}
+
+func (r *Reader) windowEnd(now time.Time) int64 {
 	w := r.Window.Milliseconds()
 	if w <= 0 {
 		return r.CoverageStart
@@ -91,7 +107,7 @@ func (r *Reader) validConfig() bool {
 	if r.Store == nil || r.Repository == nil {
 		return false
 	}
-	if r.Window.Milliseconds() <= 0 || r.Window%time.Millisecond != 0 || r.Age <= 0 || r.Age%time.Millisecond != 0 || r.LatenessMS < 0 || r.Age.Milliseconds() <= r.LatenessMS {
+	if r.Window.Milliseconds() <= 0 || r.Window%time.Millisecond != 0 || r.Age <= 0 || r.Age%time.Millisecond != 0 || r.LatenessMS < 0 || r.Age.Milliseconds() <= r.LatenessMS || r.Allowance < 0 || r.Allowance%time.Millisecond != 0 {
 		return false
 	}
 	if len(r.Sources) == 0 || len(r.Tenants) == 0 || len(r.SourceFingerprints) != len(r.Sources) {

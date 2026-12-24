@@ -255,7 +255,8 @@ If the data has expired, obtain a bridging backup. Never fill a gap with empty w
 After handoff enable `cold_retention` only if it preserves the desired history.
 
 Start normal `serve` using the original production source configuration.
-Wait for `/ready` and compare Cold-only results, generation boundaries and the
+Wait for `/ready` and, with a publication allowance, for an archive lag of 0 on
+every stream, and compare Cold-only results, generation boundaries and the
 Hot transition with reference data before routing queries. Include a sample
 at `T-1ms` and one at `T` in a test fixture. Keep the previous deployment
 and its objects intact until acceptance.
