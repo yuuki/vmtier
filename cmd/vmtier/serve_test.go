@@ -318,7 +318,9 @@ func TestServingCheckIgnoresArchiveLag(t *testing.T) {
 	// The publication allowance makes the process ready while Hot answers for
 	// the missing windows, and must not hide the lag from monitoring.
 	allowance := reader.Allowance
-	reader.Allowance = time.Since(time.UnixMilli(c.CoverageStart)).Truncate(time.Millisecond)
+	// The minute keeps the required end away from the boundary of a window, so
+	// that it is the same at each reading of the clock below.
+	reader.Allowance = time.Since(time.UnixMilli(c.CoverageStart)) - time.Minute
 	if got := status("/ready"); got != http.StatusOK {
 		t.Fatalf("/ready during the allowance: status %d, body %q", got, body)
 	}
