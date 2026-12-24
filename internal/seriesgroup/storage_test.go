@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -23,9 +24,9 @@ type stockIndex struct {
 	now     int64
 }
 
-func openStockIndex(t *testing.T, series []map[string]string) *stockIndex {
+func openStockIndex(t *testing.T, series []map[string]string, globalIndex bool) *stockIndex {
 	t.Helper()
-	x := &stockIndex{storage: storage.MustOpenStorage(t.TempDir(), storage.OpenOptions{Retention: 90 * 24 * time.Hour}), series: map[string]map[string]string{}, now: time.Now().UnixMilli()}
+	x := &stockIndex{storage: storage.MustOpenStorage(t.TempDir(), storage.OpenOptions{Retention: 90 * 24 * time.Hour, DisablePerDayIndex: globalIndex}), series: map[string]map[string]string{}, now: time.Now().UnixMilli()}
 	t.Cleanup(x.storage.MustClose)
 	var rows []storage.MetricRow
 	for _, labels := range series {
@@ -105,9 +106,16 @@ func (x *stockIndex) want(g Group) []string {
 }
 
 // The pinned storage engine must select exactly the series for which Matches is
-// true, for a predicate and for its negation. Both search paths are covered: the
-// index of a day, and the whole index of a month for a range of over 40 days.
+// true, for a predicate and for its negation. The engine searches the index of
+// each day of a range. It uses its index of a whole month only when the index of
+// the days is disabled, and that search is covered as well.
 func TestStockIndexSelectsTheSeriesOfEachGroup(t *testing.T) {
+	for name, globalIndex := range map[string]bool{"days": false, "month": true} {
+		t.Run(name, func(t *testing.T) { testStockIndex(t, globalIndex) })
+	}
+}
+
+func testStockIndex(t *testing.T, globalIndex bool) {
 	r := rand.New(rand.NewSource(2))
 	var series []map[string]string
 	for range 1500 {
@@ -115,7 +123,7 @@ func TestStockIndexSelectsTheSeriesOfEachGroup(t *testing.T) {
 			series = append(series, labels)
 		}
 	}
-	x := openStockIndex(t, series)
+	x := openStockIndex(t, series, globalIndex)
 	if got := x.search(t, Group(nil).Selector(), 0); len(got) != len(x.series) {
 		t.Fatalf("the source has %d of %d series", len(got), len(x.series))
 	}
@@ -135,18 +143,25 @@ func TestStockIndexSelectsTheSeriesOfEachGroup(t *testing.T) {
 		}
 	}
 	for i := range 400 {
-		count := 1 + r.Intn(5)
+		prefixes := randomPrefixes(r, 1+r.Intn(5))
 		if i%20 == 0 {
-			count = 150 // more alternatives than the engine expands
+			prefixes = manyPrefixes(r)
 		}
-		groups, err := (&Node{Label: labelNames[r.Intn(len(labelNames))], Prefixes: randomPrefixes(r, count)}).Groups()
+		groups, err := (&Node{Label: labelNames[r.Intn(len(labelNames))], Prefixes: prefixes}).Groups()
 		if err != nil {
 			t.Fatal(err)
 		}
 		check(groups)
 	}
-	for range 40 {
-		groups, err := randomTree(r, 4).Groups()
+	for i := range 45 {
+		tree := randomTree(r, 4)
+		if i%9 == 0 {
+			// Many conditions in one selector.
+			for range 12 {
+				tree = &Node{Label: labelNames[r.Intn(len(labelNames))], Prefixes: randomPrefixes(r, 1), Without: tree}
+			}
+		}
+		groups, err := tree.Groups()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,23 +172,45 @@ func TestStockIndexSelectsTheSeriesOfEachGroup(t *testing.T) {
 	}
 }
 
+// manyPrefixes returns more alternatives than the 100 that the engine expands.
+// Some of them select series.
+func manyPrefixes(r *rand.Rand) []string {
+	var out []string
+	for i := range 130 {
+		out = append(out, fmt.Sprintf("n%03d", i))
+	}
+	for _, p := range randomPrefixes(r, 20) {
+		if p[0] != 'n' {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // These are the reasons for the narrow form of the predicates. If one of them
 // changes with the pin, the form can be reconsidered.
 func TestStockIndexDoesNotComplementEveryExpression(t *testing.T) {
-	x := openStockIndex(t, []map[string]string{{NameLabel: "with", "job": "a"}, {NameLabel: "without"}, {NameLabel: "invalid", "job": "\xff"}, {NameLabel: "escaped", "job": "\x00"}})
+	x := openStockIndex(t, []map[string]string{{NameLabel: "with", "job": "a"}, {NameLabel: "without"}, {NameLabel: "invalid", "job": "\xff"}, {NameLabel: "escaped", "job": "\x00"}, {NameLabel: "text", "job": `C:\x01\log`}, {NameLabel: "other text", "job": `C:\x001`}}, false)
 	for _, tc := range []struct {
 		filter string
 		want   int
 	}{
 		// A series without the label is in both halves.
-		{`job=~".*"`, 4}, {`job!~".*"`, 1},
+		{`job=~".*"`, 6}, {`job!~".*"`, 1},
 		// An invalid byte matches the replacement character.
 		{fmt.Sprintf("job=~%q", "(\ufffd|b).*"), 1},
 		// The value "\x00" is on the wrong side of both halves.
-		{fmt.Sprintf("job=~%q", "(\x01|b).*"), 1}, {fmt.Sprintf("job!~%q", "(\x01|b).*"), 3},
+		{fmt.Sprintf("job=~%q", "(\x01|b).*"), 1}, {fmt.Sprintf("job!~%q", "(\x01|b).*"), 5},
 	} {
 		if got := x.search(t, tc.filter, 0); len(got) != tc.want {
 			t.Errorf("%s selects %d series, want %d", tc.filter, len(got), tc.want)
 		}
+	}
+	// A quoted backslash before x01 is read as the escape of the byte 1, and
+	// the search finds the text \x001 instead of \x01.
+	got := x.search(t, fmt.Sprintf("job=~%q", regexp.QuoteMeta(`C:\x01`)+".*|b.*"), 0)
+	if want := nativeName(map[string]string{NameLabel: "other text", "job": `C:\x001`}); !slices.Equal(got, []string{want}) {
+		t.Errorf("the text of an escape selects %q", got)
 	}
 }

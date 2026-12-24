@@ -36,6 +36,7 @@ var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // Node is a node of a decision tree. It divides its series by one label: With
 // has the series whose value starts with one of the prefixes, and Without has
 // all others, also those that do not have the label. A nil node is a leaf.
+// Groups checks a tree, and its groups do not change with the tree afterwards.
 type Node struct {
 	Label string
 	// Prefixes are in ascending order, and none starts with another.
@@ -52,7 +53,9 @@ type Condition struct {
 }
 
 // Group is one leaf of a tree: the series that satisfy every condition. The
-// empty group has every series.
+// empty group has every series. Only a group that Groups returned is valid, and
+// it must not be modified: Matches and Selector do not check the conditions,
+// and groups share them.
 type Group []Condition
 
 // Groups returns the leaves of the tree, those of With before those of Without.
@@ -82,11 +85,12 @@ func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
 	if err := n.validate(); err != nil {
 		return err
 	}
+	prefixes := slices.Clone(n.Prefixes)
 	for _, child := range []struct {
 		node    *Node
 		negated bool
 	}{{n.With, false}, {n.Without, true}} {
-		c := Condition{Label: n.Label, Prefixes: n.Prefixes, Negated: child.negated}
+		c := Condition{Label: n.Label, Prefixes: prefixes, Negated: child.negated}
 		if err := child.node.appendGroups(append(path, c), selectorBytes+2*len(c.filter()), out); err != nil {
 			return err
 		}
@@ -118,6 +122,11 @@ func (n *Node) validate() error {
 		// several alternatives then also finds values with another of them.
 		if strings.ContainsAny(p, "\x00\x01\x02") {
 			return fmt.Errorf("prefix %q has a byte that the source escapes", p)
+		}
+		// It also escapes the text of these escapes in a regular expression,
+		// after a quoted backslash as well, and then looks for another text.
+		if strings.Contains(p, `\x00`) || strings.Contains(p, `\x01`) || strings.Contains(p, `\x02`) {
+			return fmt.Errorf("prefix %q has a text that the source rewrites", p)
 		}
 		if i > 0 && (n.Prefixes[i-1] >= p || strings.HasPrefix(p, n.Prefixes[i-1])) {
 			return fmt.Errorf("prefixes %q and %q are not in order or overlap", n.Prefixes[i-1], p)

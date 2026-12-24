@@ -12,6 +12,7 @@ import (
 var pieces = []string{
 	"a", "b", "ab", "abc", "A", "node_", "cpu", "0", ".", ".*", "|", "(", ")", "[a]", "\\", "\\d", "^", "$", "+", "?", "{2}",
 	"\n", "\r", "\t", " ", "\"", "'", "`", "/", ":", ",", "\x00", "\x01", "\x02", "\x7f", "é", "日本", "日", "🙂", "\u0301", "K", "ſ",
+	`\x00`, `\x01`, `\x02`, `\x0`, `\x001`,
 }
 
 var labelNames = []string{NameLabel, "job", "instance", "le", "_x"}
@@ -28,10 +29,14 @@ func randomValue(r *rand.Rand, invalid bool) string {
 	return b.String()
 }
 
+// refusedText replaces what a prefix cannot have. One pass is enough: the
+// replacements do not form such a text again.
+var refusedText = strings.NewReplacer("\x00", "a", "\x01", "b", "\x02", "c", `\x00`, "d", `\x01`, "e", `\x02`, "f")
+
 func randomPrefixes(r *rand.Rand, count int) []string {
 	all := make([]string, count)
 	for i := range all {
-		all[i] = strings.NewReplacer("\x00", "a", "\x01", "b", "\x02", "c").Replace(randomValue(r, false))
+		all[i] = refusedText.Replace(randomValue(r, false))
 	}
 	slices.Sort(all)
 	var out []string
@@ -120,13 +125,23 @@ func TestInvalidTrees(t *testing.T) {
 		"empty prefix":          {Label: "job", Prefixes: []string{""}},
 		"invalid UTF-8":         {Label: "job", Prefixes: []string{"\xc3"}},
 		"replacement character": {Label: "job", Prefixes: []string{"a\ufffd"}},
-		"escaped byte":          {Label: "job", Prefixes: []string{"a\x01"}},
+		"escaped byte 0":        {Label: "job", Prefixes: []string{"a\x00"}},
+		"escaped byte 1":        {Label: "job", Prefixes: []string{"a\x01"}},
+		"escaped byte 2":        {Label: "job", Prefixes: []string{"a\x02"}},
+		"text of an escape 0":   {Label: "job", Prefixes: []string{`C:\x00`}},
+		"text of an escape 1":   {Label: "job", Prefixes: []string{`C:\x01\log`}},
+		"text of an escape 2":   {Label: "job", Prefixes: []string{`\\x02`}},
+		"label with a dot":      {Label: "service.name", Prefixes: []string{"a"}},
+		"label with a colon":    {Label: "a:b", Prefixes: []string{"a"}},
 		"not in order":          {Label: "job", Prefixes: []string{"b", "a"}},
 		"repeated":              {Label: "job", Prefixes: []string{"a", "a"}},
 		"overlap":               {Label: "job", Prefixes: []string{"a", "ab"}},
 		"long selector":         {Label: "job", Prefixes: []string{strings.Repeat("a", MaxSelectorBytes/2)}},
 	} {
-		for _, tree := range []*Node{node, {Label: "up", Prefixes: []string{"x"}, Without: node}} {
+		for _, tree := range []*Node{
+			node, {Label: "up", Prefixes: []string{"x"}, Without: node},
+			{Label: node.Label, Prefixes: node.Prefixes, With: &Node{Label: "up", Prefixes: []string{"x"}}},
+		} {
 			if groups, err := tree.Groups(); err == nil {
 				t.Errorf("%s: %d groups", name, len(groups))
 			}
@@ -166,5 +181,28 @@ func TestTreeBounds(t *testing.T) {
 	}
 	if _, err := (&Node{Label: "job", Prefixes: []string{prefix + "a"}}).Groups(); err == nil {
 		t.Fatal("a selector above the limit is accepted")
+	}
+}
+
+// The longest expression of the verification fits the default of
+// -search.maxQueryLen of stock vmselect.
+func TestLongestQueryFitsTheSource(t *testing.T) {
+	const maxQueryLen = 16 << 10
+	query := `stale_samples_over_time({` + strings.Repeat("a", MaxSelectorBytes) + `}[9223372036854775807ms]) keep_metric_names`
+	if len(query) > maxQueryLen {
+		t.Fatalf("a query can have %d bytes", len(query))
+	}
+}
+
+func TestGroupsDoNotChangeWithTheTree(t *testing.T) {
+	node := &Node{Label: "job", Prefixes: []string{"a", "b"}}
+	groups, err := node.Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := groups[0].Selector()
+	node.Prefixes[0] = ""
+	if after := groups[0].Selector(); after != before {
+		t.Fatalf("the group changed from %s to %s", before, after)
 	}
 }
