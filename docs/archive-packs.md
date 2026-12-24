@@ -103,8 +103,8 @@ produces the normalized form from windows of either form.
 Normalization has these costs:
 
 - The blocks of a series can arrive anywhere in a native export. The archiver
-  therefore retains the encoded blocks that have a row inside the window until
-  the export ends (at most the 128 MiB input limit). It then replaces the
+  therefore retains the encoded rows inside the window until the export ends
+  (at most the 128 MiB input limit). It clips each block when it arrives. It then replaces the
   exported blocks of one series at a time by its normalized blocks, and
   retains those until the whole window is known to fit. While a series is
   deduplicated, it needs 40 bytes for each of its rows inside the window.
@@ -133,13 +133,21 @@ name. The optional top-level `max_pack_blocks` can lower the block limit to
 immutable window contract; the same limit is used by capacity preflight. Lower
 values increase object and request counts, and do not increase window capacity.
 
-One attempt is also limited to 1,024 packs, 128 MiB of native input, five million
-physical samples, the independently bounded raw oracle response, and
-`service.archive_timeout` (two minutes by default). Native input and physical
-sample counts apply across the complete stream. Physical counts include repeated
-replica rows and rows outside the logical interval, before clipping or deduplication,
-in both stored forms: normalization does not raise the size of a window that can be
-archived. An attempt exceeding any bound fails without advancing coverage.
+One attempt is also limited to 1,024 packs, the independently bounded raw oracle
+response (128 MiB), and `service.archive_timeout` (two minutes by default). The
+other bounds depend on the stored form:
+
+| Bound | Normalized form | Exported form and fallback |
+| --- | --- | --- |
+| Five million samples | Deduplicated samples of the window, and the rows of any one series inside the window | Every exported row, including replicas and rows outside the window |
+| 128 MiB native input | Clipped blocks and series names that are retained | The whole export |
+| Whole export | 4 GiB and 500 million rows | As above |
+
+VictoriaMetrics exports whole blocks of up to 8,192 rows from every replica, so
+most rows of an export can lie outside the window. They cost time and no memory in
+the normalized form. The raw response has 25 to 29 bytes for a typical sample, so
+its limit is usually reached first, at about 4.6 million samples. An attempt
+exceeding any bound fails without advancing coverage.
 
 The pipeline retains one pack under construction/upload/read-back and a bounded
 expected-sample map for the whole window. For a normalized window the map holds

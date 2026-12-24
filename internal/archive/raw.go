@@ -9,9 +9,41 @@ import (
 	"strconv"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
+	"github.com/yuuki/vmtier/internal/pack"
 )
 
 const maxOracleBytes = 128 << 20
+
+var errRawResponseTooLarge = errors.New("raw verification response too large; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
+
+// rawResponseSize adds up how many bytes the pinned VM needs at least to write
+// the samples of a window as the raw verification response. It leaves out the
+// envelope and the escapes of label values, so it never refuses a response
+// that would fit.
+type rawResponseSize struct {
+	bytes, limit int64
+	buf          []byte
+}
+
+func (r *rawResponseSize) add(labels map[string]string, samples []pack.DecimalSample) error {
+	r.bytes += int64(len(`{"metric":{},"values":[]}`))
+	for name, value := range labels {
+		r.bytes += int64(len(`"":""`) + len(name) + len(value))
+	}
+	for _, s := range samples {
+		// VM divides the milliseconds by 1000 and writes the shortest
+		// decimal form of both numbers, without an exponent.
+		r.buf = strconv.AppendFloat(r.buf[:0], float64(s.Timestamp)/1e3, 'f', -1, 64)
+		r.buf = strconv.AppendFloat(r.buf, s.Float64(), 'f', -1, 64)
+		r.bytes += int64(len(`[,""]`) + len(r.buf))
+	}
+	// Commas separate the samples of a series.
+	r.bytes += int64(max(len(samples)-1, 0))
+	if r.bytes > r.limit {
+		return fmt.Errorf("window needs at least %d of %d bytes: %w", r.bytes, r.limit, errRawResponseTooLarge)
+	}
+	return nil
+}
 
 // The independent oracle remains mandatory. Only the current row and metric
 // are decoded alongside the bounded native sample map. The pinned VM emits
@@ -32,7 +64,7 @@ func verifyRawResponse(body io.Reader, maxBytes int64, maxSamples int, start, en
 		}
 	}
 	if limited.N <= 0 {
-		return errors.New("raw verification response too large; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
+		return errRawResponseTooLarge
 	}
 	if err != nil {
 		return fmt.Errorf("incomplete or invalid raw verification JSON: %w", err)

@@ -67,6 +67,9 @@ type windowBuild struct {
 	stats pack.BuildStats
 	// samples counts the deduplicated samples that the source confirmed.
 	samples uint64
+	// rawBytes is the smallest size that the raw verification response can
+	// have. Only a normalized build knows it.
+	rawBytes int64
 	// normalized reports that the packs hold clipped, deduplicated blocks.
 	normalized bool
 	// fallback reports that normalization was attempted first and failed
@@ -122,7 +125,12 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 	body := contextReader{ctx, resp.Body}
 	if normalize {
 		defer cfg.Memory.setNormalizer(0)
-		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, cfg.Memory.setNormalizer, verified)
+		// The size of the raw response is known before the first upload, so
+		// that a window that cannot be verified leaves no objects.
+		size := rawResponseSize{limit: maxOracleBytes}
+		observer := pack.NormalizerObserver{Retained: cfg.Memory.setNormalizer, Series: size.add}
+		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, observer, verified)
+		build.rawBytes = size.bytes
 	} else {
 		build.stats, err = pack.BuildPacksMeasured(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, verified)
 	}

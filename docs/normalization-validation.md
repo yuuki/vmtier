@@ -234,7 +234,9 @@ form.
   differential fixture the normalized data bytes were 16% of the exported
   ones. Real data lies between these cases; measure it with
   [preflight](preflight.md), which reports `data_bytes` for either form.
-- **The window bounds did not move.** The limit of five million physical
+- **The window bounds did not move** in the measured release. Later,
+  [ADR 0039](adr/0039-archive-streams-with-millions-of-series.md) item 1 applied
+  them to the retained rows of the normalized form. Here the limit of five million physical
   samples and the 128 MiB input limit apply to the exported rows, before
   normalization. A window that was too large to archive is still too large.
 - **The archiver does more work for each window**, and it uploads a

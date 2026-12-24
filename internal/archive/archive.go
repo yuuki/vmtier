@@ -52,7 +52,9 @@ type Config struct {
 	LatenessEnforced                               bool
 	HTTPClient                                     *http.Client
 	PackLimits                                     pack.Limits
-	// MaxSamples bounds verifier expansion independently from compressed pack size.
+	// MaxSamples bounds the samples that the verifier holds, independently
+	// from the compressed pack size: the deduplicated samples of a normalized
+	// window, or the exported rows of a window with NormalizeOff.
 	MaxSamples int
 	// Normalization selects the stored form of a window. It changes neither
 	// the verification against the source nor the publication protocol.

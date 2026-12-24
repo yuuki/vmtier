@@ -58,6 +58,12 @@ func ParseTenant(s string) (Tenant, error) {
 // Limits bounds memory per pack, not the total size of a historical archive.
 // BuildPacks rotates between complete records; whole-window input and sample
 // bounds still apply. Window width cannot change in an existing catalog.
+//
+// MaxInputBytes bounds the encoded input that a builder accepts or retains:
+// the whole stream for BuildPacks, and for BuildNormalizedPacks only what is
+// left of the stream after clipping. MaxReadBytes and MaxReadRows then bound
+// the whole stream of BuildNormalizedPacks, whose excess is dropped at once
+// and costs time but no memory.
 type Limits struct {
 	MaxPackBytes       int64
 	MaxIndexBytes      int64
@@ -66,10 +72,22 @@ type Limits struct {
 	MaxBlocks          int
 	MaxBlockBytes      int64
 	MaxMetricNameBytes int64
+	MaxReadBytes       int64
+	MaxReadRows        int64
 }
 
 func DefaultLimits() Limits {
-	return Limits{64 << 20, 16 << 20, 128 << 20, 10000, 100000, 512 << 10, 64 << 10}
+	return Limits{
+		MaxPackBytes:       64 << 20,
+		MaxIndexBytes:      16 << 20,
+		MaxInputBytes:      128 << 20,
+		MaxSeries:          10000,
+		MaxBlocks:          100000,
+		MaxBlockBytes:      512 << 10,
+		MaxMetricNameBytes: 64 << 10,
+		MaxReadBytes:       4 << 30,
+		MaxReadRows:        500_000_000,
+	}
 }
 
 func (l Limits) normalized() (Limits, error) {
@@ -103,6 +121,12 @@ func (l Limits) withDefaults() Limits {
 	if l.MaxMetricNameBytes == 0 {
 		l.MaxMetricNameBytes = d.MaxMetricNameBytes
 	}
+	if l.MaxReadBytes == 0 {
+		l.MaxReadBytes = d.MaxReadBytes
+	}
+	if l.MaxReadRows == 0 {
+		l.MaxReadRows = d.MaxReadRows
+	}
 	return l
 }
 
@@ -115,6 +139,8 @@ func (l Limits) inBounds() bool {
 		{int64(l.MaxBlocks), 1, 1000000},
 		{l.MaxBlockBytes, 1, 1 << 20},
 		{l.MaxMetricNameBytes, 1, 1 << 20},
+		{l.MaxReadBytes, 16, 1 << 40},
+		{l.MaxReadRows, 1, 1_000_000_000_000},
 	}
 	for _, c := range checks {
 		if c.value < c.min || c.value > c.max {

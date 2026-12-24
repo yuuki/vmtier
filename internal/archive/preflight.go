@@ -13,23 +13,26 @@ import (
 // PreflightResult describes one source observation, not a published window or a
 // workload guarantee. On failure, counters describe only work completed so far.
 type PreflightResult struct {
-	Verified            bool             `json:"verified"`
-	Error               string           `json:"error,omitempty"`
-	Tenant              string           `json:"tenant"`
-	Source              string           `json:"source"`
-	StartMS             int64            `json:"start_ms"`
-	EndMS               int64            `json:"end_ms"`
-	Policy              catalog.Contract `json:"policy"`
-	PackLimits          pack.Limits      `json:"pack_limits"`
-	MaxPacks            int              `json:"max_packs_per_window"`
-	MaxPhysicalSamples  int              `json:"max_physical_samples"`
-	MaxRawResponseBytes int64            `json:"max_raw_response_bytes"`
-	HotRetentionMS      int64            `json:"hot_retention_ms"`
-	SafetyMarginMS      int64            `json:"safety_margin_ms"`
-	AttemptBudgetMS     int64            `json:"attempt_budget_ms"`
-	NativeInputBytes    int64            `json:"native_input_bytes"`
-	NativeRecords       int              `json:"native_records"`
-	PhysicalSamples     int              `json:"physical_samples"`
+	Verified   bool             `json:"verified"`
+	Error      string           `json:"error,omitempty"`
+	Tenant     string           `json:"tenant"`
+	Source     string           `json:"source"`
+	StartMS    int64            `json:"start_ms"`
+	EndMS      int64            `json:"end_ms"`
+	Policy     catalog.Contract `json:"policy"`
+	PackLimits pack.Limits      `json:"pack_limits"`
+	MaxPacks   int              `json:"max_packs_per_window"`
+	// MaxPhysicalSamples bounds the exported rows, and MaxSamples the
+	// samples that the verifier holds. They are equal for the exported form.
+	MaxPhysicalSamples  int64 `json:"max_physical_samples"`
+	MaxSamples          int   `json:"max_samples"`
+	MaxRawResponseBytes int64 `json:"max_raw_response_bytes"`
+	HotRetentionMS      int64 `json:"hot_retention_ms"`
+	SafetyMarginMS      int64 `json:"safety_margin_ms"`
+	AttemptBudgetMS     int64 `json:"attempt_budget_ms"`
+	NativeInputBytes    int64 `json:"native_input_bytes"`
+	NativeRecords       int   `json:"native_records"`
+	PhysicalSamples     int   `json:"physical_samples"`
 	// Normalization is "lossless" when the emitted packs hold clipped,
 	// deduplicated blocks, and "off" when they hold the exported blocks.
 	// NormalizationFallback reports that the window could not be normalized.
@@ -37,14 +40,17 @@ type PreflightResult struct {
 	NormalizationFallback bool   `json:"normalization_fallback"`
 	// StoredSamples counts the rows of the emitted blocks, which the reader
 	// charges to a query that selects them.
-	StoredSamples   int             `json:"stored_samples"`
-	VerifiedSamples uint64          `json:"verified_deduplicated_samples"`
-	UniqueSeries    int             `json:"unique_series"`
-	Blocks          int             `json:"blocks"`
-	DataBytes       int64           `json:"data_bytes"`
-	IndexBytes      int64           `json:"index_bytes"`
-	Packs           []PreflightPack `json:"packs"`
-	ElapsedSeconds  float64         `json:"elapsed_seconds"`
+	StoredSamples   int    `json:"stored_samples"`
+	VerifiedSamples uint64 `json:"verified_deduplicated_samples"`
+	// RawResponseBytes is the smallest size of the raw verification response
+	// of a normalized window. MaxRawResponseBytes bounds it.
+	RawResponseBytes int64           `json:"raw_response_bytes"`
+	UniqueSeries     int             `json:"unique_series"`
+	Blocks           int             `json:"blocks"`
+	DataBytes        int64           `json:"data_bytes"`
+	IndexBytes       int64           `json:"index_bytes"`
+	Packs            []PreflightPack `json:"packs"`
+	ElapsedSeconds   float64         `json:"elapsed_seconds"`
 }
 
 type PreflightPack struct {
@@ -83,9 +89,12 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 	stats, samples := build.stats, build.samples
 	out.NativeInputBytes, out.NativeRecords, out.PhysicalSamples = stats.NativeInputBytes, stats.Records, stats.PhysicalSamples
 	out.StoredSamples, out.NormalizationFallback = stats.StoredSamples, build.fallback
+	out.RawResponseBytes = build.rawBytes
 	out.Normalization = "off"
+	out.MaxPhysicalSamples = int64(out.MaxSamples)
 	if build.normalized {
 		out.Normalization = "lossless"
+		out.MaxPhysicalSamples = out.PackLimits.MaxReadRows
 	}
 	out.UniqueSeries = len(seriesKeys)
 	if buildErr != nil {
@@ -123,7 +132,7 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 	if cfg.PackLimits, err = pack.EffectiveLimits(cfg.PackLimits); err != nil {
 		return err
 	}
-	out.PackLimits, out.MaxPhysicalSamples, out.Policy = cfg.PackLimits, cfg.MaxSamples, archiveContract(*cfg)
+	out.PackLimits, out.MaxSamples, out.Policy = cfg.PackLimits, cfg.MaxSamples, archiveContract(*cfg)
 	out.MaxRawResponseBytes, out.HotRetentionMS, out.SafetyMarginMS = maxOracleBytes, cfg.Retention.Milliseconds(), cfg.SafetyMargin.Milliseconds()
 	out.Tenant, out.Source = cfg.Tenants[0], cfg.Sources[0].ID
 	return nil

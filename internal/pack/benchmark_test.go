@@ -112,7 +112,7 @@ func BenchmarkBuildWindowForms(b *testing.B) {
 			var err error
 			for i := 0; i < b.N; i++ {
 				if form == "normalized" {
-					stats, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 5000000, nil, discard)
+					stats, err = BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 5000000, NormalizerObserver{}, discard)
 				} else {
 					stats, err = BuildPacksMeasured(bytes.NewReader(export), Tenant{}, start, end, Limits{}, 1024, 5000000, discard)
 				}

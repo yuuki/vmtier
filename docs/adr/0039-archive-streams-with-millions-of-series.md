@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Nothing here is implemented. The [work items](#work-items) are
+Proposed, except for item 1, which is implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.

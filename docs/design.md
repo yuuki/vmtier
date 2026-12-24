@@ -319,9 +319,10 @@ Native EOF can occur at a record boundary after a truncated export. Do not remov
 the independent oracle as an optimization. Source topology and immutable windows
 remain prerequisites; the two export paths are not a signed source snapshot.
 
-The five-million physical-sample verifier cap includes replicated and out-of-window
-native rows before clipping or deduplication, in both stored forms. Whole-window native input and the raw
-oracle response remain independently capped at 128 MiB, separate from the 64 MiB
+The five-million sample cap counts the deduplicated samples of a normalized
+window. For the exported form it counts every exported row, including replicated and
+out-of-window rows. Retained native input (the whole export in the exported form)
+and the raw oracle response remain independently capped at 128 MiB, separate from the 64 MiB
 per-pack and 16 MiB per-index caps. SQLite attempts allow at most 1,024 packs and
 are bounded by `service.archive_timeout`. Raise limits only with measured memory
 and workload evidence.
