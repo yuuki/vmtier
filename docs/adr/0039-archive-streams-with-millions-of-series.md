@@ -52,8 +52,10 @@ are orders of magnitude, not capacity evidence.
 - `vmtier preflight` verified the 24-hour window (576,000 samples) in 0.99 s,
   and the 1-hour window in 0.17 s. The raw comparison alone processes about
   720,000 samples/s on one core (`BenchmarkVerifyRaw`).
-- A binary index has about 110 bytes for each series with one block (20,000
-  series, 2,188,246 bytes).
+- A binary index has 110 to 174 bytes for each series with one block, depending
+  on the labels, and each further block adds 64 bytes.
+- The raw response has 25 to 29 bytes for each sample, so its 128 MiB limit is
+  reached at about 4.6 million samples, before the sample limit.
 - A selector and its negation returned every series exactly once for prefix
   regular expressions on `__name__` and on another label, including series
   without the label, without a name, and with a newline or non-ASCII
@@ -74,7 +76,10 @@ reads about `W + B` rows of a series from each replica.
 
 The raw query and the two count queries make the storage nodes scan the same
 blocks again, so the storage nodes see about four times these rates. One day
-has 60 billion samples: 12,000 units of five million samples.
+has 60 billion samples: about 18,000 units of the size that one raw response
+can hold, if the units are three quarters full. At twice the ingestion rate,
+the load on the storage nodes is also twice as high, about eight times the
+table.
 
 ## Decision
 
@@ -87,115 +92,190 @@ deduplicated samples that the verifier holds, checked before a pack is emitted.
 Rows that are read and dropped cost time only. The rows and the native bytes
 read get separate, higher limits, and the attempt deadline still applies.
 
+The expected size of the raw response joins the limits that are checked before
+the first upload, so that a response that cannot fit does not waste an upload.
+
 The exported form (`archive_normalization: "off"`, and the fallback for a
 window that cannot be normalized) stores whole blocks and keeps today's limits.
 
-### 2. Split a window into groups of series
+### 2. Allow time to publish
+
+Today the archiver's eligible end and the reader's required end are the same
+formula. When a window becomes eligible, every query that reaches it fails until
+it is published, although Hot still has its samples, and `/ready` fails too. That
+is short for a small window. For a 24-hour window that is archived at twice the
+ingestion rate it would be about 12 hours of every day, and a shorter window
+gives the same share of the time.
+
+A publication allowance `G` separates the two:
+
+    eligible_end(now) = floor((now - H) / w) * w          (unchanged)
+    required_end(now) = floor((now - H - G) / w) * w
+    R > H + G + s + w
+
+Until `G` has passed, Hot answers for a window that is not published, which the
+retention inequality guarantees. `G` must hold the time to archive one window of
+all shards plus the longest outage of the archiver to tolerate. The retention
+check of an attempt before its commit then has the same margin. The default is
+zero, which is today's behavior. `spec/lean` proves the new inequality before the
+code changes.
+
+### 3. Split a window into groups of series
 
 A window is exported and verified in groups. Each group has its own export, raw
 comparison and count checks, with the limits above applied to the group, and
 packs of its own.
 
-- The groups are the leaves of a binary decision tree. A node splits its series
+- The groups are the leaves of a decision tree. A node splits its series
   by one label and a set `P` of nonempty literal prefixes: one child has the
   series whose value starts with a prefix in `P`, the other child has all the
   others, including those without the label. The leaves therefore contain every
-  series once, whatever labels and prefixes the tree uses.
+  series once, if the source evaluates the selector and its negation as
+  complements.
 - Only `label=~"(p1|p2|...).*"` with quoted literals, and its negation, is
   used, because arbitrary regular expressions are not complementary in stock
-  VictoriaMetrics.
-- The tree starts as one leaf. When a group exceeds a size limit, its attempt
-  ends and the leaf is split at a label value that halves the series seen so
-  far. Two different series differ in a label, so a split always exists; one
-  series that exceeds a limit fails the window, as today. Any other error fails
-  the window and never splits.
-- The last tree of a stream is kept in memory as the first guess for the next
-  window. It is only a hint: a wrong tree costs time, not correctness.
+  VictoriaMetrics. Prefixes are valid UTF-8 and end at a character boundary. The
+  label `__graphite__` is never used, because stock VictoriaMetrics gives it
+  another meaning. The predicate is added to both branches of the `or` selector
+  that also names series without a metric name.
+- The complete selector must fit `-search.maxQueryLen` (16 KiB by default). A
+  long selector is refused before the first request.
+- A tree splits by `__name__` first, and by another label only inside one name.
+  Otherwise every pack would span all names, and selection by name would not
+  work.
+- A group is split when it exceeds a limit that depends on its size: samples,
+  retained bytes, 10,000 series, the raw or the count response, a size limit of
+  the source, or its own deadline. The number of parts follows from the size
+  seen, and the number of split attempts is bounded. A series that exceeds a
+  limit alone, or series that differ only in bytes that cannot be used, fail the
+  window. Every other error fails the window and never splits.
+- Splits are kept after a failed attempt, so that a retry makes progress. The
+  groups for the next window come from the sizes of the last one: small
+  neighbors are merged again. After a restart the indexes of the last published
+  window give the same sizes. All of this is a hint: a wrong tree costs time, not
+  correctness.
 - The archiver evaluates the predicate of the group on every exported series,
   and rejects a series outside its group or present in two groups.
-- For a window with more than one group, the archiver also lists the series of
-  the whole stream and of each group with `/api/v1/series` over the window. The
-  group lists must be disjoint and together equal the list of the stream, which
-  does not use the group selectors. This detects a series that the source leaves
-  out of both children. It reads the index and no samples; the list can name
-  series without samples in the window, on both sides alike. The source must
-  allow a list of that size (`-search.maxSeries`, 30,000 by default).
+- A group whose normalization fails falls back alone.
 
 The window is still published by one catalog transaction after every group is
 verified and every object is read back. The durability contract, the ledger and
 the publication protocol do not change.
 
-### 3. Split a source into shards that the contract records
+**What the checks cannot see.** The export, the raw comparison and the counts of
+a group use the same selector. If the source left a series out of a predicate
+and also out of its negation, no check of the window would notice. This design
+handles that as an explicit assumption about stock VictoriaMetrics, not as a
+verified property. No counterexample was found for the restricted selectors. The
+evidence is a differential test against the pinned stock release with generated
+labels, repeated for every change of the pin, and an audit command. The audit
+takes the metric names of the source without any group or shard selector, lists
+the series of each name, and compares them with the published indexes. It runs
+apart from publication: the index of the source has day granularity, so a list
+can name series that have no sample in a shorter window.
 
-Groups alone are not enough: a window of the target needs about 12,000 packs,
+### 4. Split a source into shards that the contract records
+
+Groups alone are not enough: a window of the target needs about 18,000 packs,
 and a restart would lose the work of a whole window. A source can therefore be
-declared as a fixed set of shards. A shard is a source of the contract: it has
+declared with a fixed set of shards. A shard is a source of the contract: it has
 its own ID, coverage and publications.
 
-- The shards of one URL split the tenant's series by prefixes of `__name__`.
-  No prefix of a shard starts with a prefix of another shard, and exactly one
-  shard, the rest, has all other series. Configuration and catalog reject any
-  other set, and reject two sources with one URL that are not such shards.
-- The predicate is part of the contract and of the source fingerprint. It
-  cannot change later. A shard that grows gets more groups, so a bad balance
-  costs time and not correctness. Another partition needs a new catalog, as
-  resharding does today.
+- The shards of a source are the leaves of one decision tree of the same kind as
+  above. The contract stores the tree and the fingerprint of the URL as separate
+  fields, and the catalog rejects a tree whose leaves are not exactly the
+  declared shards. A second label can divide a very large metric between shards.
+- The fields are left out for a source without shards, so that existing contracts
+  and their comparison do not change. An older release rejects the unknown
+  fields, so it cannot serve a sharded catalog as if it were complete.
+- A configuration must name all shards of a source or none. A reader takes the
+  tree from the stored contract, never from its configuration.
+- The tree cannot change later. A shard that grows gets more groups, **up to
+  1,024 packs for each window**: about 750,000 series at the target's rate, 24
+  hours and three-quarter-full groups. Beyond that its coverage stops, and only a
+  new catalog can divide it, unless a later schema raises the limit. Metrics show the packs of the largest shard, and the
+  proposed tree must leave a reserve.
 - The coverage of a tenant is already the minimum over its sources, and a query
-  over a range that one source has not archived already fails. Shards need no
-  new visibility rule.
+  over a required range that one source has not archived already fails.
 - The limit of 100 sources rises to 1,024. With 256 shards, a 24-hour window of
-  a shard has about 47 groups (derived).
-- An older release rejects the unknown contract field, so it cannot serve a
-  sharded catalog as if it were complete.
+  a shard has about 70 groups and takes about 7 minutes on one worker, so
+  `service.archive_timeout` must be well above its default of 2 minutes
+  (derived).
+- History import refuses shards at first, because they share one URL, and manual
+  backfill refuses a window above its present limits. Both stay limited until
+  they work group by group. Compaction already skips spans of this size.
 
-### 4. Archive shards concurrently
+### 5. Archive shards concurrently
 
 A bounded number of workers archives different streams of one pass. One stream
 never has two attempts at a time. Catalog publications are serialized, because
 each one names the generation that it expects, and no object I/O moves into a
-transaction. The memory limit is the group limit times the number of workers.
-Workers share the S3 budget.
+transaction. After an ambiguous commit, the publisher reloads the generation and
+the coverage before it publishes the finished work of any other worker. The
+memory limit is the group limit times the number of workers. Workers share the
+S3 budget.
 
-One preflight-sized worker verified about 580,000 samples/s, less than the
-target rate. The goal is twice the ingestion rate, so that the archiver can
-catch up; that needs three or more such workers (derived).
+One worker verified about 540,000 to 580,000 samples/s, less than the target
+rate. The goal is twice the ingestion rate, so that the archiver can catch up;
+that needs three such workers without a reserve for uploads and splits, so four
+or more (derived).
 
-### 5. Select only packs that can match
+### 6. Select only packs that can match
 
 Without a change, a query reads the index of every pack in its range.
 
 - **Shards.** When every filter group of a query restricts `__name__` to known
   values, `Select` gets only the shards that can hold one of them.
-- **Packs.** The catalog records the smallest and largest `__name__` of each
-  pack, and `Select` leaves out packs whose range cannot match. This needs new
-  schemas (SQLite 6, PostgreSQL 7). A pack without a recorded range is always
-  selected.
+- **Packs.** The catalog records the smallest and largest native `__name__` of
+  each pack. The reader does not read a pack whose range cannot match. This needs
+  new schemas (SQLite 6, PostgreSQL 7).
+- The range decides results, so it is protected like the other pack fields: it is
+  covered by the publication digest, and absent from the digest of older windows.
+  It is stored as bytes and compared in Go, because a name can hold bytes that a
+  PostgreSQL `TEXT` rejects and its collation is not byte order. An unrecorded
+  range is different from an empty name, and its pack is always read. Compaction
+  and backfill write it, and backup, restore and import carry it.
+- Packs are left out after the rows of a window have been loaded and its count
+  and digest checked. The plan byte limit bounds the loaded rows, and the limit
+  of 4,096 packs the packs that remain.
 - Leaving out a pack or shard must be provably safe: any other filter selects
   everything. Coverage is still checked for every shard, also for one that is
   left out.
-- The 4,096 limits then apply to what remains. A query without a usable name
-  filter over the target is refused with the existing `CatalogPlan` reason. It
-  never returns a partial result.
 
-A pack holds one group, about 1,000 series and a 120 KB index for a 24-hour
-window, so a query of one metric reads few and small indexes. A metric with
-hundreds of thousands of series still spreads over many packs, and a query of
-one instance of it reads all of their indexes. This is an open limit.
-
-### 6. Use long windows, with smaller blocks
+### 7. Use long windows, with smaller blocks
 
 The recommendation for the target is a 24-hour window, because of the table
-above. It has two costs. Hot must retain `R > H + s + 24h`. And the reader
-charges 32 bytes for each row of a whole block, so a one-hour query of a
-24-hour block pays for a day: about 900 series fit in 128 MiB instead of about
-21,000 with one-hour windows (derived).
+above, unless the qualification shows that 6 hours is affordable. The window
+cannot change afterwards. With a 24-hour window, `G` must be at least 12 hours
+plus the outage to tolerate.
 
-The normalizer therefore gets a limit of rows for each stored block below
-8,192. This relaxes the rule of [ADR 0021](0021-lossless-window-normalization.md)
-that a normalized series has no more blocks than its export; a new bound
-replaces it. With 1,024 rows, about 4,000 series fit. The value, and the choice
-between 6 and 24 hours, are to be measured before the catalog of the target is
-created, because the window cannot change afterwards.
+The reader charges 32 bytes for each row of a whole block, so a one-hour query
+of a 24-hour block pays for a day: about 900 series fit in 128 MiB instead of
+about 21,000 with one-hour windows (derived). The normalizer therefore gets a
+limit of rows for each stored block below 8,192. This relaxes the rule of
+[ADR 0021](0021-lossless-window-normalization.md) that a normalized series has no
+more blocks than its export; a new bound replaces it. With 1,024 rows, about
+4,000 series fit, but the index grows from about 170 to about 430 bytes for each
+series. The value is to be measured.
+
+## What queries still cannot do
+
+These limits exist today. The design does not remove them, and they decide
+whether the target is useful for dashboards (derived, target sample rate):
+
+| Query of Cold data | Limit at 128 MiB | At the maximum of 1 GiB |
+| --- | ---: | ---: |
+| Raw samples over 1 day | 900 series | 7,200 series |
+| Raw samples over 30 days | 30 series | 240 series |
+
+- One instance of a metric with 500,000 series reads the index of the whole
+  metric: about 87 MB for each day.
+- Label names, label values and series lists read blocks like a query. Without a
+  metric name they select every pack and are refused.
+
+Long ranges over many series need another change, such as downsampling (#46) or a
+reader that returns results as a stream. That is a separate decision, and it is
+needed before dashboards over weeks can use Cold data at this size.
 
 ## Alternatives
 
@@ -203,12 +283,14 @@ created, because the window cannot change afterwards.
 | --- | --- |
 | Shorter windows | The same blocks are read for every window: 16 to 60 million physical rows/s at one hour |
 | Only raise the limits | One hour of the target is 2.5 billion samples; the verifier alone would hold 40 GB |
-| Groups without shards | Needs 12,000 packs in one publication, and a restart repeats the whole window |
+| Groups without shards | Needs 18,000 packs in one publication, and a restart repeats the whole window |
 | Shards without groups | The partition is fixed, but the size of a shard is not: growth would stop its coverage |
 | Record verified groups in the catalog to resume a window | Adds a staging state to the publication protocol, the ledger and all of its models; shards give a restart point without one |
 | Decode the count response as a stream | Unnecessary: a group is limited to 10,000 series, far below the 16 MiB limit |
 | Drop the raw comparison or sample it | Weakens the durability contract |
-| Compare one sample count of the whole stream with the sum of its groups | Scans every block of the stream again and can exceed the source's query limits; the series lists need the index only |
+| Compare the series lists of the stream and of its groups before each publication | The list of a shard uses the shard's own selector; new series of the same day make the lists differ; `-search.maxSeries` and the 5-second limit of the labels API apply |
+| Compare one sample count of the whole tenant with the sum of its groups | Scans every block again and exceeds the source's query limits |
+| Larger groups that hold encoded blocks and compare the raw response as a stream | Not rejected. It could give several times fewer groups and packs, and also a larger limit for a shard. Item 1 should measure it, including the load on the source |
 | A filtering proxy in front of the source | The archiver cannot see what the proxy leaves out |
 | Read vmstorage backups ([ADR 0030](0030-bootstrap-from-vmstorage-backups.md)) | Useful to move the load off Hot, but the restored cluster is read through the same limits |
 
@@ -219,27 +301,25 @@ checks the model before the code changes.
 
 | Property | Statement | Planned check |
 | --- | --- | --- |
-| Partition | For every tree and every valid shard set, each series is in exactly one leaf and one shard | Lean proof; differential test against stock VM |
+| Partition | For every tree, each series is in exactly one leaf, given complementary selectors | Lean proof |
+| Complementary selectors | Stock VictoriaMetrics returns each series for exactly one of a prefix selector and its negation | Assumption; differential test against stock VM, audit command |
 | Group completeness | A window is published only with the packs of every leaf of one tree | `specs/lifecycle.qnt`, with a variant and a mutant that omit a group |
+| No gap during the allowance | A range that Cold does not have yet and that is not required is still in Hot | Lean proof in `spec/lean` |
 | One attempt for each stream | Concurrent workers keep the publication, ledger and lease properties | `specs/lifecycle.qnt` with two streams, and `spec/VmtierPublication.tla` |
 | Safe selection | A pack or shard that is left out holds no series that the query matches | Lean proof or Quint model of the decision; differential test |
 
-The Lean statement assumes that VictoriaMetrics evaluates a literal prefix
-expression and its negation as complements. That assumption goes into the
-registry. The stock-VM test and the comparison of the series lists check it.
-
 ## Work items
 
-In order. Each one is useful without the next.
+In order. Items 1 and 2 are useful alone. The target needs items 1 to 7.
 
 | # | Change | Effect | Contracts touched |
 | --- | --- | --- | --- |
-| 1 | Clip on arrival; separate limits for rows read and rows retained | For the target's sample rate, about 1,000 series for each 24-hour window, or 25,000 for one hour, instead of about 305 (derived) | Meaning of the sample limit, preflight fields |
-| 2 | Decision tree and prefix predicates, with the proof and the stock-VM test | None alone | None |
-| 3 | Groups inside a window, split on overflow | A stream is limited by time and by 1,024 packs | Metrics, preflight |
-| 4 | Shards as sources, and a command that proposes a balanced set | Restart point and unit of parallel work | Configuration, catalog contract |
+| 1 | Clip on arrival; separate limits for rows read and rows retained; raw size checked before upload | For the target's sample rate, about 1,000 series for each 24-hour window, or 23,000 for one hour, instead of about 305 (derived) | Meaning of the sample limit, preflight fields |
+| 2 | Publication allowance | Queries keep working while a window is archived | Timing contract, configuration, readiness |
+| 3 | Decision trees and groups inside a window, with the proof, the stock-VM test and the audit | A stream is limited by time and by 1,024 packs | Metrics, preflight, commands |
+| 4 | Shards in the contract, and a command that proposes a tree and checks the source's limits | Restart point and unit of parallel work | Configuration, catalog contract |
 | 5 | Concurrent workers | Throughput | Configuration, metrics |
-| 6 | Selection by shard and by the name range of a pack | Queries of one metric over long ranges | Catalog schemas, upgrade |
+| 6 | Selection by shard and by the name range of a pack | Queries of one metric read few indexes | Catalog schemas, upgrade |
 | 7 | Smaller normalized blocks | Short queries over long windows | ADR 0021 |
 | 8 | Qualification | Evidence | Limits documentation |
 
@@ -250,7 +330,7 @@ the real series must show:
 
 - exact results against a stock cluster with the full history;
 - archiving at twice the ingestion rate of that part, with the number of
-  workers, the memory, and the added load on the storage nodes recorded for 6
+  groups and workers, the memory, and the added load on the storage nodes recorded for 6
   and 24 hours;
 - recovery after the archiver is killed in the middle of a window;
 - the index bytes and latency of the dashboards' real queries over 1 hour, 1
@@ -269,8 +349,8 @@ needs its own decision.
   chosen once, before `catalog init`.
 - A sharded tenant has as many streams as shards, in the catalog, in the
   metrics with a source label, and in compaction.
-- The tenant's coverage advances at the speed of its slowest shard. A metric
-  name is never divided between shards, so a very large metric sets a lower
-  bound on the time of a window.
+- The tenant's coverage advances at the speed of its slowest shard.
+- Hot retention grows by `G`, and the flags of the source (`-search.maxQueryLen`,
+  the series and duration limits) become part of the deployment requirements.
 - Deduplication stays at 1 ms. Archiving a source that uses a longer interval
   is outside this decision.
