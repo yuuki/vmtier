@@ -35,6 +35,7 @@ with `make test-tla`.
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
+| [`groups.qnt`](groups.qnt) | `buildVerifiedPacks`, `groupedWindow` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
 | [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
@@ -67,6 +68,14 @@ the blocks delivered and whether the `AfterFunc` is armed. Steps: reserve, the
 backend returning, the `AfterFunc` callback, `NextBlock`, the server's answer
 after the last `NextBlock`, a failed write, `MustClose`, the request deadline,
 the end of the RPC context and the next request.
+
+**groups.** State: the leaves of the tree of the stream, the groups of the
+attempt that are left, the packs of the verified groups, the group that is being
+exported with the packs that it emitted, and the packs of the published window.
+A pack is the set of series that it holds. Steps: starting a group, a pack of
+the export, the verification of the group, a split of the group into any two
+nonempty parts, the end of the attempt with or without the loss of the tree, and
+the publication. One worker builds a window, so nothing runs concurrently.
 
 **lifecycle.** State: the catalog (generation, coverage, retained start,
 published windows and compacted spans, each with the late samples that it
@@ -196,6 +205,8 @@ future edit of the model, not of the code.
 | sharedread | `WaitersCounted`, `OneFlightPerKey`, `FlightsBounded` | The waiter count is exact; misses of one key share one flight; backend reads, abandoned ones included, stay within `maxSharedReads`. |
 | sharedread | `CacheVerified`, `ReturnedDataVerified` | The cache and every returned byte string are verified. |
 | admission | `UsedMatchesReservations`, `UsedWithinLimit` | The pool counts exactly the reservations held and never exceeds its limit. |
+| groups | `EverySeriesPublishedOnce` | A published window has every series, and each in one pack only. |
+| groups | `TreeDividesSeries`, `AttemptAccountsForEverySeries` | The groups divide the series after every split; the kept packs and the groups that are left have every series once. |
 | admission | `FinishedReleased` | A refused, failed or closed request holds no reservation. |
 | admission | `NoTruncatedSuccess` | Every response the client accepts as complete carries every block. |
 | admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
@@ -261,6 +272,7 @@ retirement order control. See the CI logs for the current state counts.
 | `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 19,944,289 distinct states, no violation |
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
+| `groups_impl` `Safety` | pass | no violation | not run | 1,380 distinct states, no violation |
 | `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
 | `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |
@@ -274,9 +286,9 @@ retirement order control. See the CI logs for the current state counts.
 | `coldread_damaged_catalog` the five query properties (all of `Safety` that is about a query) | pass | no violation | not run | 3,738,232 distinct states, no violation |
 | `coldread_damaged_catalog_streams` the same | pass | no violation | not run | 1,354,480 distinct states, no violation |
 | `coldread_damaged_catalog_unchecked` `PlanComplete`, `SuccessFresh` | violation | | | counterexamples (753 and 2,356 distinct states): the query succeeds without the lost window |
-| 21 variants that remove a mechanism (22 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
+| 25 variants that remove a mechanism (26 checks) | violation | | 3 of them also found by Apalache | each property catches its variant |
 | `admission_client_ignores_cancel` `NoTruncatedSuccess` | violation | | | counterexample: the client's own check is needed |
-| 30 witnesses | reachable | | | each situation is reachable |
+| 32 witnesses | reachable | | | each situation is reachable |
 
 Apalache's bounded checks are shallow, and some do not reach the situation
 their property is about: deleting a retired object takes at least 10 steps

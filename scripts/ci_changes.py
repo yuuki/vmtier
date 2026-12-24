@@ -38,6 +38,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 # specs/checks.json.
 QUINT_SHARDS = {
     "admission.qnt": 1,
+    "groups.qnt": 1,
     "s3budget.qnt": 1,
     "sharedread.qnt": 1,
     "lifecycle.qnt": 4,
