@@ -73,7 +73,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [parallel CI](adr/0028-parallel-ci.md),
   [the TLA+ model stays next to the life-cycle model](adr/0029-tla-model-stays.md),
   [complete coverage of a selection](adr/0037-selection-requires-complete-coverage.md),
-  [backups and superseded objects](adr/0038-backups-and-superseded-objects.md).
+  [backups and superseded objects](adr/0038-backups-and-superseded-objects.md),
+  [streams with millions of series](adr/0039-archive-streams-with-millions-of-series.md) (proposed).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
