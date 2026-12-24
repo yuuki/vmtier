@@ -179,11 +179,11 @@ var metricFamilies = map[string]metricFamily{
 	// Coverage and readiness (serve.go).
 	"vmtier_stream_coverage_end_ms":            {gauge, "End of the contiguous coverage in milliseconds, by tenant and source."},
 	"vmtier_stream_coverage_start_ms":          {gauge, "Start of the retained coverage in milliseconds, by tenant and source."},
-	"vmtier_stream_archive_lag_seconds":        {gauge, "Time from the coverage end to the required archive boundary, by tenant and source."},
+	"vmtier_stream_archive_lag_seconds":        {gauge, "Time from the coverage end to the end of the newest eligible window, by tenant and source."},
 	"vmtier_stream_retention_headroom_seconds": {gauge, "Coverage end plus Hot retention minus now, by tenant and source."},
 	"vmtier_catalog_retired_windows":           {gauge, "Base windows retired over the lifetime of the catalog."},
 	"vmtier_coverage_end_ms":                   {gauge, "End of the contiguous coverage of all sources in milliseconds, by tenant."},
-	"vmtier_archive_lag_seconds":               {gauge, "Time from the coverage end to the required archive boundary, by tenant."},
+	"vmtier_archive_lag_seconds":               {gauge, "Time from the coverage end to the end of the newest eligible window, by tenant."},
 	"vmtier_retention_headroom_seconds":        {gauge, "Coverage end plus Hot retention minus now, by tenant."},
 	"vmtier_catalog_generation":                {gauge, "Persisted generation of the catalog."},
 	"vmtier_ready":                             {gauge, "1 when the catalog answers and every tenant has the required coverage, else 0."},

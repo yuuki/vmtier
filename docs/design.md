@@ -140,8 +140,10 @@ retention, `w` window width, and `s` the safety margin:
 
 ```text
 H > L >= 0
-R > H + s + w
+G >= 0
+R > H + G + s + w
 eligible_end(now) = floor((now - H) / w) * w
+required_end(now) = floor((now - H - G) / w) * w
 headroom(now, coverage_end) = coverage_end + R - now
 ```
 
@@ -153,7 +155,7 @@ vmtier; vmtier neither deletes Hot data nor changes Hot retention.
 [`spec/lean/VmtierTiming.lean`](../spec/README.md#the-timing-contract-in-lean)
 proves that these checks leave every window archivable for `R - H - s - w`
 milliseconds. Under the stated ingress and Hot assumptions, samples are
-searchable before export and retained throughout it. For queries, `R ≥ H + w`
+searchable before export and retained throughout it. For queries, `R ≥ H + G + w`
 alone prevents a retention gap at the coverage end. A sample on the Hot
 side must also have become searchable by query time. A successful write
 can still be awaiting visibility at that point (ADR 0010). Cold coverage

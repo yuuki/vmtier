@@ -139,7 +139,7 @@ The gateway exposes `/health`, `/serving`, `/ready`, and `/metrics`. `/serving` 
 | --- | --- |
 | `vmtier_ready` | Result of catalog and coverage checks. |
 | `vmtier_coverage_end_ms{tenant=...}` | Contiguous coverage end across all configured sources. |
-| `vmtier_archive_lag_seconds{tenant=...}` | Difference from the currently required archive boundary. |
+| `vmtier_archive_lag_seconds{tenant=...}` | Difference from the end of the newest window that is eligible for archiving. `publication_allowance` does not reduce it. |
 | `vmtier_retention_headroom_seconds{tenant=...}` | `coverage_end + R - now`, using configured retention rather than an automatically read VM setting. |
 | `vmtier_query_requests_total`, `vmtier_query_errors_total`, `vmtier_blocks_total` | Gateway requests, errors, and returned blocks; metadata uses the same read path. |
 | `vmtier_object_get_requests_total`, `vmtier_object_range_requests_total`, `vmtier_object_download_bytes_total`, `vmtier_object_put_requests_total` | Per-process object-store I/O (single-object `PutObject` requests are counted separately from multipart part PUTs). |

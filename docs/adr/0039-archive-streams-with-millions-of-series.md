@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, except for item 1, which is implemented. The [work items](#work-items) are
+Proposed, except for items 1 and 2, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -161,7 +161,7 @@ A publication allowance `G` separates the two:
 Until `G` has passed, Hot answers for a window that is not published, which the
 retention inequality guarantees. `G` must hold the time to archive one window of
 all shards plus the outage of the archiver during which queries must not fail.
-The default is zero, which is today's behavior. `spec/lean` proves the new
+The setting is `publication_allowance`. The default is zero, the earlier behavior. `spec/lean` proves the new
 inequality before the code changes.
 
 `G` does not give the archiver more time before data is lost. A window must be
@@ -174,7 +174,9 @@ The allowance must not hide an outage, which is why
 [ADR 0009](0009-load-balancer-check.md) refused a grace period for `/ready`.
 Readiness and queries use the required end. The lag metrics use the eligible end
 and therefore show a late window at once, and operators must alert on them and
-on the existing `vmtier_retention_headroom_seconds`. Item 2 amends ADR 0009.
+on the existing `vmtier_retention_headroom_seconds`. This amends ADR 0009. The
+allowance is not part of the catalog contract: it only delays when a process
+requires a window, so it can change at a restart, and replicas may differ.
 
 ### 3. Split a window into groups of series
 

@@ -311,6 +311,22 @@ func TestServingCheckIgnoresArchiveLag(t *testing.T) {
 	if got := status("/serving"); got != http.StatusOK {
 		t.Fatalf("/serving with missing coverage: status %d", got)
 	}
+	// The publication allowance makes the process ready while Hot answers for
+	// the missing windows, and must not hide the lag from monitoring.
+	allowance := reader.Allowance
+	reader.Allowance = time.Since(time.UnixMilli(c.CoverageStart)).Truncate(time.Millisecond)
+	if got := status("/ready"); got != http.StatusOK {
+		t.Fatalf("/ready during the allowance: status %d, body %q", got, body)
+	}
+	if got := status("/metrics"); got != http.StatusOK || !strings.Contains(body, "\nvmtier_ready 1") {
+		t.Fatalf("metrics during the allowance: status %d\n%s", got, body)
+	}
+	for _, zero := range []string{`vmtier_archive_lag_seconds{tenant="1:2"} 0.000`, `vmtier_stream_archive_lag_seconds{tenant="1:2",source="hot"} 0.000`} {
+		if strings.Contains(body, zero) || !strings.Contains(body, strings.TrimSuffix(zero, "0.000")) {
+			t.Fatalf("the allowance hides the archive lag:\n%s", body)
+		}
+	}
+	reader.Allowance = allowance
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

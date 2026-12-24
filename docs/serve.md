@@ -91,6 +91,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `tenants` | 1–100 unique account/project IDs, for example `"1:2"`. |
 | `sources` | 1–100 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries. Each URL is a Hot-only vmselect base URL covering all shards for that source. Requests go directly to it: vmtier follows no redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY` for sources. IDs use the catalog ID character rules. |
 | `archive_age`, `lateness`, `hot_retention`, `safety_margin`, `window` | Required timing policy: `H > L >= 0`, positive safety margin and window, and `R > H + safety_margin + window`. Set retention to match the actual Hot deployment. |
+| `publication_allowance` | Optional duration, default `0s`: how long after a window becomes eligible queries and `/ready` may do without it, because Hot still answers for it. Requires `R > H + publication_allowance + safety_margin + window`. See [publication allowance](#publication-allowance). |
 | `coverage_start_ms` | Required positive epoch milliseconds, divisible by the window width in milliseconds. Choose the earliest complete window still available from Hot; history before it is outside the coverage guarantee. |
 | `lateness_enforced` | Must be `true` only after every ingestion path enforces `lateness`: Hot serves each accepted sample within `lateness` of its timestamp, on this host's clock, which includes Hot's delay between accepting and serving a write ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)). This is an operator assertion, not an ingestion control. |
 | `cache_bytes` | Immutable raw index/block LRU cache allowance in bytes, including key/bookkeeping charges; omitted or zero disables retention. Maximum 256 MiB. Parsed indexes and shared-read buffers have separate accounting. |
@@ -117,7 +118,7 @@ source URL must also stay fixed, although the gateway cannot detect a topology
 change.
 
 Cache/query budgets, `max_pack_blocks`, `archive_normalization`, `archive_index_encoding`, scheduling intervals, S3 limits, and S3 multipart thresholds can
-change on restart. `hot_retention` and `safety_margin` are validated runtime
+change on restart. `hot_retention`, `safety_margin` and `publication_allowance` are validated runtime
 settings rather than persisted contract fields; changes must still reflect the
 real Hot policy and leave enough time to archive and recover.
 
@@ -281,6 +282,30 @@ see [ADR 0007](adr/0007-cold-retention.md) for the design and its consequences.
 The time contract is unchanged: `H > L >= 0` and
 `R > H + safety_margin + window`. H, L, window, coverage start, tenants, sources,
 and blob location are fixed. Retention is checked before work and before commit.
+
+## Publication allowance
+
+A window becomes eligible for archiving when its end is older than
+`archive_age`. Without an allowance, queries require it in Cold from the same
+moment, so every query that reaches the window fails, and `/ready` with it, until
+the window is published. That is short for a small window, but not for a window
+that takes minutes or hours to archive.
+
+With `publication_allowance` queries require the window only that much later. Until
+then Hot answers for it. Set it to the time that the archiver needs for one window
+of all streams, plus the outage during which queries must not fail. Hot has to keep
+data longer for it: `R > H + publication_allowance + safety_margin + window`.
+
+- **It does not give the archiver more time.** A window must be published within
+  `R - H - safety_margin - window` after it becomes eligible. After that Hot no
+  longer holds it safely and the coverage of the stream stops for good. Choose `R`
+  above the minimum, so that an operator can act after queries begin to fail.
+- **Alert on lag, not only on `/ready`.** `vmtier_stream_archive_lag_seconds` counts
+  from the moment a window is eligible, also while the allowance keeps `/ready`
+  successful.
+- It is not part of the catalog contract. It can change at a restart, and gateways
+  of one catalog may have different values. A release without this setting rejects
+  the key, so remove it before a downgrade.
 
 ## Window compaction
 
@@ -459,7 +484,7 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_archive_source_samples_total`, `vmtier_archive_stored_samples_total` | Rows that the source exported for the committed windows, and rows that their packs hold. The ratio is the amplification that [normalization](archive-packs.md#normalized-windows) removed; with `archive_normalization: "off"` the stored rows are the exported rows of every block that reaches into its window |
 | `vmtier_archive_normalized_windows_total`, `vmtier_archive_normalization_fallbacks_total` | Windows committed in the normalized form, and attempts in which the archiver [did not normalize](archive-packs.md#normalized-windows) a window and archived its exported blocks unchanged. The second counter counts each attempt, also one that fails afterwards and is retried |
 | `vmtier_archive_last_commit_timestamp_seconds` | Last commit observed by this process; zero before one occurs |
-| `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source |
+| `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source. Lag counts from the newest eligible window, without `publication_allowance` |
 | `vmtier_catalog_generation` | Current persisted generation |
 | `vmtier_ready` | Catalog/required coverage readiness, 1 or 0 |
 | `vmtier_s3_attempts_total`, `vmtier_s3_waited_requests_total`, `vmtier_s3_wait_seconds_total` | Budget admissions and queue/pacing waits |
