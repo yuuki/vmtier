@@ -95,7 +95,8 @@ blocks unchanged. It decides that after the export has ended and before it
 uploads anything for the window. The cases are: a series would need more
 normalized blocks than it has exported blocks; a value has no lossless
 encoding; or the normalized blocks do not fit the pack bounds below or the
-input limit. The archiver then exports the window again.
+input limit. The archiver then exports the window again, unless its export
+exceeds the limits of the exported form: such a window fails.
 `vmtier_archive_normalization_fallbacks_total` counts each such attempt and
 the log names the window. [Window compaction](serve.md#window-compaction)
 produces the normalized form from windows of either form.
@@ -108,7 +109,9 @@ Normalization has these costs:
   exported blocks of one series at a time by its normalized blocks, and
   retains those until the whole window is known to fit. While a series is
   deduplicated, it needs 40 bytes for each of its rows inside the window.
-  `vmtier_archive_normalizer_peak_bytes` reports the peak.
+  `vmtier_archive_normalizer_peak_bytes` reports the peak. The input limit counts
+  encoded bytes, not the heap: a window with several hundred thousand series
+  of a few samples can need several times as much.
 - A normalized window is uploaded only after its export has ended. The
   exported form can upload a pack while the export still runs.
 - Building a window costs about twice the CPU time of the exported form.
@@ -146,8 +149,22 @@ other bounds depend on the stored form:
 VictoriaMetrics exports whole blocks of up to 8,192 rows from every replica, so
 most rows of an export can lie outside the window. They cost time and no memory in
 the normalized form. The raw response has 25 to 29 bytes for a typical sample, so
-its limit is usually reached first, at about 4.6 million samples. An attempt
+its limit is usually reached first, at about 4.6 million samples. Each series needs
+at least one block, for which the normalizer counts 192 bytes, so a normalized
+window has at most about 699,000 series. An attempt
 exceeding any bound fails without advancing coverage.
+
+**A window that can be archived is not always useful at that size:**
+
+- The reader charges 32 bytes for each row of every block that a query touches,
+  and a block can span the whole window. With the default `max_query_bytes` of 128
+  MiB, one query of a 24-hour window with a sample every 15 seconds reads fewer
+  than about 700 series, also when it asks for one hour. `vmtier preflight`
+  reports the charge as `full_window_query_bytes`.
+- [Manual backfill](operations.md#manual-backfill) refuses a window with more than
+  about 2.5 million samples.
+- [Window compaction](serve.md#window-compaction) skips two neighboring
+  windows that together hold more than five million stored rows.
 
 The pipeline retains one pack under construction/upload/read-back and a bounded
 expected-sample map for the whole window. For a normalized window the map holds

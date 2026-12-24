@@ -143,12 +143,14 @@ places every block in a dry run before it emits the first pack. It returns
 - any other step of the normalization fails after the complete read.
 
 The archiver then exports the window again and archives its exported blocks
-unchanged. Nothing was uploaded for the normalized form, so the window leaves
+unchanged. The exported form counts the whole export, so a window whose export
+exceeds those limits fails at this point, without a second export and without an
+upload. Nothing was uploaded for the normalized form, so the window leaves
 no unreferenced object. Each such attempt is counted in
 `vmtier_archive_normalization_fallbacks_total` and logged as a warning. Both
 exports run inside the same attempt deadline (`service.archive_timeout`).
 Coverage of the stream is not blocked by a window that only the normalized
-form cannot hold, and a published normalized series never has more rows or
+form cannot hold, as long as the exported form can hold it, and a published normalized series never has more rows or
 more blocks than its exported form.
 
 Every other failure fails the attempt as before: a truncated export, an input,
@@ -195,8 +197,13 @@ from the oracle.
   export: it stores complete blocks. A window above them that cannot be
   normalized fails.
 - The smallest possible size of the raw verification response is computed from
-  the deduplicated samples before the first pack is emitted. A window that
-  exceeds its 128 MiB limit uploads nothing.
+  the deduplicated samples before the first pack is emitted. When that size
+  exceeds the 128 MiB limit, nothing is uploaded. A response that is only slightly
+  larger than its computed size can still exceed the limit; the verification then
+  refuses the window after its uploads.
+- Every series needs a normalized block of at least 192 accounted bytes. As soon
+  as the number of series shows that the blocks cannot fit the input limit (about
+  699,000 series), the normalizer drops what it retained and only counts the rest.
 - The normalizer retains the clipped blocks until the export ends, at most the
   native input limit. It then replaces the
   exported blocks of one series at a time by its normalized blocks, which it
@@ -282,7 +289,8 @@ full-history stock cluster.
   [upgrade procedure](../compatibility.md#codec-and-upgrades) therefore
   compares the function before the pin moves.
 - Operators can return to the exported form with
-  `"archive_normalization": "off"` at any restart, without a migration.
+  `"archive_normalization": "off"` at any restart, without a migration, if their
+  windows fit the limits of the exported form.
 
 ## Upgrade and rollback
 
@@ -291,7 +299,10 @@ full-history stock cluster.
   touched. Watch `vmtier_archive_normalization_fallbacks_total` and the
   resident memory of the archiver during the first passes.
 - **Return to the exported form.** Set `"archive_normalization": "off"` and
-  restart. Windows that were already normalized stay normalized and readable.
+  restart. Windows that were already normalized stay normalized and readable. New
+  windows must fit the limits of the exported form, which count the whole export;
+  otherwise coverage stops. Run `vmtier preflight` with that setting first. The
+  same holds for a downgrade.
 - **Downgrade.** A release without this change rejects the unknown key
   `archive_normalization`, so remove the key first. With the same
   VictoriaMetrics pin it reads normalized windows without a migration and

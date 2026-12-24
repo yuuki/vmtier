@@ -336,6 +336,9 @@ compaction, before the superseded objects are deleted, and keep
 `service.orphan_gc_min_age` longer than the age of the oldest backup that may be
 restored; see [backups, compaction, and backfill](operations.md#backups-compaction-and-backfill).
 
+Two neighboring windows that together hold more than five million stored rows are
+not merged; the pass logs a warning and leaves them as they are.
+
 Cold retention retires a compacted span only once its entire interval ends at or
 before the retention boundary.
 vmtier does not enforce ingestion lateness or shorten Hot retention. Expired source

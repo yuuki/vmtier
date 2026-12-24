@@ -167,7 +167,7 @@ redirecting relative object keys. Endpoint aliases are not auto-detected.
 
 The SQLite writer, catalog, and reader support multiple packs without changing
 `w`. [Pack rotation](archive-packs.md) preserves one logical window; it cannot
-bypass the whole-window native-input, physical-sample, pack-count, or time bounds.
+bypass the whole-window input, sample, pack-count, or time bounds.
 Increasing archive age or allowed lateness in place remains rejected. Tenants and
 sources can be added with an explicit command ([ADR 0008](adr/0008-adding-streams.md));
 resharding sources or changing the rest of the fixed contract needs a future migration.
@@ -299,8 +299,9 @@ For one tenant/source/window:
    logical window; splitting does not create additional coverage.
 3. Collect the bounded expected sample map across all packs. Deduplicate across
    pack boundaries with the pinned VM semantics and the same conflict/stale handling
-   as the MVP. Count physical samples before dedup so replicas and repeated blocks
-   cannot bypass the memory cap.
+   as the MVP. In the exported form, count physical samples before dedup so replicas
+   and repeated blocks cannot bypass the memory cap; the normalized form counts the
+   deduplicated samples that it retains.
 4. Compare against the independent raw JSON matrix and supporting count/stale
    queries. Parse incrementally instead of retaining the whole document and its
    `RawMessage` values. Validate the entire success response, warnings, partial flag,

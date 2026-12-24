@@ -49,7 +49,14 @@ estimate. No coverage is published in either case.
   the verifier holds. For the exported form it equals `max_physical_samples`.
 - `raw_response_bytes` is the smallest size that the raw verification response of
   a normalized window can have. It is compared with `max_raw_response_bytes`
-  before any upload; it is zero for the exported form.
+  before any upload; it is zero for the exported form. The estimate is a lower
+  bound, so a response slightly above the limit is refused by the verification.
+- `full_window_query_bytes` is the work that the gateway charges for a query that
+  reads every sample of the window without a cache: index and payload bytes, 32
+  bytes for each stored sample, and the bookkeeping of the blocks. Compare it
+  with `max_query_bytes` (128 MiB by default). A larger window can be archived,
+  but one query cannot read all of it, and a query of one hour still pays for the
+  complete blocks that it touches.
 - `native_input_bytes` counts the native HTTP response consumed, including its
   framing. `physical_samples` counts accepted native rows before interval clipping
   or deduplication, including replicas and rows outside the requested interval.
