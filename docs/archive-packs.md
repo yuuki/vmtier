@@ -165,17 +165,27 @@ is published by one transaction after every group is verified.
 
 - A group is a set of prefixes of the metric name, or of another label if all
   series of the group have one name. The archiver chooses them from the series counts
-  in the index of the source (`/api/v1/status/tsdb` for the day on which the window
-  starts), so the source must answer that request. The counts decide only how the work is divided. A wrong
-  count costs time, and every series is in exactly one group whatever the counts are.
+  in the index of the source (`/api/v1/status/tsdb` for a day of the
+  window), so the source must answer that request. The counts decide only how the
+  work is divided: every series is in exactly one group whatever they are. A wrong
+  count costs time, or fails the window if it leaves no way to divide a group.
 - Each group has its own export, raw comparison and sample counts, its own fallback to
   the exported form, and at least one pack. A series that the source exports outside
   its group fails the window.
 - The process keeps the groups of a stream for the next window and for a retry. It
   begins with the whole window again after a restart, so the first window
   repeats the exports that exceed a bound. Groups are not merged again.
-- All groups of a window share `service.archive_timeout` and the 1,024 packs, and a
-  window has at most 1,024 groups. A retry exports every group again.
+- All groups of a window share `service.archive_timeout` (two minutes by default) and
+  the 1,024 packs, and a window has at most 1,024 groups. A much larger group is
+  first divided into parts of about 10,000 series, where each replica counts, even if
+  more would fit. So a window of several million series can reach 1,024 groups
+  before it reaches the other bounds, and usually needs a longer timeout before that.
+- A failed attempt leaves the packs of its verified groups as orphans, and a retry
+  exports and uploads every group again. The delay before the next attempt doubles
+  with each failure of a divided window, from `service.archive_interval` up to one
+  hour, and a commit resets it. Enable
+  [garbage collection](serve.md#garbage-collection) for such streams, and alert on
+  the archive lag.
 - A window fails if one series exceeds a bound, if its series differ only in label values that
   cannot be used, or if the source does not return its series counts. An
   error of the source that does not depend on the size, such as a timeout, never

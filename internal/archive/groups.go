@@ -78,6 +78,7 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	var done []seriesgroup.Group
 	for len(todo) > 0 {
 		group := todo[0]
+		total.exports++
 		if total.packs >= catalog.MaxPacksPerWindow {
 			// Larger groups may need fewer packs.
 			cfg.Groups.set(stream, nil)
@@ -85,7 +86,11 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 		}
 		build, err := buildGroup(ctx, cfg, source, tenant, group, start, end, catalog.MaxPacksPerWindow-total.packs, sink)
 		if err != nil {
-			parts, splitErr := splitTooLarge(ctx, cfg, source, tenant, group, start, err)
+			if errors.Is(err, pack.ErrPackLimit) {
+				// As above.
+				cfg.Groups.set(stream, nil)
+			}
+			parts, splitErr := splitTooLarge(ctx, cfg, source, tenant, group, start, end, err)
 			if splitErr != nil {
 				total.add(build)
 				return total, splitErr
@@ -126,14 +131,14 @@ func (b *windowBuild) add(group windowBuild) {
 // splitTooLarge returns the parts of a group whose build failed with err. It
 // returns an error if err is not a limit that depends on the number of series,
 // or if the group cannot be split.
-func splitTooLarge(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start int64, err error) ([]seriesgroup.Group, error) {
+func splitTooLarge(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, err error) ([]seriesgroup.Group, error) {
 	if !errors.Is(err, pack.ErrTooLarge) {
 		return nil, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	parts, splitErr := splitGroup(ctx, cfg, source, tenant, group, start)
+	parts, splitErr := splitGroup(ctx, cfg, source, tenant, group, start, end)
 	if splitErr != nil {
 		return nil, fmt.Errorf("%w; its series cannot be split: %w", err, splitErr)
 	}

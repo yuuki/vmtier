@@ -16,3 +16,7 @@ func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
 // TooLarge returns an error with this message that matches ErrTooLarge.
 func TooLarge(message string) error { return tooLargeError(message) }
+
+// ErrPackLimit reports that the packs of a window exceed their limit. Fewer
+// series in one export do not help, so it does not match ErrTooLarge.
+var ErrPackLimit = errors.New("archive window exceeds pack count limit")

@@ -182,6 +182,9 @@ eligible window per tenant/source, ordered by coverage end. Successful progress
 triggers another pass immediately, allowing catch-up without one fixed sleep per
 historical window. Once no progress is made, the worker waits `archive_interval`.
 Each failed stream also receives that retry cooldown while healthy streams advance.
+It doubles, up to one hour, each time that a window which is exported in several
+[groups of series](archive-packs.md#groups-of-series) fails again, because each
+attempt can upload many objects. A restart begins with `archive_interval` again.
 
 `archive_timeout` bounds the complete attempt for one stream/window, including
 source export, exact oracle comparison, upload/read-back, and publication. Its default

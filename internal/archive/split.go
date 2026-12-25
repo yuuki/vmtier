@@ -27,7 +27,7 @@ const (
 	// split. It is a first guess: the limits decide.
 	targetGroupSeries = 10000
 	// maxSplitLabels bounds the labels that are tried for one metric.
-	maxSplitLabels = 3
+	maxSplitLabels = 10
 	// maxSplitPrefixBytes ends the search for the prefixes of one node.
 	maxSplitPrefixBytes = 256
 )
@@ -45,15 +45,27 @@ type weighted struct {
 type indexCounts struct {
 	TotalSeries   int64      `json:"totalSeries"`
 	SeriesByName  []weighted `json:"seriesCountByMetricName"`
+	SeriesByLabel []weighted `json:"seriesCountByLabelName"`
 	SeriesByValue []weighted `json:"seriesCountByFocusLabelValue"`
 	ValuesByLabel []weighted `json:"labelValueCountByLabelName"`
 }
 
-// queryIndex asks the source for the series counts of a group on the day of
-// start. It reads no samples. The counts choose the groups and nothing else:
-// a wrong or partial answer costs time and not completeness.
-func queryIndex(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start int64, focusLabel string) (*indexCounts, error) {
-	q := url.Values{"date": {time.UnixMilli(start).UTC().Format(time.DateOnly)}, "topN": {fmt.Sprint(indexTopN)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
+// withLabel returns how many series have a label. A source with very many
+// labels can leave it out; then every series counts as one that has it.
+func (c *indexCounts) withLabel(name string) int64 {
+	for _, l := range c.SeriesByLabel {
+		if l.Name == name {
+			return l.Count
+		}
+	}
+	return c.TotalSeries
+}
+
+// queryIndex asks the source for the series counts of a group on one UTC day.
+// It reads no samples. The counts choose the groups and nothing else: a wrong
+// or partial answer can cost time or fail the window, and never loses a series.
+func queryIndex(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, day time.Time, focusLabel string) (*indexCounts, error) {
+	q := url.Values{"date": {day.Format(time.DateOnly)}, "topN": {fmt.Sprint(indexTopN)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	if len(group) > 0 {
 		// Without a selector the source does not collect the matching
 		// series first, which it refuses for very many.
@@ -89,19 +101,32 @@ func queryIndex(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 
 // splitGroup divides a group by the series counts in the index of the source:
 // by metric name, and by another label only if the group has one name. The
-// first keeps the names of a pack close together.
-func splitGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start int64) ([]seriesgroup.Group, error) {
-	counts, err := queryIndex(ctx, cfg, source, tenant, group, start, "")
+// first keeps the names of a pack close together. The index counts the series of
+// one day, so the later days of the window follow if the first does not divide
+// the group.
+func splitGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64) ([]seriesgroup.Group, error) {
+	for day := time.UnixMilli(start).UTC().Truncate(24 * time.Hour); day.UnixMilli() < end; day = day.AddDate(0, 0, 1) {
+		parts, err := splitGroupByDay(ctx, cfg, source, tenant, group, day)
+		if !errors.Is(err, errNoSplit) {
+			return parts, err
+		}
+	}
+	return nil, errNoSplit
+}
+
+func splitGroupByDay(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, day time.Time) ([]seriesgroup.Group, error) {
+	counts, err := queryIndex(ctx, cfg, source, tenant, group, day, "")
 	if err != nil {
 		return nil, fmt.Errorf("series counts of the source: %w", err)
 	}
-	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries); node != nil {
+	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries, counts.TotalSeries); node != nil {
 		return group.Divide(node)
 	}
-	// More values divide a metric more evenly.
+	// More values divide a metric more evenly. A label with one value divides
+	// it only if some series do not have the label.
 	labels := counts.ValuesByLabel
 	slices.SortStableFunc(labels, func(a, b weighted) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Name, b.Name))
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(counts.withLabel(a.Name), counts.withLabel(b.Name)), strings.Compare(a.Name, b.Name))
 	})
 	tried := 0
 	for _, label := range labels {
@@ -111,11 +136,11 @@ func splitGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 		if tried++; tried > maxSplitLabels {
 			break
 		}
-		values, err := queryIndex(ctx, cfg, source, tenant, group, start, label.Name)
+		values, err := queryIndex(ctx, cfg, source, tenant, group, day, label.Name)
 		if err != nil {
 			return nil, fmt.Errorf("series counts of the source by label: %w", err)
 		}
-		if node := divide(label.Name, values.SeriesByValue, values.TotalSeries); node != nil {
+		if node := divide(label.Name, values.SeriesByValue, values.withLabel(label.Name), values.TotalSeries); node != nil {
 			return group.Divide(node)
 		}
 	}
@@ -124,19 +149,29 @@ func splitGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 
 // divide returns a tree that divides series by the values of one label into
 // two parts at least, and into parts of about targetGroupSeries if there are
-// more. total counts the series with and without the label. It returns nil if
-// no allowed prefix divides the values.
-func divide(label string, values []weighted, total int64) *seriesgroup.Node {
+// more. labelled counts the series with the label, and total also those without
+// it. It returns nil if no allowed prefix divides the values.
+//
+// The source leaves values out of a long list, so labelled can exceed the sum
+// of the values. Nothing is known about the values that are left out: they can
+// all have the prefix of a listed one. They are taken to be spread like the
+// listed values, and each part has a listed value, or series without the label.
+// So no part has all series again.
+func divide(label string, values []weighted, labelled, total int64) *seriesgroup.Node {
 	values = slices.DeleteFunc(slices.Clone(values), func(v weighted) bool { return v.Name == "" || v.Count <= 0 })
 	sum := sumOf(values)
-	if total > sum {
-		// The series without the label, and those of values that the source
-		// left out of a long list.
-		values = append(values, weighted{Count: total - sum})
-		sum = total
+	if sum == 0 {
+		return nil
+	}
+	labelled = max(labelled, sum)
+	listed := float64(sum) / float64(labelled)
+	if total > labelled {
+		without := max(1, int64(float64(total-labelled)*listed))
+		values = append(values, weighted{Count: without})
+		sum += without
 	}
 	slices.SortFunc(values, func(a, b weighted) int { return strings.Compare(a.Name, b.Name) })
-	return divideSorted(label, values, min(targetGroupSeries, sum-1))
+	return divideSorted(label, values, min(max(1, int64(targetGroupSeries*listed)), sum-1))
 }
 
 func sumOf(values []weighted) int64 {

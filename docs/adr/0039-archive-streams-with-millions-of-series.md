@@ -224,7 +224,11 @@ comparison and count checks, with the limits above applied to the group.
   the series counts of the source's index
   (`/api/v1/status/tsdb` for the day, by name and then by one label), which reads
   no samples. The source caps that list at 1,000 names by default, so it is a
-  guess. A window whose source refuses the counts fails with both errors; the
+  guess. All names that it leaves out can share the prefix of the listed ones, so
+  a split must divide the listed names: a part that has only unlisted names can be
+  empty, and its sibling is then the same group again. The counts are of one day;
+  a group that the first day of the window does not divide is looked up on the later
+  ones. A window whose source refuses the counts fails with both errors; the
   request for the first split has no selector, because the source limits only the
   series that a selector matches.
 - A group is split when it exceeds a limit that depends on its size: samples,
@@ -240,8 +244,11 @@ comparison and count checks, with the limits above applied to the group.
   also in a failed attempt: small neighbors are merged again, and always before a
   window would exceed 1,024 packs. After a restart the indexes of the last published
   window give the sizes of the series and their names, from which the groups are
-  computed again; a shared pack does not record its groups. All of this is a hint: a wrong tree costs time, not
-  correctness.
+  computed again; a shared pack does not record its groups. All of this is a hint: a
+  wrong tree costs time or fails the window, and never makes a wrong one.
+- A failed attempt at a divided window leaves a pack for each verified group in the
+  object store. The delay before the next attempt therefore doubles with each such
+  failure of the stream, up to one hour.
 - The archiver evaluates the predicate of the group on every exported series,
   and rejects a series outside its group. As each series is in one group only,
   this also excludes a series in two groups.

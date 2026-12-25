@@ -111,7 +111,7 @@ func (p *packRotation) flush() error {
 		return nil
 	}
 	if p.packs >= p.maxPacks {
-		return errors.New("archive window exceeds pack count limit")
+		return ErrPackLimit
 	}
 	p.builder.idx.Size = p.builder.size
 	if p.dry {
@@ -181,7 +181,7 @@ func (p *packRotation) place(key string, labels map[string]string, name, payload
 		return err
 	}
 	if p.packs >= p.maxPacks {
-		return errors.New("archive window exceeds pack count limit")
+		return ErrPackLimit
 	}
 	added, err = p.builder.add(key, labels, name, payload, ref, p.limits)
 	if err != nil {

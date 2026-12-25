@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,14 @@ type groupSource struct {
 	scales func(labels map[string]string) bool
 	// export replaces the series of an export.
 	export func(matching []map[string]string) []map[string]string
+	// replicas is how often each block is exported: once at least.
+	replicas int
+	// wrongValue and wrongCount make an answer to a selector with this many
+	// series wrong in one of the ways that the checks must find.
+	wrongValue, wrongCount func(matching int) bool
+	// onDay tells whether a series is in the index of a day. The default
+	// index has all series, and only for the day of the window.
+	onDay func(date string, labels map[string]string) bool
 	// refuse answers a request with an error of the source.
 	refuse  func(path string, matching int) (status int, message string)
 	exports [][]map[string]string
@@ -112,10 +121,19 @@ func (s *groupSource) RoundTrip(r *http.Request) (*http.Response, error) {
 			matching = s.export(matching)
 		}
 		s.exports = append(s.exports, matching)
-		return respond(http.StatusOK, "VictoriaMetrics/native", s.native(matching))
+		value := int64(1)
+		if s.wrongValue != nil && s.wrongValue(len(matching)) {
+			value = 2
+		}
+		return respond(http.StatusOK, "VictoriaMetrics/native", s.native(matching, value))
 	case "status/tsdb":
 		s.index++
-		if q.Get("date") != "2023-11-14" {
+		if q.Get("deny_partial_response") != "1" {
+			return nil, errors.New("the index request accepts a partial answer")
+		}
+		if s.onDay != nil {
+			matching = slices.DeleteFunc(slices.Clone(matching), func(labels map[string]string) bool { return !s.onDay(q.Get("date"), labels) })
+		} else if q.Get("date") != "2023-11-14" {
 			return nil, fmt.Errorf("unexpected date %q", q.Get("date"))
 		}
 		return respond(http.StatusOK, "application/json", indexStatistics(matching, q.Get("focusLabel")))
@@ -125,7 +143,7 @@ func (s *groupSource) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("unexpected request %q", path)
 }
 
-func (s *groupSource) native(series []map[string]string) []byte {
+func (s *groupSource) native(series []map[string]string, value int64) []byte {
 	body := encoding.MarshalInt64(nil, groupStart)
 	body = encoding.MarshalInt64(body, groupEnd-1)
 	for _, labels := range series {
@@ -134,10 +152,14 @@ func (s *groupSource) native(series []map[string]string) []byte {
 		if s.scales != nil && s.scales(labels) {
 			blocks = []int16{0, 40}
 		}
+		step := len(blocks)
+		for range s.replicas - 1 {
+			blocks = append(blocks, blocks[:step]...)
+		}
 		for b, scale := range blocks {
 			var ts, values []int64
-			for i := b; i < s.samples; i += len(blocks) {
-				ts, values = append(ts, groupStart+int64(i)*1000), append(values, 1)
+			for i := b % step; i < s.samples; i += step {
+				ts, values = append(ts, groupStart+int64(i)*1000), append(values, value)
 			}
 			var block storage.Block
 			block.Init(&storage.TSID{}, ts, values, scale, 64)
@@ -168,7 +190,11 @@ func (s *groupSource) answer(function string, series []map[string]string) []byte
 			}
 			result = append(result, map[string]any{"metric": metric, "values": values})
 		case "count_over_time":
-			result = append(result, map[string]any{"metric": metric, "value": []any{0, fmt.Sprint(s.samples)}})
+			n := s.samples
+			if s.wrongCount != nil && s.wrongCount(len(series)) {
+				n++
+			}
+			result = append(result, map[string]any{"metric": metric, "value": []any{0, fmt.Sprint(n)}})
 		}
 	}
 	kind := "vector"
@@ -180,9 +206,11 @@ func (s *groupSource) answer(function string, series []map[string]string) []byte
 }
 
 // indexStatistics counts series as the pinned VM does: a series without a
-// metric name is in no name and not in the total.
+// metric name is in no name and not in the total. Each list has the 1,000
+// entries with the highest counts, and those that come first in the index
+// among equal ones.
 func indexStatistics(series []map[string]string, focus string) []byte {
-	names, values, byLabel := map[string]int{}, map[string]int{}, map[string]map[string]bool{}
+	names, values, withLabel, byLabel := map[string]int{}, map[string]int{}, map[string]int{}, map[string]map[string]bool{}
 	total := 0
 	for _, labels := range series {
 		if labels["__name__"] != "" {
@@ -197,6 +225,9 @@ func indexStatistics(series []map[string]string, focus string) []byte {
 				byLabel[k] = map[string]bool{}
 			}
 			byLabel[k][v] = true
+			if v != "" {
+				withLabel[k]++
+			}
 		}
 	}
 	entries := func(counts map[string]int) []weighted {
@@ -204,14 +235,17 @@ func indexStatistics(series []map[string]string, focus string) []byte {
 		for name, n := range counts {
 			out = append(out, weighted{name, int64(n)})
 		}
-		return out
+		slices.SortFunc(out, func(a, b weighted) int {
+			return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Name, b.Name))
+		})
+		return out[:min(indexTopN, len(out))]
 	}
 	labelValues := map[string]int{}
 	for k, v := range byLabel {
 		labelValues[k] = len(v)
 	}
 	body, _ := json.Marshal(map[string]any{"status": "success", "data": map[string]any{
-		"totalSeries": total, "seriesCountByMetricName": entries(names),
+		"totalSeries": total, "seriesCountByMetricName": entries(names), "seriesCountByLabelName": entries(withLabel),
 		"seriesCountByFocusLabelValue": entries(values), "labelValueCountByLabelName": entries(labelValues),
 	}})
 	return body
@@ -334,6 +368,7 @@ func TestPacksOfASplitGroupAreNotKept(t *testing.T) {
 		"cannot select more than -search.maxSamplesPerQuery=20 samples; possible solutions: ...",
 		"the response contains more than -search.maxResponseSeries=2 time series: 5 series",
 		"not enough memory for processing x, which returns 1 data points across 5 time series with 1 points in each time series according to -search.maxMemoryPerQuery=1; requested memory: 2 bytes",
+		"not enough memory for processing x; total available memory for concurrent requests: 1 bytes; requested memory: 2 bytes; possible solutions are: ...",
 	} {
 		source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 10}
 		source.refuse = func(path string, matching int) (int, string) {
@@ -358,7 +393,7 @@ func TestOtherFailuresDoNotSplit(t *testing.T) {
 	for name, message := range map[string]string{
 		"duration":    "timeout exceeded during query execution: 30 seconds; increase -search.maxQueryDuration",
 		"concurrency": "couldn't start executing the request in 10 seconds, since -search.maxConcurrentRequests=2 concurrent requests are executed",
-		"memory":      "not enough memory for processing x; total available memory for concurrent requests: 1 bytes",
+		"memory":      "not enough memory for processing x; total available memory for concurrent requests: 2 bytes; requested memory: 2 bytes; possible solutions are: ...",
 		"other":       "cannot fetch data",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -414,6 +449,200 @@ func TestGroupFallsBackAlone(t *testing.T) {
 	if again != 1 {
 		t.Fatalf("%d groups were exported again, want one: %v", again, source.exports)
 	}
+}
+
+// The source returns 1,000 values of a list. The others can all have the prefix
+// that the returned values share, so each split must divide the returned ones.
+func TestSplitOfMoreValuesThanTheSourceLists(t *testing.T) {
+	const n, limit = 3000, 1500
+	for name, labels := range map[string]func(i int) map[string]string{
+		"label": func(i int) map[string]string {
+			return map[string]string{"__name__": "x", "instance": fmt.Sprintf("10.0.%d.%d:9100", i/250, i%250), "job": "node"}
+		},
+		"label of some series": func(i int) map[string]string {
+			out := map[string]string{"__name__": "x", "id": fmt.Sprintf("pod-%05d", i)}
+			if i%2 == 0 {
+				out["pod"] = out["id"]
+				delete(out, "id")
+			}
+			return out
+		},
+		"metric name": func(i int) map[string]string { return map[string]string{"__name__": fmt.Sprintf("app_metric_%05d", i)} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{samples: 1}
+			for i := range n {
+				source.series = append(source.series, labels(i))
+			}
+			var k keptSeries
+			build, err := k.build(source.config(limit))
+			if err != nil {
+				t.Fatalf("%d exports: %.300v", len(source.exports), err)
+			}
+			k.requireEachOnce(t, source.series)
+			if build.groups > 8 || len(source.exports) > 2*build.groups {
+				t.Fatalf("%d exports for %d groups", len(source.exports), build.groups)
+			}
+			for i, export := range source.exports[1:] {
+				if len(export) == n {
+					t.Fatalf("export %d has all series again", i+1)
+				}
+			}
+		})
+	}
+}
+
+// Every limit that fewer series can stay within divides the window, for each
+// form of the packs.
+func TestEveryLimitOfTheSizeSplits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set      func(*Config)
+		scales   bool
+		replicas int
+	}{
+		"samples":                      {set: func(c *Config) { c.MaxSamples = 20 }},
+		"rows read":                    {set: func(c *Config) { c.PackLimits.MaxReadRows = 40 }},
+		"bytes read":                   {set: func(c *Config) { c.PackLimits.MaxInputBytes, c.PackLimits.MaxReadBytes = 300, 300 }},
+		"bytes inside the window":      {set: func(c *Config) { c.PackLimits.MaxInputBytes = 5000 }, replicas: 40},
+		"exported form, samples":       {set: func(c *Config) { c.Normalization, c.MaxSamples = NormalizeOff, 40 }},
+		"exported form, bytes":         {set: func(c *Config) { c.Normalization, c.PackLimits.MaxInputBytes = NormalizeOff, 300 }},
+		"limits of the exported form":  {set: func(c *Config) { c.MaxSamples = 60 }, scales: true},
+		"count response of the source": {set: func(c *Config) { c.HTTPClient.Transport = longCounts{c.HTTPClient.Transport.(*groupSource)} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{series: namedSeries("a", "b", "c", "d", "e", "f"), samples: 10, replicas: max(2, tc.replicas)}
+			source.scales = func(map[string]string) bool { return tc.scales }
+			cfg := source.config(1000)
+			tc.set(&cfg)
+			var k keptSeries
+			build, err := k.build(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.requireEachOnce(t, source.series)
+			if build.groups < 2 {
+				t.Fatalf("the window was not divided: %+v", build)
+			}
+			// The statistics are those of all groups together.
+			records := source.replicas * len(source.series)
+			if tc.scales {
+				records *= 2
+			}
+			if build.samples != 60 || build.stats.PhysicalSamples != 60*source.replicas || build.stats.Records != records || build.stats.NativeInputBytes < int64(len(source.native(source.series, 1))) {
+				t.Fatalf("%+v after %d exports", build, len(source.exports))
+			}
+		})
+	}
+	if !errors.Is(errRawResponseTooLarge, pack.ErrTooLarge) {
+		t.Fatal("a raw response that is too large does not divide the window")
+	}
+}
+
+// longCounts pads the count of more than two series above the size limit.
+type longCounts struct{ *groupSource }
+
+func (s longCounts) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.groupSource.RoundTrip(r)
+	if query := r.URL.Query().Get("query"); err == nil && strings.HasPrefix(query, "count_over_time") && len(s.matching(rollupArgument.FindStringSubmatch(query)[2])) > 2 {
+		resp.Body = io.NopCloser(io.MultiReader(resp.Body, strings.NewReader(strings.Repeat(" ", 16<<20))))
+	}
+	return resp, err
+}
+
+// The checks against the source run for each group of a divided window. A
+// failure names the property for `make test-mutation`.
+func TestEachGroupIsVerified(t *testing.T) {
+	divided := func(matching int) bool { return matching <= 2 }
+	for name, set := range map[string]func(*groupSource){
+		"value": func(s *groupSource) { s.wrongValue = divided },
+		"count": func(s *groupSource) { s.wrongCount = divided },
+		"missing series": func(s *groupSource) {
+			s.export = func(matching []map[string]string) []map[string]string {
+				if divided(len(matching)) {
+					return matching[1:]
+				}
+				return matching
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{series: namedSeries("a", "b", "c", "d"), samples: 10}
+			set(source)
+			var k keptSeries
+			if _, err := k.build(source.config(20)); !errors.Is(err, ErrVerificationMismatch) || len(k.kept) != 0 {
+				t.Fatalf("\n=== VERIFICATION FAILURE (series groups) ===\nproperty: S-GROUP-2 EverySeriesPublishedOnce\nkept %d series: %v", len(k.kept), err)
+			}
+		})
+	}
+}
+
+func TestFailedIndexRequestFailsTheWindow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"refused": {http.StatusServiceUnavailable, "down"},
+		"error":   {http.StatusOK, `{"status":"error","data":{"totalSeries":2,"seriesCountByMetricName":[{"name":"a","value":1},{"name":"b","value":1}]}}`},
+		"cut":     {http.StatusOK, `{"status":"success","data":{"totalSeries":2`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{series: namedSeries("a", "b"), samples: 10}
+			source.refuse = func(path string, _ int) (int, string) {
+				if path == "status/tsdb" {
+					return tc.status, tc.body
+				}
+				return 0, ""
+			}
+			var k keptSeries
+			if _, err := k.build(source.config(10)); err == nil || len(source.exports) != 1 || len(k.kept) != 0 {
+				t.Fatalf("%d exports: %v", len(source.exports), err)
+			}
+		})
+	}
+}
+
+// The index has the series of one day, and a window can touch several.
+func TestSplitUsesEachDayOfTheWindow(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 1}
+	var days []string
+	source.onDay = func(date string, labels map[string]string) bool {
+		if !slices.Contains(days, date) {
+			days = append(days, date)
+		}
+		return date == "2023-11-16" || labels["__name__"] == "a"
+	}
+	cfg := source.config(1)
+	split := func(end int64) ([]seriesgroup.Group, error) {
+		return splitGroup(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, nil, groupStart+1, end)
+	}
+	const day = int64(24 * time.Hour / time.Millisecond)
+	if _, err := split(groupStart + 2*day); !errors.Is(err, errNoSplit) || !slices.Equal(days, []string{"2023-11-14", "2023-11-15"}) {
+		t.Fatalf("asked for %v: %v", days, err)
+	}
+	if groups, err := split(groupStart + 2*day + 1); err != nil || len(groups) < 2 {
+		t.Fatalf("asked for %v: %v %v", days, groups, err)
+	}
+}
+
+// Series that differ only in having a label are divided by it, also after
+// other labels with one value.
+func TestSplitByALabelThatSomeSeriesHave(t *testing.T) {
+	source := &groupSource{samples: 10}
+	for i := range 2 {
+		labels := map[string]string{"__name__": "x"}
+		for j := range maxSplitLabels + 1 {
+			labels[fmt.Sprintf("a%02d", j)] = "same"
+		}
+		if i == 1 {
+			labels["zone"] = "z"
+		}
+		source.series = append(source.series, labels)
+	}
+	var k keptSeries
+	if _, err := k.build(source.config(10)); err != nil {
+		t.Fatal(err)
+	}
+	k.requireEachOnce(t, source.series)
 }
 
 func TestSeriesThatCannotBeSplitFailTheWindow(t *testing.T) {
@@ -507,9 +736,6 @@ func TestWindowWithTooManyGroupsOrPacksFails(t *testing.T) {
 			if tc.kept > 0 && len(k.kept) != tc.kept {
 				t.Fatalf("kept %d series", len(k.kept))
 			}
-			if tc.kept == maxWindowGroups-1 {
-				return
-			}
 			if again := cfg.Groups.get("0:0\x00hot"); len(again) != 1 || len(again[0]) != 0 {
 				t.Fatalf("the next attempt starts with %d groups", len(again))
 			}
@@ -536,11 +762,17 @@ func TestDivideRandomValues(t *testing.T) {
 				values = append(values, weighted{name.String(), 1 + rng.Int64N(int64(1)<<rng.IntN(18))})
 			}
 		}
-		total := sumOf(values)
+		// Some series have a value that the source does not list, and some
+		// do not have the label.
+		labelled := sumOf(values)
+		if rng.IntN(3) == 0 {
+			labelled += rng.Int64N(20000)
+		}
+		total := labelled
 		if rng.IntN(3) == 0 {
 			total += rng.Int64N(20000)
 		}
-		node := divide("l", values, total)
+		node := divide("l", values, labelled, total)
 		if node == nil {
 			// No prefix without the characters that a selector cannot have
 			// tells two values apart.
@@ -555,6 +787,9 @@ func TestDivideRandomValues(t *testing.T) {
 				}
 				prefixes[v.Name[:end]] = true
 			}
+			if total > labelled {
+				prefixes[""] = true
+			}
 			if len(prefixes) > 1 {
 				t.Fatalf("values %+v were not divided", values)
 			}
@@ -565,8 +800,8 @@ func TestDivideRandomValues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("values %+v: %v", values, err)
 		}
-		if total > sumOf(values) {
-			values = append(values, weighted{"", total - sumOf(values)})
+		if total > labelled {
+			values = append(values, weighted{"", total - labelled})
 		}
 		used := 0
 		for _, g := range groups {
@@ -589,7 +824,7 @@ func TestDivideManyNames(t *testing.T) {
 	for i := range 1000 {
 		values = append(values, weighted{fmt.Sprintf("%s_metric_%03d_total", []string{"cpu", "node", "go", "http"}[i%4], i), 1000})
 	}
-	node := divide("__name__", values, 1_000_000)
+	node := divide("__name__", values, 1_000_000, 1_000_000)
 	groups, err := node.Groups()
 	if err != nil {
 		t.Fatal(err)
@@ -651,5 +886,192 @@ func TestArchiverPublishesEveryGroup(t *testing.T) {
 	}
 	if !maps.Equal(seen, map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}) {
 		t.Fatalf("%spublished series %v", property, seen)
+	}
+}
+
+// archiveGroups archives the window of source in groups of two series.
+func archiveGroups(t *testing.T, source *groupSource) (*Archiver, Config) {
+	t.Helper()
+	cfg := baseConfig("http://source.invalid")
+	cfg.HTTPClient = &http.Client{Transport: source}
+	cfg.Window, cfg.CoverageStart, cfg.MaxSamples = time.Hour, groupStart, 2*source.samples
+	a, _ := newSQLiteArchiver(t, cfg)
+	return a, cfg
+}
+
+// The groups of a window are the first groups of the next one.
+func TestArchiverKeepsTheGroupsOfAStream(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d"), samples: 10}
+	down := true
+	source.refuse = func(path string, matching int) (int, string) {
+		if down && path == "query" && len(source.exports) == 3 {
+			return http.StatusServiceUnavailable, "down"
+		}
+		return 0, ""
+	}
+	a, cfg := archiveGroups(t, source)
+	now := time.UnixMilli(groupEnd).Add(cfg.Age)
+	if _, err := a.RunPass(context.Background(), now); err == nil || source.index != 1 {
+		t.Fatalf("%d index requests: %v", source.index, err)
+	}
+	down, source.exports = false, nil
+	result, err := a.RunPass(context.Background(), now.Add(time.Minute))
+	if err != nil || result.SeriesGroups != 2 || len(source.exports) != 2 || source.index != 1 {
+		t.Fatalf("%+v after %d exports and %d index requests: %v", result, len(source.exports), source.index, err)
+	}
+}
+
+// An attempt at a divided window leaves a pack for each verified group, so an
+// attempt that keeps failing is repeated less and less often.
+func TestFailingDividedWindowIsRetriedLessOften(t *testing.T) {
+	for name, tc := range map[string]struct {
+		series int
+		want   []time.Duration
+	}{
+		"divided": {4, []time.Duration{30, 60, 120, 240, 480, 960, 1920, 3600, 3600}},
+		"whole":   {2, []time.Duration{30, 30, 30}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{series: namedSeries([]string{"a", "b", "c", "d"}[:tc.series]...), samples: 10}
+			down := true
+			// The last series of the window cannot be verified.
+			source.wrongCount = func(int) bool { return down && len(source.exports) >= tc.series/2 }
+			a, cfg := archiveGroups(t, source)
+			now := time.UnixMilli(groupEnd).Add(cfg.Age)
+			attempt := func() bool {
+				source.exports = nil
+				if _, err := a.RunPass(context.Background(), now); (err != nil) != (len(source.exports) > 0 && down) {
+					t.Fatal(err)
+				}
+				return len(source.exports) > 0
+			}
+			if !attempt() {
+				t.Fatal("no first attempt")
+			}
+			for i, delay := range tc.want {
+				now = now.Add(delay*time.Second - time.Second)
+				if attempt() {
+					t.Fatalf("attempt %d came before %d s", i+2, delay)
+				}
+				if now = now.Add(2 * time.Second); !attempt() {
+					t.Fatalf("no attempt %d after %d s", i+2, delay)
+				}
+			}
+			down = false
+			now = now.Add(time.Hour + time.Second)
+			if !attempt() || len(a.costlyFailures) != 0 {
+				t.Fatalf("a commit did not reset the delay: %v", a.costlyFailures)
+			}
+		})
+	}
+}
+
+// A manual backfill adds the late samples of every group, and bounds the rows
+// of all groups together. The rows of a group that is split do not count.
+func TestBackfillOfADividedWindow(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 10}
+	a, cfg := archiveGroups(t, source)
+	now := time.UnixMilli(groupEnd).Add(cfg.Age)
+	if _, err := a.RunPass(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	source.samples = 12
+	cfg.MaxSamples = 1000
+	// At first the source refuses the export of the whole window, and then
+	// its verification, when the rows of the window are already counted.
+	refused := "export/native"
+	source.refuse = func(path string, matching int) (int, string) {
+		if path == refused && matching > 2 {
+			return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 2"
+		}
+		return 0, ""
+	}
+	b := &Backfiller{Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: "7:3", SourceID: "hot-a", Start: groupStart, End: groupEnd, now: func() time.Time { return now }}
+	b.MaxSamples = 5*10 + 5*12 - 1
+	if result, err := b.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "sample limit") {
+		t.Fatalf("%+v %v", result, err)
+	}
+	b.MaxSamples++
+	refused = "query"
+	result, err := b.Run(context.Background())
+	if err != nil || result.AddedSamples != 5*2 || result.AddedSeries != 0 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	rows, _ := coldRows(t, a, groupStart, groupEnd)
+	total := 0
+	for _, samples := range rows {
+		total += len(samples)
+	}
+	if total != 5*12 {
+		t.Fatalf("Cold has %d samples: %v", total, rows)
+	}
+}
+
+func TestPreflightOfADividedWindow(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d"), samples: 10}
+	cfg := baseConfig("http://source.invalid")
+	cfg.HTTPClient = &http.Client{Transport: source}
+	cfg.CoverageStart, cfg.StartMS, cfg.EndMS, cfg.MaxSamples = groupStart, groupStart, groupEnd, 20
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := Preflight(ctx, cfg, time.UnixMilli(groupEnd).Add(cfg.Age))
+	if err != nil || !out.Verified || out.SeriesGroups != 2 || len(out.Packs) != 2 || out.UniqueSeries != 4 || out.VerifiedSamples != 40 || out.PhysicalSamples != 40 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	// The raw response of the largest group counts, and not their sum.
+	one := *source
+	one.series = source.series[:2]
+	cfg.HTTPClient = &http.Client{Transport: &one}
+	whole, err := Preflight(ctx, cfg, time.UnixMilli(groupEnd).Add(cfg.Age))
+	if err != nil || whole.SeriesGroups != 1 || whole.RawResponseBytes != out.RawResponseBytes {
+		t.Fatalf("%d and %d bytes: %v", whole.RawResponseBytes, out.RawResponseBytes, err)
+	}
+}
+
+// The listed values stand for all values: the parts have the target size if the
+// others are spread like them.
+func TestDivideScalesTheListedValues(t *testing.T) {
+	var values []weighted
+	for i := range indexTopN {
+		values = append(values, weighted{fmt.Sprintf("pod-%05d", i), 1})
+	}
+	for _, total := range []int64{1_000_000, 2_000_000} {
+		groups, err := divide("pod", values, 1_000_000, total).Groups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(groups) < 100 || len(groups) > 250 {
+			t.Fatalf("%d groups of %d series", len(groups), total)
+		}
+	}
+}
+
+// The label with the most values divides one metric, or the next one if its
+// values have no prefix that a selector can use.
+func TestSplitChoosesALabel(t *testing.T) {
+	for id, want := range map[string]string{"host-%d": "id", "\ufffd%d": "zone"} {
+		source := &groupSource{samples: 1}
+		for i := range 8 {
+			source.series = append(source.series, map[string]string{"__name__": "x", "id": fmt.Sprintf(id, i), "zone": fmt.Sprint(i % 2)})
+		}
+		groups, err := splitGroup(context.Background(), source.config(1), Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, nil, groupStart, groupEnd)
+		if err != nil || len(groups) < 2 {
+			t.Fatalf("%v %v", groups, err)
+		}
+		if !strings.HasPrefix(groups[0].Selector(), `__name__!="",`+want) {
+			t.Errorf("divided by %s, want label %s", groups[0].Selector(), want)
+		}
+	}
+}
+
+// Parts of a group do not need fewer packs, so the pack limit never splits,
+// also if the exported form would exceed another limit.
+func TestPackLimitDoesNotSplit(t *testing.T) {
+	source := &groupSource{series: manyNames(maxWindowGroups + 1), samples: 1, replicas: 2}
+	cfg := source.config(maxWindowGroups + 1)
+	cfg.PackLimits.MaxBlocks = 1
+	var k keptSeries
+	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) || len(source.exports) != 1 || source.index != 0 {
+		t.Fatalf("%d exports and %d index requests: %v", len(source.exports), source.index, err)
 	}
 }

@@ -85,6 +85,9 @@ type windowBuild struct {
 	packs int
 	// groups counts the groups of series that the window was built from.
 	groups int
+	// exports counts the groups that were exported, also those that were
+	// split.
+	exports int
 }
 
 // buildGroup builds and verifies the packs of one group of the series of a
@@ -113,6 +116,10 @@ func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 	limits, limitsErr := pack.EffectiveLimits(cfg.PackLimits)
 	if limitsErr != nil {
 		return build, limitsErr
+	}
+	if errors.Is(err, pack.ErrPackLimit) && (build.stats.PhysicalSamples > cfg.MaxSamples || build.stats.NativeInputBytes > limits.MaxInputBytes) {
+		// Parts of the group would not need fewer packs.
+		return build, fmt.Errorf("the export also exceeds the limits of the exported form: %w", err)
 	}
 	if build.stats.PhysicalSamples > cfg.MaxSamples || build.stats.NativeInputBytes > limits.MaxInputBytes {
 		return build, fmt.Errorf("%w: the window is not normalizable, and its export of %d physical samples and %d bytes exceeds the limits of the exported form (%d and %d): %w", pack.ErrTooLarge, build.stats.PhysicalSamples, build.stats.NativeInputBytes, cfg.MaxSamples, limits.MaxInputBytes, err)

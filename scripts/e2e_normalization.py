@@ -407,6 +407,9 @@ class _NormalizationRunner:
         """Archive through a vmselect that refuses requests for more than a few series."""
         port = free_port()
         limits = [f'-search.{flag}={GROUP_SERIES}' for flag in ('maxUniqueTimeseries', 'maxExportSeries')]
+        # Its index statistics leave names and values out of each list, as they
+        # do by default for more than 1,000 of them.
+        limits.append('-search.maxTSDBStatusTopNSeries=3')
         start_select(self.procs, 'limited-select', port, self.hot.storage_read, flags=limits)
         try:
             raw_export(port, self.tenants[0], self.start, self.boundary - 1)

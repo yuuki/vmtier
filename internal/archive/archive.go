@@ -91,6 +91,8 @@ type Result struct {
 	// SeriesGroups counts the groups of series that the committed windows
 	// were built from: one for a window within the limits (ADR 0039).
 	SeriesGroups int `json:"series_groups"`
+	// exports counts the exports of the attempt at one window.
+	exports int
 }
 
 // Validate checks the declared operational contract. LatenessEnforced is an
@@ -275,7 +277,7 @@ func request(ctx context.Context, c Config, address string) (*http.Response, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		if message, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && sourceSizeLimit.Match(message) {
+		if message, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && exceedsSourceSize(message) {
 			return nil, pack.TooLarge(fmt.Sprintf("source HTTP status %d: the request exceeds a size limit of the source", resp.StatusCode))
 		}
 		return nil, fmt.Errorf("source HTTP status %d", resp.StatusCode)
@@ -291,6 +293,26 @@ var sourceSizeLimit = regexp.MustCompile(`the number of matching timeseries exce
 	`cannot select more than -search\.maxSamplesPerQuery=|` +
 	`the response contains more than -search\.maxResponseSeries=|` +
 	`according to -search\.maxMemoryPerQuery=`)
+
+// sourceMemoryLimit finds the refusal of a query for the memory that all
+// concurrent queries of the source share.
+var sourceMemoryLimit = regexp.MustCompile(`total available memory for concurrent requests: ([0-9]+) bytes; requested memory: ([0-9]+) bytes`)
+
+// exceedsSourceSize reports whether the source refused a request for its size.
+// A query that needs more than all shared memory fails also without any load;
+// one that needs less can succeed later.
+func exceedsSourceSize(message []byte) bool {
+	if sourceSizeLimit.Match(message) {
+		return true
+	}
+	m := sourceMemoryLimit.FindSubmatch(message)
+	if m == nil {
+		return false
+	}
+	available, err1 := strconv.ParseUint(string(m[1]), 10, 64)
+	requested, err2 := strconv.ParseUint(string(m[2]), 10, 64)
+	return err1 == nil && err2 == nil && requested > available
+}
 
 // oracleLabels gives the labels of a query response the form of
 // pack.nativeLabels: a series without a metric name has an empty one.
