@@ -220,9 +220,9 @@ A plan holds every window of its range between the start and the coverage end th
 
 - Status: **checked**
 - Formal statement: `PlanComplete` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
-- Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`)
+- Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`), `checkSources` (`internal/catalog/repository.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`
+- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestSelectionsOfManySources`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`
 - Assumes: A-CAT-1
 - Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code.
 
