@@ -331,6 +331,8 @@
     { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverReloadedUnderLock", "expect": "reachable" },
     { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverLostWhileOtherWaits", "expect": "reachable" },
     { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverEveryStreamPublished", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverCoverageMovedUnderLock", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_ignore_coverage", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "The window of a stream that another process moved is published after the reload" },
     { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverStoppedByLeaseLoss", "expect": "reachable" },
     { "spec": "workers.qnt", "main": "workers_concurrent_publish", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "Two publications name the same generation, and one of them is refused" },
     { "spec": "workers.qnt", "main": "workers_no_reload", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "The defect of issue #116: the publication after a lost reply is refused" },

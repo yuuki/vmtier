@@ -24,7 +24,8 @@
  *   reload   Catalog.Status under the lock;
  *   check    Config.validateTime under the lock;
  *   publish  Catalog.PublishWindow and its reply, and the end of the lock;
- *   foreign  another process commits (a backfill, a compaction).
+ *   foreign  another process commits: a backfill or a compaction, which change
+ *            the generation only, or an archiver, which also moves a stream.
  * A commit whose reply is lost is in the catalog before the reload reads it: a
  * transaction that lands later is a foreign commit here.
  *
@@ -50,6 +51,8 @@ module workers {
   const FLAG_UNDER_LOCK: bool
   // The retention check runs under the lock.
   const CHECK_TIME_LAST: bool
+  // The coverage that the pass knows is compared before a publication.
+  const CHECK_COVERAGE: bool
   // A stream is taken once in a pass.
   const ONE_PER_STREAM: bool
   // No attempt starts after an attempt found the lease lost.
@@ -144,7 +147,7 @@ module workers {
       },
       pc' = pc.set(w, Staging), stream' = stream.set(w, s), held' = held,
       reload' = false, taken' = taken.union(Set(s)), stopped' = stopped, pass' = pass,
-      startedAfterLoss' = (startedAfterLoss or stopped),
+      startedAfterLoss' = (startedAfterLoss or lost),
       wasted' = wasted, latest' = latest, lost' = lost,
       keepCatalog, keepClock,
       last' = if (reload) "start-reload" else "start",
@@ -190,7 +193,13 @@ module workers {
     keepAttempts, keepPass, keepCatalog, keepClock, keepGhosts, last' = "lock",
   }
 
-  // A failed reload is release(w).
+  // The reload fails. The worker lets others go first and tries again.
+  action reloadFails(w: int): bool = all {
+    pc.get(w) == Locked, reload,
+    pc' = pc.set(w, Staged), held' = held, reload' = reload, stopped' = stopped,
+    keepAttempts, keepPass, keepCatalog, keepClock, keepGhosts, last' = "reload-fails",
+  }
+
   action reloadLocked(w: int): bool = all {
     pc.get(w) == Locked, reload,
     generation' = catGeneration, coverage' = catCoverage, foreign' = false, reload' = false,
@@ -201,13 +210,13 @@ module workers {
 
   action check(w: int): bool = all {
     pc.get(w) == Locked, not(reload),
-    coverage.get(stream.get(w)) == window.get(w),
+    CHECK_COVERAGE implies coverage.get(stream.get(w)) == window.get(w),
     CHECK_TIME_LAST implies now <= DEADLINE,
     pc' = pc.set(w, Checked), held' = held, reload' = reload, stopped' = stopped,
     keepAttempts, keepPass, keepCatalog, keepClock, keepGhosts, last' = "check",
   }
 
-  // The attempt ends under the lock: a failed reload, coverage that moved, an
+  // The attempt ends under the lock: a reload that failed too often, coverage that moved, an
   // expired window or a cancellation.
   action release(w: int): bool = all {
     pc.get(w).in(Set(Locked, Checked)),
@@ -249,13 +258,18 @@ module workers {
     keepAttempts, keepPass, keepCatalog, keepClock, keepGhosts, last' = "flag",
   }
 
-  action foreignCommit = all {
+  action foreignCommit = {
+   nondet s = STREAMS.oneOf()
+   nondet moved = Set(0, 1).oneOf()
+   all {
     foreigns < MAX_FOREIGN,
     foreigns' = foreigns + 1, now' = now,
-    catGeneration' = catGeneration + 1, catCoverage' = catCoverage, lease' = lease,
+    catGeneration' = catGeneration + 1, lease' = lease,
+    catCoverage' = catCoverage.set(s, catCoverage.get(s) + moved),
     foreign' = true, wasted' = wasted, latest' = latest, startedAfterLoss' = startedAfterLoss, lost' = lost,
     pc' = pc, held' = held, reload' = reload, stopped' = stopped,
-    keepAttempts, keepPass, last' = "foreign",
+    keepAttempts, keepPass, last' = if (moved == 1) "foreign-moved" else "foreign",
+   }
   }
 
   action leaseExpires = all {
@@ -289,7 +303,7 @@ module workers {
   action step = any {
     nondet w = WORKERS.oneOf()
     any {
-      start(w), startFails(w), staged(w), attemptFails(w), lock(w), reloadLocked(w), check(w),
+      start(w), startFails(w), staged(w), attemptFails(w), lock(w), reloadFails(w), reloadLocked(w), check(w),
       release(w), publish(w), flagLate(w),
     },
     foreignCommit, leaseExpires, nextPass, tick,
@@ -318,6 +332,9 @@ module workers {
   val NeverReloadedUnderLock = last != "reload"
   // Finished work of one worker waits while the reply of another is lost.
   val NeverLostWhileOtherWaits = not(last == "reply-lost" and WORKERS.exists(w => pc.get(w) == Staged))
+  // Another process published the window that a worker holds the lock for.
+  val NeverCoverageMovedUnderLock = not(last == "reload" and WORKERS.exists(w =>
+    pc.get(w) == Locked and coverage.get(stream.get(w)) != window.get(w)))
   val NeverEveryStreamPublished = not(STREAMS.forall(s => catCoverage.get(s) == 1))
   val NeverStoppedByLeaseLoss = not(lost and WORKERS.exists(w => pc.get(w) == Staged))
 }
@@ -326,7 +343,7 @@ module workers_impl {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // Two workers publish at the same time with the same generation.
@@ -334,7 +351,7 @@ module workers_concurrent_publish {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = false, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // The pass keeps its generation after a lost reply (the defect of issue #116).
@@ -342,7 +359,7 @@ module workers_no_reload {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = false, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // The lock is free before the pass knows that a reply was lost.
@@ -350,7 +367,7 @@ module workers_flag_after_lock {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = false, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // The retention check runs before the wait for the lock only.
@@ -358,7 +375,7 @@ module workers_check_before_wait {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = false,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // A stream can be taken again while it has an attempt.
@@ -366,7 +383,7 @@ module workers_stream_twice {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = false, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = false, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
 
 // The pass goes on with the next streams after the lease is lost.
@@ -374,7 +391,7 @@ module workers_go_on_without_lease {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = false, DRAIN = true).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = false, DRAIN = true).*
 }
 
 // The pass returns while a worker still has an attempt.
@@ -382,5 +399,13 @@ module workers_no_drain {
   import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
     DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
     SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
-    ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = false).*
+    CHECK_COVERAGE = true, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = false).*
+}
+
+// The pass publishes a window whose stream it knows to have moved.
+module workers_ignore_coverage {
+  import workers(WORKERS = Set(1, 2), STREAMS = Set(1, 2, 3), MAX_PASSES = 2, MAX_FOREIGN = 1,
+    DEADLINE = 1, MARGIN = 1, MAX_TIME = 3,
+    SERIALIZE = true, RELOAD_AFTER_ERROR = true, FLAG_UNDER_LOCK = true, CHECK_TIME_LAST = true,
+    CHECK_COVERAGE = false, ONE_PER_STREAM = true, STOP_ON_LEASE_LOSS = true, DRAIN = true).*
 }
