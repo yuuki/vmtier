@@ -458,6 +458,8 @@ Without a change, a query reads the index of every pack in its range.
   and digest checked. The plan byte limit bounds the loaded rows, and the limit
   of 4,096 packs the packs that remain. A row of a pack takes about 700 bytes of it, so
   the 16 MiB of a query are enough for about 24,000 packs.
+- With 80,000 series of 160 metrics in one window of a stock cluster, a query of one
+  metric reads 1 pack of 8, with 8 shards and without shards (measured).
 - Leaving out a pack or shard must be provably safe: any other filter selects
   everything. For shards this is `left_out_holds_no_match` in
   `spec/lean/VmtierGroups.lean`. The decision uses the tree in the contract of the
