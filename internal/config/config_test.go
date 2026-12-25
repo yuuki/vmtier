@@ -38,6 +38,9 @@ func TestSQLiteServiceLimits(t *testing.T) {
 		"busy loop":                    func(c *Config) { c.Service.ArchiveInterval = "0s" },
 		"unbounded timeout":            func(c *Config) { c.Service.ArchiveTimeout = "0s" },
 		"submillisecond interval":      func(c *Config) { c.Service.ArchiveInterval = "10ms1ns" },
+		"negative workers":             func(c *Config) { c.Service.ArchiveWorkers = -1 },
+		"too many workers":             func(c *Config) { c.Service.ArchiveWorkers = 17 },
+		"workers that fill the queue":  func(c *Config) { c.Service.ArchiveWorkers, c.Store.MaxQueuedRequests = 5, 9 },
 		"unbounded queue":              func(c *Config) { c.Store.MaxQueuedRequests = 100001 },
 		"unsafe endpoint":              func(c *Config) { c.Store.Endpoint = "https://user:secret@example.test" },
 	}
@@ -50,12 +53,15 @@ func TestSQLiteServiceLimits(t *testing.T) {
 			}
 		})
 	}
-	c.Service = Service{ArchiveInterval: "100ms", ArchiveTimeout: "30s"}
-	c.Store.RequestsPerSecond, c.Store.MaxConcurrentRequests = 8, 1
+	if c.ArchiveWorkers() != 1 {
+		t.Fatal("streams are archived concurrently by default")
+	}
+	c.Service = Service{ArchiveInterval: "100ms", ArchiveTimeout: "30s", ArchiveWorkers: 16}
+	c.Store.RequestsPerSecond, c.Store.MaxConcurrentRequests, c.Store.MaxQueuedRequests = 8, 1, 32
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c.ArchiveInterval() != 100*time.Millisecond || c.ArchiveTimeout() != 30*time.Second {
+	if c.ArchiveInterval() != 100*time.Millisecond || c.ArchiveTimeout() != 30*time.Second || c.ArchiveWorkers() != 16 {
 		t.Fatal("custom scheduling limits ignored")
 	}
 }

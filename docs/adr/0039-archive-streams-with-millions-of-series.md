@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, except for items 1 to 4, which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 5, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -390,8 +390,8 @@ its own ID, coverage and publications.
 
 ### 5. Archive shards concurrently
 
-A bounded number of workers archives different streams of one pass. One stream
-never has two attempts at a time. Catalog publications are serialized, because
+A bounded number of workers (`service.archive_workers`, 1 to 16, default 1) archives
+different streams of one pass. One stream never has two attempts at a time. Catalog publications are serialized, because
 each one names the generation that it expects, and no object I/O moves into a
 transaction. After an ambiguous commit, the publisher reloads the generation and
 the coverage before it publishes the finished work of any other worker. The
@@ -402,7 +402,8 @@ or two copies of it during the read-back, times the number of workers.
 
 Workers share the S3 budget with queries, collection and compaction. The budget
 queues 64 requests and refuses more, and each worker waits for one request at a
-time, so the number of workers must stay far below the queue. The configured rate
+time, so the number of workers must stay far below the queue: at most half of the
+share of one process. The configured rate
 of all processes together stays below the rate of the bucket, with room for
 retries: 80 of 100, which PostgreSQL deployments already divide by
 `service.max_replicas`.
@@ -411,6 +412,25 @@ One worker verified about 540,000 to 580,000 samples/s, less than the target
 rate. The goal is twice the ingestion rate, so that the archiver can catch up;
 that needs three such workers without a reserve for uploads and splits, so four
 or more (derived).
+
+Measured with 80,000 series in 8 shards of about the same size, one sample every 15
+seconds, two replicas and a window of one hour, on 4 cores that also ran the stock
+cluster: 810,000 samples/s with one worker and 1,290,000 with two. Three and four
+workers were not faster, probably because the cores were busy. The peak RSS of the
+process grew by about 105 MiB for each worker. How many workers the target needs is
+for the qualification.
+
+A pass takes one window of each stream and ends with its last one, so workers can be
+idle at its end. That is simple and keeps compaction and garbage collection between
+passes. Shards of about the same size lose little by it.
+
+The properties are in a model of their own, `specs/workers.qnt`, and not in
+`specs/lifecycle.qnt` with two streams, as first planned. The catalog, the ledger and
+the lease already have a check with two concurrent attempts
+(`lifecycle_two_archivers`, and `spec/VmtierPublication.tla`); a second stream
+would multiply their states. New are the generation that the workers share and the
+order of their steps, which need no objects. The model also states the rule "after an
+ambiguous commit, reload coverage first", which no model had.
 
 ### 6. Select only packs that can match
 
@@ -529,7 +549,7 @@ checks the model before the code changes.
 | Group completeness | A window is published only with the packs of every leaf of one tree | `specs/groups.qnt`, with a variant for each way to lose or repeat series, and mutants. The attempt of `specs/lifecycle.qnt` has one pack, and more would multiply its states |
 | One tree | The archiver and every reader of a catalog use the tree of its contract, and another tree is refused | Go tests of every comparison, with a mutant |
 | No gap during the allowance | A range that Cold does not have yet and that is not required is still in Hot | Lean proof in `spec/lean` |
-| One attempt for each stream | Concurrent workers keep the publication, ledger and lease properties, also after a lost lease | `specs/lifecycle.qnt` with two streams, and `spec/VmtierPublication.tla` |
+| One attempt for each stream | Concurrent workers keep the publication, ledger and lease properties, also after a lost lease, and waste no finished window | `specs/workers.qnt` for the pass, with a variant for each rule, and mutants; `specs/lifecycle.qnt` (`lifecycle_two_archivers`) and `spec/VmtierPublication.tla` for concurrent attempts on one catalog |
 | Safe selection | A pack or shard that is left out holds no series that the query matches | Lean proof or Quint model of the decision; differential test |
 
 ## Work items

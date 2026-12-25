@@ -217,10 +217,11 @@ func archiveWorkers(c *config.Config, blobs objectstore.BlobStore, stats *servic
 	stats.orphanGC.retention.Store(int64(c.ColdRetentionPeriod()))
 	stats.compaction.enabled.Store(compInterval > 0)
 	stats.compaction.targetWindow.Store(int64(compWindow))
+	stats.workers.Store(int64(c.ArchiveWorkers()))
 	return func(repo catalog.Repository) archivePassRunner {
 		cfg := c.Archive(0, 0)
 		cfg.Memory = &stats.archiveMemory
-		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), OnWindowFailure: stats.windowFailures.record, OnWindowCommitted: stats.observeWindow}
+		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), Workers: c.ArchiveWorkers(), OnWindowFailure: stats.windowFailures.record, OnWindowCommitted: stats.observeWindow}
 		if compInterval > 0 {
 			compactor := &archive.Compactor{
 				Store:         blobs,
@@ -269,6 +270,8 @@ type serviceStats struct {
 	normalizedWindows, normalizationFallbacks, seriesGroups atomic.Uint64
 	lastCommit                                              atomic.Int64
 	leader                                                  atomic.Bool
+	// workers is the configured number of streams archived at the same time.
+	workers atomic.Int64
 	// lastSuccess is the Unix time of the last pass without an error.
 	lastSuccess atomic.Int64
 	// passDuration observes each pass of the worker, with the compaction and
@@ -516,7 +519,7 @@ func writeServiceMetrics(ctx context.Context, w io.Writer, c *config.Config, rea
 	if stats.leader.Load() {
 		leader = 1
 	}
-	fmt.Fprintf(w, "vmtier_archive_leader %d\n", leader)
+	fmt.Fprintf(w, "vmtier_archive_leader %d\nvmtier_archive_workers %d\n", leader, stats.workers.Load())
 	fmt.Fprintf(w, "vmtier_archive_lease_acquisitions_total %d\nvmtier_archive_lease_renewal_failures_total %d\nvmtier_archive_lease_acquire_errors_total %d\nvmtier_archive_lease_losses_total %d\n", stats.leaseAcquisitions.Load(), stats.leaseRenewalFailures.Load(), stats.leaseAcquireErrors.Load(), stats.leaseLosses.Load())
 	writeObjectStoreMetrics(w, blobs)
 	writeCapacityMetrics(ctx, w, reader, api, stats)

@@ -47,6 +47,9 @@ type Service struct {
 	MaxReplicas     int    `json:"max_replicas,omitempty"`
 	ArchiveInterval string `json:"archive_interval,omitempty"`
 	ArchiveTimeout  string `json:"archive_timeout,omitempty"`
+	// ArchiveWorkers is the number of streams that are archived at the same
+	// time; zero is one.
+	ArchiveWorkers  int    `json:"archive_workers,omitempty"`
 	ArchiveLeaseTTL string `json:"archive_lease_ttl,omitempty"`
 	// OrphanGCInterval enables garbage collection of failed attempts' objects.
 	OrphanGCInterval string `json:"orphan_gc_interval,omitempty"`
@@ -382,7 +385,30 @@ func (c *Config) validateService() error {
 	if c.archiveInterval, ok = serviceDuration(c.Service.ArchiveInterval, 30*time.Second, 10*time.Millisecond); !ok {
 		return errors.New("service.archive_interval must be whole milliseconds between 10ms and 24h")
 	}
+	if err := c.validateArchiveWorkers(); err != nil {
+		return err
+	}
 	return c.validateOrphanGC()
+}
+
+// MaxArchiveWorkers bounds the streams that are archived at the same time.
+const MaxArchiveWorkers = 16
+
+// validateArchiveWorkers keeps the workers from filling the S3 queue, which
+// refuses the requests of queries when it is full. Each worker has at most one
+// request at a time.
+func (c *Config) validateArchiveWorkers() error {
+	if c.Service.ArchiveWorkers < 0 || c.Service.ArchiveWorkers > MaxArchiveWorkers {
+		return fmt.Errorf("service.archive_workers must be between 1 and %d", MaxArchiveWorkers)
+	}
+	store, err := c.perReplicaStore()
+	if err != nil {
+		return err
+	}
+	if c.Service.ArchiveWorkers > 1 && store.hasRequestLimits() && c.Service.ArchiveWorkers > store.MaxQueuedRequests/2 {
+		return fmt.Errorf("service.archive_workers must be at most half of the %d queued S3 requests of a process", store.MaxQueuedRequests)
+	}
+	return nil
 }
 
 // DefaultOrphanGCMinAge is the default age at which garbage collection may
@@ -684,6 +710,10 @@ func archiveNormalization(value string) (archive.Normalization, bool) {
 func (c *Config) Retention() time.Duration { return c.retention }
 
 func (c *Config) ArchiveInterval() time.Duration { return c.archiveInterval }
+
+// ArchiveWorkers returns the number of streams that are archived at the same
+// time.
+func (c *Config) ArchiveWorkers() int { return max(c.Service.ArchiveWorkers, 1) }
 
 func (c *Config) ArchiveTimeout() time.Duration { return c.archiveTimeout }
 
