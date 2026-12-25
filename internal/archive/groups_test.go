@@ -53,6 +53,8 @@ type groupSource struct {
 	// onDay tells whether a series is in the index of a day. The default
 	// index has all series, and only for the day of the window.
 	onDay func(date string, labels map[string]string) bool
+	// silent series are in the index and have no samples.
+	silent func(labels map[string]string) bool
 	// refuse answers a request with an error of the source.
 	refuse  func(path string, matching int) (status int, message string)
 	exports [][]map[string]string
@@ -162,8 +164,23 @@ func (s *groupSource) RoundTrip(r *http.Request) (*http.Response, error) {
 		return respond(http.StatusOK, "application/json", indexStatistics(matching, q.Get("focusLabel")))
 	case "query":
 		return respond(http.StatusOK, "application/json", s.answer(function, matching))
+	case "series":
+		return respond(http.StatusOK, "application/json", listAnswer(matching))
+	}
+	if label, ok := strings.CutPrefix(path, "label/"); ok {
+		values := map[string]bool{}
+		for _, labels := range matching {
+			values[labels[strings.TrimSuffix(label, "/values")]] = true
+		}
+		delete(values, "")
+		return respond(http.StatusOK, "application/json", listAnswer(slices.Sorted(maps.Keys(values))))
 	}
 	return nil, fmt.Errorf("unexpected request %q", path)
+}
+
+func listAnswer(data any) []byte {
+	body, _ := json.Marshal(map[string]any{"status": "success", "isPartial": false, "data": data})
+	return body
 }
 
 func (s *groupSource) native(series []map[string]string, value int64) []byte {
@@ -197,6 +214,9 @@ func (s *groupSource) native(series []map[string]string, value int64) []byte {
 func (s *groupSource) answer(function string, series []map[string]string) []byte {
 	result := []any{}
 	for _, labels := range series {
+		if s.silent != nil && s.silent(labels) {
+			continue
+		}
 		metric := maps.Clone(labels)
 		if metric["__name__"] == "" {
 			delete(metric, "__name__")

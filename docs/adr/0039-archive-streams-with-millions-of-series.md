@@ -316,9 +316,12 @@ the series of each name, and compares them with the published indexes. It runs
 apart from publication, while Hot still holds the window. The lists are only
 candidates: the index has day granularity and is filled for the next day in
 advance, so each difference is confirmed with a sample count of that series. A
-name with more than `-search.maxSeries` series (30,000 by default) needs a higher
-limit or a sample of its series, and series without a name need a request of
-their own.
+name with more than `-search.maxSeries` series (30,000 by default) is divided by
+the values of its other labels, with equality filters only, and series without a
+name need a request of their own. If a list cannot be complete, for example
+because it lacks a published series, the audit fails instead of reporting no
+difference. The command is `vmtier audit`
+([operations](../operations.md#audit-the-series-of-published-windows)).
 
 ### 4. Split a source into shards that the contract records
 

@@ -259,6 +259,21 @@ What the command guarantees and refuses:
 - The range must lie inside the stream's published range and select whole stored windows. A range that cuts a [compacted span](serve.md#window-compaction) is refused with the span's bounds; select the whole span. One range covers at most 1,024 base windows, and one stored window or span at most 128 MiB of packs and 5,000,000 stored and exported rows together; these bounds have no flag. The stored rows of the window and the exported rows inside it count together, so a window with more than about 2.5 million samples cannot be backfilled, although it can be archived in the [normalized form](archive-packs.md#pack-rotation-and-limits). `archive_timeout` bounds each step separately: the read of the stored window, the export of each base window, and the upload with its commit.
 - Each replacement follows the publication protocol (keys recorded before upload, read-back comparison, independent decode, one catalog transaction). The superseded objects are deleted by [garbage collection](serve.md#garbage-collection) no earlier than `max(orphan_gc_min_age, 10m)` after the commit; without garbage collection they remain. A catalog backup taken before the backfill needs them: take a new backup after the run ([backups, compaction, and backfill](#backups-compaction-and-backfill)).
 
+### Audit the series of published windows
+
+The archiver checks each window with the selectors that exported it, so it cannot notice a series that the source leaves out of all of them ([ADR 0039](adr/0039-archive-streams-with-millions-of-series.md)). `vmtier audit` looks for such series in another way. It takes the metric names from the source, lists the series of each name, and compares them with the indexes of the published windows. It changes nothing.
+
+```sh
+.bin/vmtier audit -config serve.json -tenant 1:2 -source hot-a -start 1700000000000 -end 1700007200000
+```
+
+- Run it while Hot still holds the windows (`hot_retention` and `safety_margin`); an older window is refused. The range must have the bounds of published windows or [compacted spans](serve.md#window-compaction). On SQLite, stop `serve`: the command takes the directory lock. On PostgreSQL it runs online and needs no lease.
+- The report has `missing_series` for the range and, for each window, the numbers of series and up to 20 examples (`missing_examples`) with their labels and sample counts. The source lists series for whole UTC days, so the audit counts the samples of every listed series that the window does not have. `listed_without_samples` is the number of those that have no sample in the window; they are not missing.
+- The command exits unsuccessfully if a series is missing. Samples that reached Hot after the publication are the usual cause. Use [manual backfill](#manual-backfill) to add them, within its limits. If the samples were not late, report the examples as a defect: the assumption about the source (`A-VM-2` in [properties](properties.md)) can be wrong.
+- It also exits unsuccessfully, with `complete` false, if it cannot compare every series: the source does not list a series that the window has (for example after a deletion in Hot), it lists 100,000 metric names or more (`-search.maxTagValues`), or it refuses to list the series of a metric (`-search.maxSeries`) and up to three more labels do not divide them enough.
+- It compares the series and not their samples: a stored series that lacks samples is not reported. The archiver verifies the samples of each series that it exports. A series that the source leaves out of its own lists too is found by neither.
+- It reads every index of the range and sends at least one request to the source for each metric name, one after another.
+
 Although the gateway rejects delete, write, and administration RPCs, a delete sent through the top-level vmselect can modify Hot before Cold returns an error. Block the read frontend's HTTP mutation APIs at the access-control layer too. Deleting a series only from Hot can make it reappear from Cold. Environments requiring deletion need tombstones or a safe archive rebuild; vmtier does not provide deletion management.
 
 ## Retention changes and rollback
