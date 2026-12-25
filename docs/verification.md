@@ -25,7 +25,7 @@ which does not meet the stated checks is not accepted.
 | Existing | Tool | Covers | Did not cover |
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
-| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector |
+| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group and that a query leaves out only groups without its series (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector |
 | [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series, the workers of an archive pass | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
@@ -424,12 +424,15 @@ value, a wrong count or a missing series, and windows whose groups are merged.
 | `group-counts-skipped` | The sample counts are not compared for a group of a divided window. | none | must name S-GROUP-2: does |
 
 The mutants of the shards of a source. A sixth suite archives one window of a source with
-four shards, and opens the catalog with another tree and without the shards.
+four shards, opens the catalog with another tree and without the shards, and runs
+queries that leave out some of the shards.
 
 | Mutant | Defect | Model variant | Test of the shards |
 | --- | --- | --- | --- |
 | `shard-without-conditions` | The first group of a shard has every series of the source, not only those of the shard. | none | must name S-SHARD-1: does |
 | `shard-tree-not-compared` | Neither the comparison of two contracts nor the fingerprint of a shard covers the tree. Each of them alone refuses another tree. | none | must name S-SHARD-1: does |
+| `shard-of-first-alternative` | Only the first alternative of a query decides which shards it reads. | none | must name S-SHARD-2: does |
+| `shard-of-first-value` | The first known value of a label decides on which side of a node all of them are. | none | must name S-SHARD-2: does |
 
 The mutants of the workers of a pass (`specs/workers.qnt`). The simulations and the
 kept traces have one worker, so nothing is required of those suites. Another suite runs
@@ -444,7 +447,7 @@ passes with several workers whose exports overlap.
 | `pass-ends-before-its-workers` | RunPass returns when the first of its workers has ended. | `workers_no_drain` | must name S-WORK-4: does |
 | `worker-hides-lease-loss` | A lease that is lost while a window is built counts as a failure of that stream only. | `workers_go_on_without_lease` | must name S-WORK-3: does |
 
-All 71 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 73 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

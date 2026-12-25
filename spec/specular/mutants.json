@@ -282,6 +282,14 @@
    "verdict": "accepted",
    "detail": "canonical"
   },
+  "shard-of-first-alternative": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "shard-of-first-value": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "shard-tree-not-compared": {
    "suite": "dst",
    "verdict": "no run kept"

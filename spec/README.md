@@ -203,7 +203,8 @@ Two consequences for the design:
 
 [`lean/VmtierGroups.lean`](lean/VmtierGroups.lean) proves that a decision tree of
 `internal/seriesgroup` puts every series into exactly one group
-([ADR 0039](../docs/adr/0039-archive-streams-with-millions-of-series.md), item 3).
+([ADR 0039](../docs/adr/0039-archive-streams-with-millions-of-series.md), item 3),
+and that a query leaves out only groups without a series that it matches (item 6).
 
 | Theorem | Meaning |
 |---|---|
@@ -211,12 +212,16 @@ Two consequences for the design:
 | `matches_partition` | The predicates of the code are complements, so its own check puts each series into exactly one group. |
 | `siblings_merge` | The two sides of a node together select what the group of the node selects, so small groups can be merged into it. |
 | `missing_label_is_without` | With nonempty prefixes, a series without the label is on the side of the negation. |
+| `mayHold_keeps` | If a series has the known label values of an alternative of a query, exactly one group that is not left out selects it. |
+| `mayHold_subset` | Only groups of the tree remain. |
+| `left_out_holds_no_match` | A group that every alternative of a query leaves out has no series with the known values of any of them. |
 
 The premise of `partition` is a part of the assumption A-VM-2 about stock
 VictoriaMetrics. The definitions contain the rest of it: `selects` says that a source
 evaluates the conditions of a group one by one, and `sel` is one function for all
 groups. The two alternatives of a selector, for series with and without a metric
-name, are not in the model.
+name, are not in the model. Neither is how the known values follow from the filters
+of a query, which the fuzz target of `internal/gateway` checks.
 Two examples show what happens without it: a series is in two groups, or in none.
 The tests of `internal/seriesgroup` compare the predicates with the storage
 engine of the pin.

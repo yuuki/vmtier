@@ -114,4 +114,137 @@ each group agree. -/
 example : (Tree.node () .leaf .leaf).groups.countP
     (selects (fun _ (_ : Unit) => false) · ()) = 0 := by decide
 
+/-! ## Groups that a query can leave out (ADR 0039, item 6) -/
+
+/-- `seriesgroup.Values`: for some labels, the values that a series can have if
+one alternative of a query matches it. -/
+abbrev Values := String → Option (List (List Char))
+
+/-- The series has one of the known values of every label. -/
+def Values.Admits (known : Values) (s : String → List Char) : Prop :=
+  ∀ l vs, known l = some vs → s l ∈ vs
+
+/-- The part of the known values that is on one side of a node. -/
+def Values.side (known : Values) (c : Condition Prefixes) : Values := fun l =>
+  if l = c.pred.label then
+    (known l).map (·.filter fun v => (c.pred.prefixes.any (·.isPrefixOf v)) != c.negated)
+  else known l
+
+/-- `Node.MayHold` for one alternative: the groups that are not left out. A side
+of a node is left out if its label has known values and none is on that side. -/
+def Tree.mayHold (known : Values) : Tree Prefixes → List (List (Condition Prefixes))
+  | .leaf => [[]]
+  | .node p a b =>
+      (if known.side ⟨p, false⟩ p.label = some [] then []
+        else (a.mayHold (known.side ⟨p, false⟩)).map (⟨p, false⟩ :: ·)) ++
+      (if known.side ⟨p, true⟩ p.label = some [] then []
+        else (b.mayHold (known.side ⟨p, true⟩)).map (⟨p, true⟩ :: ·))
+
+private theorem admits_side {known : Values} {s : String → List Char}
+    (h : known.Admits s) (c : Condition Prefixes) (hc : matches_ c s = true) :
+    (known.side c).Admits s := by
+  intro l vs hl
+  unfold Values.side at hl
+  split at hl
+  · rename_i heq
+    cases hk : known l with
+    | none => simp [hk] at hl
+    | some ws =>
+      simp only [hk, Option.map_some, Option.some.injEq] at hl
+      subst hl
+      rw [List.mem_filter]
+      refine ⟨h l ws hk, ?_⟩
+      subst heq
+      simpa [matches_] using hc
+  · exact h l vs hl
+
+private theorem side_nonempty {known : Values} {s : String → List Char}
+    (h : known.Admits s) (c : Condition Prefixes) (hc : matches_ c s = true) :
+    known.side c c.pred.label ≠ some [] := by
+  intro he
+  have := admits_side h c hc c.pred.label [] he
+  simp at this
+
+private theorem countP_side {c : Condition Prefixes} {s : String → List Char}
+    (hc : matches_ c s = false) (q : Prop) [Decidable q] (gs : List (List (Condition Prefixes))) :
+    (if q then [] else gs.map (c :: ·)).countP (selects matches_ · s) = 0 := by
+  split
+  · rfl
+  · rw [countP_cons_map, hc]; rfl
+
+/-- A series that a query can match keeps its group: exactly one group that is not
+left out has it. -/
+theorem mayHold_keeps (t : Tree Prefixes) (known : Values) (s : String → List Char)
+    (h : known.Admits s) :
+    (t.mayHold known).countP (selects matches_ · s) = 1 := by
+  induction t generalizing known with
+  | leaf => simp [Tree.mayHold, selects]
+  | node p a b iha ihb =>
+    have hp := matches_complementary p s
+    simp only [Tree.mayHold, List.countP_append]
+    cases hc : matches_ ⟨p, false⟩ s with
+    | true =>
+      rw [hc] at hp
+      rw [countP_side hp, ite_eq_right (side_nonempty h ⟨p, false⟩ hc), countP_cons_map, hc,
+        iha _ (admits_side h _ hc)]
+      rfl
+    | false =>
+      rw [hc] at hp
+      rw [countP_side hc, ite_eq_right (side_nonempty h ⟨p, true⟩ hp), countP_cons_map, hp,
+        ihb _ (admits_side h _ hp)]
+      rfl
+
+/-- Only groups of the tree remain. -/
+theorem mayHold_subset (t : Tree Prefixes) (known : Values) :
+    ∀ g ∈ t.mayHold known, g ∈ t.groups := by
+  induction t generalizing known with
+  | leaf => simp [Tree.mayHold, Tree.groups]
+  | node p a b iha ihb =>
+    intro g hg
+    simp only [Tree.mayHold, List.mem_append] at hg
+    simp only [Tree.groups, List.mem_append, List.mem_map]
+    rcases hg with hg | hg
+    · split at hg
+      · simp at hg
+      · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hg
+        exact .inl ⟨x, iha _ x hx, rfl⟩
+    · split at hg
+      · simp at hg
+      · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hg
+        exact .inr ⟨x, ihb _ x hx, rfl⟩
+
+/-- A query is a list of alternatives, and a group is left out only if each of them
+leaves it out. So a group that is left out has no series that the query matches. -/
+theorem left_out_holds_no_match (t : Tree Prefixes) (query : List Values)
+    (g : List (Condition Prefixes)) (hg : g ∈ t.groups)
+    (out : ∀ known ∈ query, g ∉ t.mayHold known) (s : String → List Char)
+    (hs : selects matches_ g s = true) : ∀ known ∈ query, ¬ known.Admits s := by
+  intro known hk h
+  have one := mayHold_keeps t known s h
+  have ⟨g', hg', hs'⟩ := List.countP_pos_iff.mp (by omega : 0 < (t.mayHold known).countP (selects matches_ · s))
+  have : g' = g := unique t s g' (mayHold_subset t known g' hg') hs' g hg hs
+  exact out known hk (this ▸ hg')
+where
+  unique : ∀ (t : Tree Prefixes) (s : String → List Char) (x : List (Condition Prefixes)),
+      x ∈ t.groups → selects matches_ x s = true → ∀ y ∈ t.groups, selects matches_ y s = true → x = y
+    | .leaf, _, x, hx, _, y, hy, _ => by simp_all [Tree.groups]
+    | .node p a b, s, x, hx, hxs, y, hy, hys => by
+      have hp := matches_complementary p s
+      simp only [Tree.groups, List.mem_append, List.mem_map] at hx hy
+      rcases hx with ⟨x, hx, rfl⟩ | ⟨x, hx, rfl⟩ <;> rcases hy with ⟨y, hy, rfl⟩ | ⟨y, hy, rfl⟩ <;>
+        simp only [selects, List.all_cons, Bool.and_eq_true] at hxs hys
+      · rw [unique a s x hx hxs.2 y hy hys.2]
+      · rw [hp, hxs.1] at hys; simp at hys
+      · rw [hp, hys.1] at hxs; simp at hxs
+      · rw [unique b s x hx hxs.2 y hy hys.2]
+
+/-- The decision must look at every alternative: with only the first one, the group
+of a series that the second matches is left out. -/
+example :
+    let t : Tree Prefixes := .node ⟨"n", [['a']]⟩ .leaf .leaf
+    let first : Values := fun l => if l = "n" then some [['a']] else none
+    let second : Values := fun l => if l = "n" then some [['b']] else none
+    (t.mayHold first).length = 1 ∧ (t.mayHold second).length = 1 ∧
+      ¬ (t.mayHold first).any (selects matches_ · fun _ => ['b']) := by decide
+
 end VmtierGroups
