@@ -477,7 +477,11 @@ class _NormalizationRunner:
         tenant, first = self.tenants[0], self.start + HOUR
         times = range(self.start, first, INTERVAL)
         extra = [{'__name__': 'conflict', 'case': 'not archived'}, {'__name__': 'conflict'},
-                 {'__name__': 'not_archived', 'odd label "é"': 'a\\b"\n,}'}, {'job': 'nameless'}]
+                 {'__name__': 'not_archived', 'odd label "é"': 'a\\b"\n,}'}, {'job': 'nameless'},
+                 # The source takes this label for a query of paths.
+                 {'__name__': 'conflict', '__graphite__': 'a.b'},
+                 # The source decodes this name in the path of a request.
+                 *({'__name__': 'not_archived_either', 'U__pod': str(i)} for i in range(3))]
         remote_write(self.hot.insert, tenant, [(labels, [(t, 1.0) for t in times]) for labels in extra])
         self.hot.flush()
         # Stock VM lists a new series some seconds after its write (ADR 0010).

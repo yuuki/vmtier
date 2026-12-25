@@ -442,7 +442,8 @@ The stages are:
 3. Hot and Cold while Hot still holds every archived row on both replicas.
 4. `vmtier audit` of one more archive, whose source lists at most two series at
    once. It must find no missing series. After series are written to Hot alone,
-   with a new label set, a new name, unusual labels and no name, it must report
+   with new label sets and names, labels that the source treats in a special
+   way, and no name, it must report
    exactly those in the window that has their samples, and pass after a
    backfill.
 5. Hot recreated without the archived rows, then given rows at archived
