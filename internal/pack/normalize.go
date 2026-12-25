@@ -118,7 +118,9 @@ func BuildNormalizedPacks(r io.Reader, tenant Tenant, start, end int64, limits L
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	if err := w.normalize(keys); err != nil {
+	err = w.normalize(keys)
+	stats.RetainedBytes = max(w.nativeBytes, w.normalizedBytes, int64(len(keys))*normalizedBlockOverhead)
+	if err != nil {
 		return stats, err
 	}
 	if err := w.place(keys, true, nil); err != nil {

@@ -88,6 +88,10 @@ type windowBuild struct {
 	// exports counts the groups that were exported, also those that were
 	// split.
 	exports int
+	// countBytes estimates the size of the largest count response.
+	countBytes int64
+	// load is the largest share of a limit that one group used.
+	load float64
 }
 
 // buildGroup builds and verifies the packs of one group of the series of a
@@ -173,6 +177,7 @@ func buildAttempt(ctx context.Context, cfg Config, source Source, tenant pack.Te
 	if err != nil {
 		return build, err
 	}
+	build.countBytes = verifier.countBytes
 	if normalize {
 		if err := checkNormalizedRows(build.stats.StoredSamples, build.samples); err != nil {
 			return build, fmt.Errorf("tenant %s source %s: %w", tenant.String(), source.ID, err)
@@ -201,7 +206,13 @@ type windowVerifier struct {
 	samples    map[string][]sample
 	names      map[string]string
 	bytes      int64
+	// countBytes estimates the response with one count for each series.
+	countBytes int64
 }
+
+// countSeriesOverhead is about what a count response has for each series besides
+// its labels.
+const countSeriesOverhead = 48
 
 func newWindowVerifier(memory *MemoryStats, group seriesgroup.Group, start, end int64) *windowVerifier {
 	return &windowVerifier{memory: memory, group: group, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
@@ -243,6 +254,7 @@ func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
 		// Values use actual slice capacity in addBlock.
 		v.bytes += int64(2*len(key)+len(series.NativeName)) + 256
 		v.names[key] = string(series.NativeName)
+		v.countBytes += int64(len(key)) + countSeriesOverhead
 		v.memory.setVerifier(v.bytes)
 	}
 	return key, nil

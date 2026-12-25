@@ -31,6 +31,9 @@ const (
 	groupEnd   = groupStart + 3_600_000
 )
 
+// groupsProperty names the property in a failure for `make test-mutation`.
+const groupsProperty = "\n=== VERIFICATION FAILURE (series groups) ===\nproperty: S-GROUP-2 EverySeriesPublishedOnce\n"
+
 // groupSource serves the series that match the selector of each request, with
 // samples one second apart, and counts its requests.
 type groupSource struct {
@@ -297,7 +300,7 @@ func (k *keptSeries) requireEachOnce(t *testing.T, series []map[string]string) {
 		want[string(key)] = 1
 	}
 	if !maps.Equal(k.kept, want) {
-		t.Fatalf("kept %v, want each of %d series once", k.kept, len(want))
+		t.Fatalf("%skept %v, want each of %d series once", groupsProperty, k.kept, len(want))
 	}
 }
 
@@ -570,7 +573,7 @@ func TestEachGroupIsVerified(t *testing.T) {
 			set(source)
 			var k keptSeries
 			if _, err := k.build(source.config(20)); !errors.Is(err, ErrVerificationMismatch) || len(k.kept) != 0 {
-				t.Fatalf("\n=== VERIFICATION FAILURE (series groups) ===\nproperty: S-GROUP-2 EverySeriesPublishedOnce\nkept %d series: %v", len(k.kept), err)
+				t.Fatalf("%skept %d series: %v", groupsProperty, len(k.kept), err)
 			}
 		})
 	}
@@ -696,9 +699,10 @@ func manyNames(n int) []map[string]string {
 	return namedSeries(names...)
 }
 
-// These limits fail the window. The next attempt starts with one group, unless
-// a single group needs too many packs.
-func TestWindowWithTooManyGroupsOrPacksFails(t *testing.T) {
+// These limits fail the window. The next attempt starts with one group if no
+// verified groups can be merged.
+func TestWindowWithTooManyExportsOrPacksFails(t *testing.T) {
+	const packs = catalog.MaxPacksPerWindow
 	root := &seriesgroup.Node{Label: "__name__", Prefixes: []string{"m0"}}
 	groups, err := root.Groups()
 	if err != nil {
@@ -708,11 +712,11 @@ func TestWindowWithTooManyGroupsOrPacksFails(t *testing.T) {
 		series, maxSamples, kept int
 		message                  string
 	}{
-		"groups": {maxWindowGroups + 1, 1, 0, "groups of series"},
+		"one series in each group": {packs + 1, 1, 0, "with groups of series left"},
 		// The series of the first group fill all packs of the window.
-		"packs": {maxWindowGroups + 1, 100000, maxWindowGroups, "with groups of series left"},
+		"packs": {packs + 1, 1600, packs, "with groups of series left"},
 		// The second group needs more packs than are left.
-		"packs of the last group": {maxWindowGroups + 1, 100000, maxWindowGroups - 1, "pack count limit"},
+		"packs of the last group": {packs + 1, 1600, packs - 1, "pack count limit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			source := &groupSource{series: manyNames(tc.series), samples: 1}
@@ -727,20 +731,185 @@ func TestWindowWithTooManyGroupsOrPacksFails(t *testing.T) {
 					labels["__name__"] = "z" + labels["__name__"]
 				}
 			}
-			cfg.Groups.set("0:0\x00hot", groups)
+			cfg.Groups.set(hotStream, planOf(groups...))
 			var k keptSeries
 			_, err := k.build(cfg)
-			if err == nil || !strings.Contains(err.Error(), tc.message) {
+			if !errors.Is(err, pack.ErrPackLimit) || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("err=%v", err)
 			}
 			if tc.kept > 0 && len(k.kept) != tc.kept {
 				t.Fatalf("kept %d series", len(k.kept))
 			}
-			if again := cfg.Groups.get("0:0\x00hot"); len(again) != 1 || len(again[0]) != 0 {
+			if again := cfg.Groups.get(hotStream).groups; len(again) != 1 || len(again[0].Group) != 0 {
 				t.Fatalf("the next attempt starts with %d groups", len(again))
 			}
 		})
 	}
+	// Empty groups have no packs, so the exports are bounded as well.
+	source := &groupSource{series: namedSeries("a", "b"), samples: 1}
+	cfg := source.config(1)
+	many := make([]plannedGroup, maxWindowExports+1)
+	for i := range many {
+		many[i] = plannedGroup{Group: groups[0], known: true}
+	}
+	cfg.Groups.set(hotStream, groupPlan{groups: many, refused: map[string]int{}})
+	var k keptSeries
+	if _, err := k.build(cfg); !errors.Is(err, errTooManyExports) || len(source.exports) != maxWindowExports {
+		t.Fatalf("%d exports: %v", len(source.exports), err)
+	}
+}
+
+// hotStream is the key of the stream that keptSeries builds.
+const hotStream = "0:0\x00hot"
+
+func planOf(groups ...seriesgroup.Group) groupPlan {
+	plan := groupPlan{refused: map[string]int{}}
+	for _, g := range groups {
+		plan.groups = append(plan.groups, plannedGroup{Group: g})
+	}
+	return plan
+}
+
+// indexSource counts every series copies times in its index, as many replicas
+// do, so that a split makes far smaller parts than necessary.
+type indexSource struct {
+	*groupSource
+	copies int64
+}
+
+func (s indexSource) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.groupSource.RoundTrip(r)
+	if err != nil || !strings.HasSuffix(r.URL.Path, "/status/tsdb") {
+		return resp, err
+	}
+	var v struct {
+		Status string      `json:"status"`
+		Data   indexCounts `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return nil, err
+	}
+	v.Data.TotalSeries *= s.copies
+	for _, list := range [][]weighted{v.Data.SeriesByName, v.Data.SeriesByLabel, v.Data.SeriesByValue} {
+		for i := range list {
+			list[i].Count *= s.copies
+		}
+	}
+	body, _ := json.Marshal(v)
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
+}
+
+// letterNames returns names with varied prefixes.
+func letterNames(n int) []map[string]string {
+	var names []string
+	for i := range n {
+		names = append(names, fmt.Sprintf("%c%c_%d", 'a'+i%26, 'a'+i/26%26, i))
+	}
+	return namedSeries(names...)
+}
+
+// A first split that is far too fine is repaired in the same window: the groups
+// that are left are merged when the first ones prove small. The next window
+// starts with fewer groups again, and the one after it with the same.
+func TestSmallGroupsAreMerged(t *testing.T) {
+	source := &groupSource{series: letterNames(600), samples: 1}
+	cfg := source.config(300)
+	cfg.HTTPClient.Transport = indexSource{source, targetGroupSeries}
+	var k keptSeries
+	var groups []int
+	for range 4 {
+		source.exports = nil
+		build, err := k.build(cfg)
+		if err != nil {
+			t.Fatalf("%s%v", groupsProperty, err)
+		}
+		k.requireEachOnce(t, source.series)
+		groups = append(groups, build.groups)
+		if len(groups) > 1 && len(source.exports) != build.groups {
+			t.Fatalf("%d exports for %d groups in window %d", len(source.exports), build.groups, len(groups))
+		}
+	}
+	if groups[0] > 150 || groups[1] > 8 || groups[1] < 2 || groups[2] != groups[1] || groups[3] != groups[2] {
+		t.Fatalf("groups of the windows: %v, for 600 series of which 300 fit into one export", groups)
+	}
+}
+
+// The limits of the source are not known, so a merged group can exceed one. It
+// is not tried again in the next windows.
+func TestRefusedGroupIsNotMergedAgain(t *testing.T) {
+	source := &groupSource{series: letterNames(40), samples: 1}
+	source.refuse = func(path string, matching int) (int, string) {
+		if path == "export/native" && matching > 10 {
+			return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 10"
+		}
+		return 0, ""
+	}
+	requests := 0
+	cfg := source.config(100000)
+	cfg.HTTPClient.Transport = rawTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/export/native") {
+			requests++
+		}
+		return source.RoundTrip(r)
+	})
+	var k keptSeries
+	failed := []int{}
+	for range refusedWindows + 6 {
+		requests = 0
+		build, err := k.build(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.requireEachOnce(t, source.series)
+		failed = append(failed, requests-build.groups)
+	}
+	total := 0
+	for _, n := range failed[4 : refusedWindows-1] {
+		total += n
+	}
+	if total != 0 {
+		t.Fatalf("failed exports of the windows: %v", failed)
+	}
+}
+
+// A window that reached the pack limit with small groups succeeds later.
+func TestPackLimitMergesSmallGroups(t *testing.T) {
+	source := &groupSource{series: letterNames(2 * catalog.MaxPacksPerWindow), samples: 1}
+	cfg := source.config(400)
+	// Each group has one or two series and a known size, so it is not merged
+	// before it is verified again.
+	var names []weighted
+	for _, labels := range source.series {
+		names = append(names, weighted{labels["__name__"], targetGroupSeries})
+	}
+	total := int64(len(names)) * targetGroupSeries
+	groups, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := planOf(groups...)
+	for i := range plan.groups {
+		plan.groups[i].known = true
+	}
+	cfg.Groups.set(hotStream, plan)
+	var k keptSeries
+	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) {
+		t.Fatal(err)
+	}
+	if n := len(cfg.Groups.get(hotStream).groups); n >= len(groups)-catalog.MaxPacksPerWindow/2 {
+		t.Fatalf("%d of %d groups are left for the next attempt", n, len(groups))
+	}
+	attempts := 1
+	for ; attempts < 5; attempts++ {
+		if _, err = k.build(cfg); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.requireEachOnce(t, source.series)
 }
 
 // Every split has two parts at least, each with a value, whatever the values
@@ -849,7 +1018,6 @@ func TestDivideManyNames(t *testing.T) {
 // uploaded before it was split. A failure names the property for `make
 // test-mutation`.
 func TestArchiverPublishesEveryGroup(t *testing.T) {
-	const property = "\n=== VERIFICATION FAILURE (series groups) ===\nproperty: S-GROUP-2 EverySeriesPublishedOnce\n"
 	source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 10}
 	source.refuse = func(path string, matching int) (int, string) {
 		if path == "query" && matching > 1 {
@@ -864,11 +1032,11 @@ func TestArchiverPublishesEveryGroup(t *testing.T) {
 	a, _ := newSQLiteArchiver(t, cfg)
 	result, err := a.RunPass(context.Background(), now)
 	if err != nil || result.CommittedWindows != 1 || result.Samples != 50 || result.StoredSamples != 50 || result.SeriesGroups != 5 {
-		t.Fatalf("%s%+v %v", property, result, err)
+		t.Fatalf("%s%+v %v", groupsProperty, result, err)
 	}
 	plan, err := a.Catalog.Select(context.Background(), catalog.Selection{Tenant: cfg.Tenants[0], Start: groupStart, End: groupEnd})
 	if err != nil || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 5 {
-		t.Fatalf("%s%+v %v", property, plan, err)
+		t.Fatalf("%s%+v %v", groupsProperty, plan, err)
 	}
 	seen := map[string]int{}
 	for _, ref := range plan.Windows[0].Packs {
@@ -885,7 +1053,7 @@ func TestArchiverPublishesEveryGroup(t *testing.T) {
 		}
 	}
 	if !maps.Equal(seen, map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}) {
-		t.Fatalf("%spublished series %v", property, seen)
+		t.Fatalf("%spublished series %v", groupsProperty, seen)
 	}
 }
 
@@ -1067,8 +1235,8 @@ func TestSplitChoosesALabel(t *testing.T) {
 // Parts of a group do not need fewer packs, so the pack limit never splits,
 // also if the exported form would exceed another limit.
 func TestPackLimitDoesNotSplit(t *testing.T) {
-	source := &groupSource{series: manyNames(maxWindowGroups + 1), samples: 1, replicas: 2}
-	cfg := source.config(maxWindowGroups + 1)
+	source := &groupSource{series: manyNames(catalog.MaxPacksPerWindow + 1), samples: 1, replicas: 2}
+	cfg := source.config(catalog.MaxPacksPerWindow + 1)
 	cfg.PackLimits.MaxBlocks = 1
 	var k keptSeries
 	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) || len(source.exports) != 1 || source.index != 0 {

@@ -241,8 +241,13 @@ comparison and count checks, with the limits above applied to the group.
   window. Every other error fails the window and never splits.
 - Other splits are kept after a failed attempt, so that a retry makes progress.
   The groups for the next attempt come from the sizes that were verified last,
-  also in a failed attempt: small neighbors are merged again, and always before a
-  window would exceed 1,024 packs. After a restart the indexes of the last published
+  also in a failed attempt: the two sides of a node are merged again if they use at
+  most 60% of every limit together. The rest is left for growth. The first split of
+  a window can be far too fine, because the index says nothing about the samples or
+  bytes of a series. The groups that are left are therefore merged in the same
+  attempt, before their export, when the groups before them prove small. This is a
+  guess that can cost an export. The limits of the source are not known, so a group
+  that exceeded a limit is not formed again for 24 windows. After a restart the indexes of the last published
   window give the sizes of the series and their names, from which the groups are
   computed again; a shared pack does not record its groups. All of this is a hint: a
   wrong tree costs time or fails the window, and never makes a wrong one.

@@ -21,6 +21,10 @@ type BuildStats struct {
 	Records          int   `json:"records"`
 	StoredSamples    int   `json:"stored_samples"`
 	StoredBlocks     int   `json:"stored_blocks"`
+	// RetainedBytes is what a normalized build counted against MaxInputBytes:
+	// the most of the clipped blocks with their names, the normalized blocks,
+	// and one block for each series.
+	RetainedBytes int64 `json:"-"`
 }
 
 // BuildPacks consumes one native export and emits bounded packs synchronously.
