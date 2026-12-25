@@ -220,6 +220,14 @@
    "suite": "dst",
    "verdict": "no run kept"
   },
+  "publish-without-waiting-pack": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "join-swallows-upload-error": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "publish-with-group-left": {
    "suite": "dst",
    "verdict": "no run kept"
