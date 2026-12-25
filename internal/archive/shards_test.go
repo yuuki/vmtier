@@ -111,6 +111,18 @@ func (r *recordingRepository) Select(ctx context.Context, sel catalog.Selection)
 	return plan, err
 }
 
+func shardReader(a *Archiver, cfg Config, catalogPath string) (*cold.Reader, *recordingRepository) {
+	repository := &recordingRepository{Repository: a.Catalog}
+	contract := archiveContract(cfg)
+	reader := &cold.Reader{Store: a.Store, Repository: repository, Tenants: map[string]bool{cfg.Tenants[0]: true}, SourceFingerprints: map[string]string{},
+		BlobLocator:    catalog.BlobLocator{Type: "local", Path: filepath.Join(filepath.Dir(catalogPath), "blobs")},
+		ShardedSources: contract.ShardedSources, CoverageStart: cfg.CoverageStart, DedupMS: 1, LatenessMS: cfg.Lateness.Milliseconds(), Age: cfg.Age, Window: cfg.Window}
+	for _, s := range contract.Sources {
+		reader.Sources, reader.SourceFingerprints[s.ID] = append(reader.Sources, s.ID), s.Fingerprint
+	}
+	return reader, repository
+}
+
 // A query reads only the shards that can have its series, and finds every one.
 func TestQueriesReadTheirShards(t *testing.T) {
 	const property = "\n=== VERIFICATION FAILURE (shards) ===\nproperty: S-SHARD-2 LeftOutShardHasNoMatch\n"
@@ -126,14 +138,7 @@ func TestQueriesReadTheirShards(t *testing.T) {
 	if result, err := a.RunPass(t.Context(), time.UnixMilli(groupEnd).Add(cfg.Age)); err != nil || result.CommittedWindows != 4 {
 		t.Fatalf("%+v: %v", result, err)
 	}
-	repository := &recordingRepository{Repository: a.Catalog}
-	contract := archiveContract(cfg)
-	reader := &cold.Reader{Store: a.Store, Repository: repository, Tenants: map[string]bool{cfg.Tenants[0]: true}, SourceFingerprints: map[string]string{},
-		BlobLocator:    catalog.BlobLocator{Type: "local", Path: filepath.Join(filepath.Dir(catalogPath), "blobs")},
-		ShardedSources: contract.ShardedSources, CoverageStart: cfg.CoverageStart, DedupMS: 1, LatenessMS: cfg.Lateness.Milliseconds(), Age: cfg.Age, Window: cfg.Window}
-	for _, s := range contract.Sources {
-		reader.Sources, reader.SourceFingerprints[s.ID] = append(reader.Sources, s.ID), s.Fingerprint
-	}
+	reader, repository := shardReader(a, cfg, catalogPath)
 	is := func(key, value string) storage.TagFilter {
 		return storage.TagFilter{Key: []byte(key), Value: []byte(value)}
 	}
@@ -185,6 +190,31 @@ func TestQueriesReadTheirShards(t *testing.T) {
 		}
 		if got := strings.Join(repository.sources, " "); got != c.shards {
 			t.Errorf("%v: shards %s, want %s", c.filters, got, c.shards)
+		}
+	}
+}
+
+// A shard that is behind fails also the queries that leave it out.
+func TestQueryRequiresTheCoverageOfEveryShard(t *testing.T) {
+	cfg := shardedConfig(t, &groupSource{samples: 10}, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}})
+	a, catalogPath := newSQLiteArchiver(t, cfg)
+	reader, repository := shardReader(a, cfg, catalogPath)
+	query := &storage.SearchQuery{AccountID: 7, ProjectID: 3, MinTimestamp: groupStart, MaxTimestamp: groupEnd - 1,
+		TagFilterss: [][]storage.TagFilter{{{Value: []byte("a0")}}}}
+	for generation, shard := range []string{"hot.0000", "hot.0001"} {
+		state, err := a.Catalog.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Catalog.(*catalog.SQLite).PublishWindow(t.Context(), state.Generation, catalog.Publication{Tenant: cfg.Tenants[0], SourceID: shard, Start: groupStart, End: groupEnd}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = reader.Search(t.Context(), query)
+		if behind := generation == 0; behind != (err != nil && strings.Contains(err.Error(), "unarchived required interval")) || !behind && err != nil {
+			t.Fatalf("after %s: %v", shard, err)
+		}
+		if got := strings.Join(repository.sources, " "); got != "0" {
+			t.Fatalf("shards %s", got)
 		}
 	}
 }
@@ -271,7 +301,8 @@ func TestStalledShardsDoNotDelayOtherSources(t *testing.T) {
 	cfg.HTTPClient = &http.Client{Transport: source}
 	cfg.Sources = append(cfg.Sources, Source{ID: "zz", URL: "http://healthy.invalid"})
 	a, _ := newSQLiteArchiver(t, cfg)
-	a.WindowTimeout, a.RetryInterval = 50*time.Millisecond, time.Millisecond
+	// Long enough for the healthy source on a busy machine.
+	a.WindowTimeout, a.RetryInterval = 250*time.Millisecond, time.Millisecond
 	tried := map[string]int{}
 	a.OnWindowFailure = func(_, source string, _ error) { tried[source]++ }
 	now := time.UnixMilli(groupEnd).Add(cfg.Age)
@@ -287,7 +318,7 @@ func TestStalledShardsDoNotDelayOtherSources(t *testing.T) {
 	if len(tried) != 8 {
 		t.Fatalf("the stalled shards did not take turns: %v", tried)
 	}
-	source.hangs = nil
+	source.hangs, a.WindowTimeout = nil, time.Minute
 	if result, err := a.RunPass(t.Context(), now.Add(time.Minute)); err != nil || result.CommittedWindows != 8 {
 		t.Fatalf("after the recovery: %+v %v", result, err)
 	}

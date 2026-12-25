@@ -156,6 +156,9 @@ func TestMayHold(t *testing.T) {
 	}{
 		{nil, "....."},
 		{[]Values{{}}, "#####"},
+		{[]Values{nil}, "#####"},
+		// Each side goes on with its own values.
+		{[]Values{{NameLabel: {"ab", "c"}}}, "#..##"},
 		{[]Values{{"job": {"a"}}}, "#####"},
 		{[]Values{{NameLabel: {"abc"}}}, "#...."},
 		{[]Values{{NameLabel: {"b1"}}}, ".##.."},

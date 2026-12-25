@@ -211,6 +211,9 @@ func (n *Node) MayHold(query []Values) []bool {
 	held := make([]bool, n.Leaves())
 	for _, known := range query {
 		n.mark(known, held)
+		if !slices.Contains(held, false) {
+			break
+		}
 	}
 	return held
 }
@@ -222,33 +225,31 @@ func (n *Node) mark(known Values, held []bool) {
 		held[0] = true
 		return
 	}
-	with, without := known, known
-	if values, ok := known[n.Label]; ok {
-		var inside, outside []string
-		for _, v := range values {
-			if hasPrefix(v, n.Prefixes) {
-				inside = append(inside, v)
-			} else {
-				outside = append(outside, v)
-			}
-		}
-		with, without = known.with(n.Label, inside), known.with(n.Label, outside)
-	}
 	first := n.With.Leaves()
-	if with != nil {
-		n.With.mark(with, held[:first])
+	values, ok := known[n.Label]
+	if !ok {
+		n.With.mark(known, held[:first])
+		n.Without.mark(known, held[first:])
+		return
 	}
-	if without != nil {
-		n.Without.mark(without, held[first:])
+	var inside, outside []string
+	for _, v := range values {
+		if hasPrefix(v, n.Prefixes) {
+			inside = append(inside, v)
+		} else {
+			outside = append(outside, v)
+		}
+	}
+	if len(inside) > 0 {
+		n.With.mark(known.with(n.Label, inside), held[:first])
+	}
+	if len(outside) > 0 {
+		n.Without.mark(known.with(n.Label, outside), held[first:])
 	}
 }
 
-// with returns the values with those of one label replaced, or nil if there are
-// none: no series has them.
+// with returns the values with those of one label replaced.
 func (v Values) with(label string, values []string) Values {
-	if len(values) == 0 {
-		return nil
-	}
 	out := maps.Clone(v)
 	out[label] = values
 	return out

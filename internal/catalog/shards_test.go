@@ -208,6 +208,37 @@ func TestSQLiteKeepsShards(t *testing.T) {
 	}
 }
 
+// The tree of each source decides about its own shards.
+func TestSelectionOfTwoShardedSources(t *testing.T) {
+	c := shardedContract(t, testTree())
+	second := ShardedSource{ID: "second", URLFingerprint: pack.Sum([]byte("http://second")), Tree: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"c"}}}
+	shards, err := second.Shards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shard := range shards {
+		c.Sources = append(c.Sources, shard.Source)
+	}
+	c.ShardedSources = append(c.ShardedSources, second)
+	if err := validateContract(c); err != nil {
+		t.Fatal(err)
+	}
+	plain := c.Sources[0].ID
+	for name, want := range map[string]string{
+		"a1": plain + " big.0000 big.0001 second.0001",
+		"c1": plain + " big.0002 second.0000",
+		"d1": plain + " big.0002 second.0001",
+	} {
+		var got []string
+		for _, s := range c.selectedSources(Selection{Query: []seriesgroup.Values{{"__name__": {name}}}}) {
+			got = append(got, s.ID)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %v, want %s", name, got, want)
+		}
+	}
+}
+
 // A selection for a query leaves out the shards that cannot have its series: their
 // windows are not loaded, counted or missed, but their coverage is reported.
 func TestSelectLeavesOutShards(t *testing.T) {
