@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,5 +58,25 @@ func TestHistoryImportRefusesShards(t *testing.T) {
 	g := historyGeneration{Retention: "720h", Sources: []config.Source{{ID: "hot", URL: "http://restore"}}}
 	if _, _, err := g.validate(shardedConfig(t), time.Now()); err == nil || !strings.Contains(err.Error(), "shards") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestShardsCommandChecksItsArguments(t *testing.T) {
+	c := shardedConfig(t)
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		opt  shardsOptions
+		want string
+	}{
+		"a shard":   {shardsOptions{source: "hot.0001"}, "select one configured -source"},
+		"a date":    {shardsOptions{source: "hot", date: "yesterday"}, "-date"},
+		"no series": {shardsOptions{}, "must be positive"},
+	} {
+		if err := runShards(context.Background(), c, tc.opt, now, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := runShardsCommand([]string{"shards"}); err == nil || !strings.Contains(err.Error(), "requires -config") {
+		t.Fatal(err)
 	}
 }

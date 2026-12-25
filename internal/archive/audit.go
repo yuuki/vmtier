@@ -60,6 +60,7 @@ var ErrAuditIncomplete = errors.New("the audit could not compare every series")
 type AuditResult struct {
 	Tenant        string        `json:"tenant"`
 	Source        string        `json:"source"`
+	Shards        int           `json:"shards,omitempty"`
 	StartMS       int64         `json:"start_ms"`
 	EndMS         int64         `json:"end_ms"`
 	Complete      bool          `json:"complete"`
@@ -101,9 +102,11 @@ type MissingSeries struct {
 // series that the source left out of all of them would not be noticed. The
 // audit asks for each metric name instead. It only reads.
 type Auditor struct {
-	Store            objectstore.BlobStore
-	Catalog          catalog.Repository
-	Config           Config
+	Store   objectstore.BlobStore
+	Catalog catalog.Repository
+	Config  Config
+	// SourceID is a source, or a source with shards. The shards are audited
+	// together: no metric name tells which of them a series belongs to.
 	Tenant, SourceID string
 	// Start and End are bounds of published windows.
 	Start, End int64
@@ -130,6 +133,9 @@ func (a *Auditor) Run(ctx context.Context) (*AuditResult, error) {
 
 func (a *Auditor) run(ctx context.Context, out *AuditResult) error {
 	audit, err := a.prepare(ctx)
+	if len(audit.streams) > 1 {
+		out.Shards = len(audit.streams)
+	}
 	if err != nil {
 		return err
 	}
@@ -172,69 +178,112 @@ func (a *Auditor) prepare(ctx context.Context) (windowAudit, error) {
 	if err != nil {
 		return windowAudit{}, err
 	}
-	i := slices.IndexFunc(cfg.Sources, func(s Source) bool { return s.ID == a.SourceID })
-	if i < 0 || !slices.Contains(cfg.Tenants, tenant.String()) {
-		return windowAudit{}, errors.New("audit requires a configured tenant and source")
+	streams, err := auditStreams(cfg, a.SourceID)
+	if err != nil {
+		return windowAudit{}, err
 	}
-	if len(cfg.Sources[i].Shard) > 0 {
-		return windowAudit{}, errors.New("audit does not support a source with shards yet")
+	if len(streams) == 0 || !slices.Contains(cfg.Tenants, tenant.String()) {
+		return windowAudit{}, errors.New("audit requires a configured tenant and source")
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = sourceClient()
 	}
 	// The counts of the audit are not those of a bounded export.
 	cfg.MaxSamples = math.MaxInt
-	audit := windowAudit{cfg: cfg, source: cfg.Sources[i], tenant: tenant, store: a.Store, retryDelay: a.retryDelay}
+	audit := windowAudit{cfg: cfg, source: Source{ID: a.SourceID, URL: streams[0].URL}, streams: streams, tenant: tenant, store: a.Store, retryDelay: a.retryDelay}
 	if err := cfg.validateTime(a.Start, a.End, a.Now()); err != nil {
 		return audit, err
 	}
 	for start := a.Start; start < a.End; {
-		w, err := a.window(ctx, tenant, start)
+		windows, err := a.windows(ctx, audit, start)
 		if err != nil {
 			return audit, err
 		}
-		start = w.End
+		start = windows[0].End
 	}
 	return audit, nil
 }
 
-// auditWindow audits the published window that starts at start. A backfill or a
-// compaction can replace it meanwhile, and then the audit of it starts again.
+// auditStreams returns the streams that hold the series of a source: the source
+// itself, or all its shards.
+func auditStreams(cfg Config, id string) ([]Source, error) {
+	ids := map[string]bool{id: true}
+	for _, sharded := range cfg.ShardedSources {
+		shards, err := sharded.Shards()
+		if err != nil {
+			return nil, err
+		}
+		for _, shard := range shards {
+			if shard.ID == id {
+				return nil, fmt.Errorf("%s is one shard; audit all shards of source %s together", id, sharded.ID)
+			}
+			if sharded.ID == id {
+				ids[shard.ID] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(cfg.Sources), func(s Source) bool { return !ids[s.ID] }), nil
+}
+
+// auditWindow audits the published window that starts at start, of all shards. A
+// backfill or a compaction can replace it meanwhile, and then the audit of it
+// starts again.
 func (a *Auditor) auditWindow(ctx context.Context, audit windowAudit, start int64) (AuditWindow, error) {
-	w, err := a.window(ctx, audit.tenant, start)
+	windows, err := a.windows(ctx, audit, start)
 	if err != nil {
 		return AuditWindow{}, err
 	}
 	for attempt := 1; ; attempt++ {
-		run := audit
+		run, w := audit, windows[0]
 		run.start, run.end = w.Start, w.End
 		if err = audit.cfg.validateTime(w.Start, w.End, a.Now()); err != nil {
 			return AuditWindow{StartMS: w.Start, EndMS: w.End}, err
 		}
-		runErr := run.run(ctx, w)
+		runErr := run.run(ctx, windows)
 		// The source must have had the whole window until now.
 		if err = audit.cfg.validateTime(w.Start, w.End, a.Now()); err != nil || ctx.Err() != nil {
 			return run.report, errors.Join(runErr, err)
 		}
-		after, err := a.window(ctx, audit.tenant, start)
+		after, err := a.windows(ctx, audit, start)
 		if err != nil {
 			return run.report, errors.Join(runErr, err)
 		}
-		if after.End == w.End && slices.EqualFunc(after.Packs, w.Packs, func(a, b catalog.PackRef) bool { return a.IndexKey == b.IndexKey }) {
+		if slices.EqualFunc(after, windows, sameWindow) {
 			return run.report, runErr
 		}
 		if attempt == auditAttempts {
 			return run.report, errors.Join(runErr, errors.New("the window was replaced during each attempt to audit it"))
 		}
-		w = after
+		windows = after
 	}
 }
 
-// window returns the published window that starts at start.
-func (a *Auditor) window(ctx context.Context, tenant pack.Tenant, start int64) (catalog.Window, error) {
+func sameWindow(a, b catalog.Window) bool {
+	return a.End == b.End && slices.EqualFunc(a.Packs, b.Packs, func(a, b catalog.PackRef) bool { return a.IndexKey == b.IndexKey })
+}
+
+// windows returns the published window that starts at start, of each stream. A
+// series is looked for in all of them, so they must end together.
+func (a *Auditor) windows(ctx context.Context, audit windowAudit, start int64) ([]catalog.Window, error) {
+	windows := make([]catalog.Window, len(audit.streams))
+	for i, stream := range audit.streams {
+		var err error
+		if windows[i], err = a.window(ctx, audit.tenant, stream.ID, start); err != nil {
+			return nil, fmt.Errorf("source %s: %w", stream.ID, err)
+		}
+		if end := windows[0].End; windows[i].End != end {
+			return nil, fmt.Errorf("the windows at %d of the shards %s and %s end at %d and %d; compact all shards to the same bounds before the audit",
+				start, audit.streams[0].ID, stream.ID, end, windows[i].End)
+		}
+	}
+	return windows, nil
+}
+
+// window returns the published window of a stream that starts at start.
+func (a *Auditor) window(ctx context.Context, tenant pack.Tenant, sourceID string, start int64) (catalog.Window, error) {
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	plan, err := a.Catalog.Select(readCtx, catalog.Selection{Tenant: tenant.String(), SourceID: a.SourceID, Start: start, End: start + 1})
+	plan, err := a.Catalog.Select(readCtx, catalog.Selection{Tenant: tenant.String(), SourceID: sourceID, Start: start, End: start + 1})
 	if err != nil {
 		return catalog.Window{}, err
 	}
@@ -263,8 +312,10 @@ func seriesIDOfKey(key string) seriesID {
 }
 
 type windowAudit struct {
-	cfg        Config
-	source     Source
+	cfg    Config
+	source Source
+	// streams are the shards of the source, or the source alone.
+	streams    []Source
 	tenant     pack.Tenant
 	store      objectstore.BlobStore
 	retryDelay time.Duration
@@ -281,12 +332,22 @@ type windowAudit struct {
 
 const listedSeries = -1
 
-func (w *windowAudit) run(ctx context.Context, window catalog.Window) error {
+func (w *windowAudit) run(ctx context.Context, windows []catalog.Window) error {
 	w.report = AuditWindow{StartMS: w.start, EndMS: w.end}
 	w.problems = map[string]bool{}
-	if err := w.readIndexes(ctx, window); err != nil {
-		return err
+	w.published = map[seriesID]int32{}
+	names := map[string]int32{}
+	for i, window := range windows {
+		if err := w.readIndexes(ctx, w.streams[i], window, names); err != nil {
+			return err
+		}
 	}
+	w.report.PublishedSeries = len(w.published)
+	return w.compareAll(ctx)
+}
+
+// compareAll lists every series of the source, and compares them.
+func (w *windowAudit) compareAll(ctx context.Context) error {
 	names, expected, err := w.metricNames(ctx)
 	if err != nil {
 		return fmt.Errorf("metric names of the source: %w", err)
@@ -341,10 +402,10 @@ func (w *windowAudit) checkAllListed() {
 	}
 }
 
-// readIndexes collects the series of the window and their names.
-func (w *windowAudit) readIndexes(ctx context.Context, window catalog.Window) error {
-	w.published = map[seriesID]int32{}
-	names := map[string]int32{}
+// readIndexes collects the series of the window of one stream, and their names
+// with the positions in w.names.
+func (w *windowAudit) readIndexes(ctx context.Context, stream Source, window catalog.Window, names map[string]int32) error {
+	misplaced := 0
 	for _, ref := range window.Packs {
 		data, err := objectstore.GetAtMost(ctx, w.store, ref.IndexKey, ref.IndexBytes)
 		if err != nil {
@@ -369,9 +430,14 @@ func (w *windowAudit) readIndexes(ctx context.Context, window catalog.Window) er
 				names[name], w.names = i, append(w.names, name)
 			}
 			w.published[seriesIDOf(s.Labels)] = i
+			if !stream.Shard.Matches(s.Labels) {
+				misplaced++
+			}
 		}
 	}
-	w.report.PublishedSeries = len(w.published)
+	if misplaced > 0 {
+		w.problem(nil, "%d series in the shard %s do not meet its conditions, and can be in another shard too", misplaced, stream.ID)
+	}
 	return nil
 }
 

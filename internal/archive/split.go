@@ -128,8 +128,18 @@ func splitGroupByDay(ctx context.Context, cfg Config, source Source, tenant pack
 	if err != nil {
 		return nil, fmt.Errorf("series counts of the source: %w", err)
 	}
-	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries, counts.TotalSeries); node != nil {
-		return group.Divide(node)
+	node, err := divideCounted(ctx, cfg, source, tenant, group, day, counts, targetGroupSeries)
+	if err != nil {
+		return nil, err
+	}
+	return group.Divide(node)
+}
+
+// divideCounted returns a tree that divides a group with these counts into parts
+// of about target series.
+func divideCounted(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, day time.Time, counts *indexCounts, target int64) (*seriesgroup.Node, error) {
+	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries, counts.TotalSeries, target); node != nil {
+		return node, nil
 	}
 	// More values divide a metric more evenly. A label with one value divides
 	// it only if some series do not have the label.
@@ -149,15 +159,15 @@ func splitGroupByDay(ctx context.Context, cfg Config, source Source, tenant pack
 		if err != nil {
 			return nil, fmt.Errorf("series counts of the source by label: %w", err)
 		}
-		if node := divide(label.Name, values.SeriesByValue, values.withLabel(label.Name), values.TotalSeries); node != nil {
-			return group.Divide(node)
+		if node := divide(label.Name, values.SeriesByValue, values.withLabel(label.Name), values.TotalSeries, target); node != nil {
+			return node, nil
 		}
 	}
 	return nil, errNoSplit
 }
 
 // divide returns a tree that divides series by the values of one label into
-// two parts at least, and into parts of about targetGroupSeries if there are
+// two parts at least, and into parts of about target series if there are
 // more. labelled counts the series with the label, and total also those without
 // it. It returns nil if no allowed prefix divides the values.
 //
@@ -166,7 +176,7 @@ func splitGroupByDay(ctx context.Context, cfg Config, source Source, tenant pack
 // all have the prefix of a listed one. They are taken to be spread like the
 // listed values, and each part has a listed value, or series without the label.
 // So no part has all series again.
-func divide(label string, values []weighted, labelled, total int64) *seriesgroup.Node {
+func divide(label string, values []weighted, labelled, total, target int64) *seriesgroup.Node {
 	values = slices.DeleteFunc(slices.Clone(values), func(v weighted) bool { return v.Name == "" || v.Count <= 0 })
 	sum := sumOf(values)
 	if sum == 0 {
@@ -180,7 +190,7 @@ func divide(label string, values []weighted, labelled, total int64) *seriesgroup
 		sum += without
 	}
 	slices.SortFunc(values, func(a, b weighted) int { return strings.Compare(a.Name, b.Name) })
-	return divideSorted(label, values, min(max(1, int64(targetGroupSeries*listed)), sum-1))
+	return divideSorted(label, values, min(max(1, int64(float64(target)*listed)), sum-1))
 }
 
 func sumOf(values []weighted) int64 {

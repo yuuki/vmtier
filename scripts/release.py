@@ -1077,6 +1077,11 @@ def smoke(args):
         if refused.returncode == 0 or 'outside the published range' not in refused.stderr \
                 or json.loads(refused.stdout).get('replaced_windows') != 0:
             raise ReleaseError(f'unexpected backfill result on empty catalog: {refused.stdout} {refused.stderr}')
+        # No source answers: the command prints its report and fails.
+        refused = subprocess.run([str(binary), 'shards', '-config', str(tmp / 'config.json')],
+                                 check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if refused.returncode == 0 or not json.loads(refused.stdout).get('error'):
+            raise ReleaseError(f'unexpected shards result without a source: {refused.stdout} {refused.stderr}')
         # The audit prints its report and refuses a range without published windows.
         refused = subprocess.run([str(binary), 'audit', '-config', str(tmp / 'grown.json'), '-tenant', '1:2',
                                   '-start', str(config['coverage_start_ms']), '-end', str(config['coverage_start_ms'] + 3600000)],

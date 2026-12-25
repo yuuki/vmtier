@@ -2,8 +2,7 @@
 
 ## Status
 
-Proposed, except for items 1 to 3 and the first two parts of item 4 (shards in the configuration and the
-contract, and one selection query), which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 4, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -367,8 +366,18 @@ its own ID, coverage and publications.
 - The shards of a source share its failures. After three shards in a row that time
   out, the archiver leaves the others for the next pass, which begins with them.
   Otherwise a source that hangs would delay the healthy ones by one timeout for each shard.
-- The audit refuses shards until it covers all shards of a source together: it
-  finds series through metric names, not through the selector of a shard.
+- The audit covers all shards of a source together: it finds series through metric
+  names, not through the selector of a shard. Their windows must have the same
+  bounds. It also reports series that are in a shard whose conditions they do not meet.
+- `vmtier shards` proposes the tree. It divides the series by the index statistics
+  of one day like the archiver divides a window, but down to 250,000
+  series, a third of what the packs of a window hold without sharing. The
+  statistics list only the 1,000 largest names or values, so each part is counted again,
+  and divided further if it is too large. One tree serves all tenants, so the tenant
+  with the most series in a part decides. The result is a proposal: the command writes no
+  configuration, and measures a tree that an operator changed.
+- The command also sends a query with the longest selector of the archiver,
+  because a lower limit of the source would show only when a shard is first divided.
 - History import refuses shards at first, because they share one URL, and manual
   backfill refuses a window above its present limits. Both stay limited until
   they work group by group. Compaction already skips spans of this size.

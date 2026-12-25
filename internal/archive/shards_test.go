@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,12 +118,6 @@ func TestCommandsThatRefuseShards(t *testing.T) {
 	source := &groupSource{series: namedSeries("a", "b"), samples: 10}
 	cfg := shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}})
 	cfg.StartMS, cfg.EndMS = groupStart, groupEnd
-	a, _ := newSQLiteArchiver(t, cfg)
-	now := time.UnixMilli(groupEnd).Add(cfg.Age)
-	audit := &Auditor{Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: cfg.Tenants[0], SourceID: "hot.0000", Start: groupStart, End: groupEnd, Now: func() time.Time { return now }}
-	if _, err := audit.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "shards") {
-		t.Errorf("audit: %v", err)
-	}
 	if err := cfg.ReadOverlap(context.Background(), cfg.Tenants[0], "hot.0000", groupStart, groupEnd, nil); !errors.Is(err, errShardedHistory) {
 		t.Errorf("overlap: %v", err)
 	}
@@ -223,4 +218,89 @@ func publishedIndex(t *testing.T, store interface {
 		t.Fatal(err)
 	}
 	return idx
+}
+
+func auditedShards(t *testing.T, source *groupSource) *Auditor {
+	t.Helper()
+	cfg := shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"},
+		With: &seriesgroup.Node{Label: "host", Prefixes: []string{"x"}}})
+	a, _ := newSQLiteArchiver(t, cfg)
+	return auditOf(t, a, cfg, "hot")
+}
+
+func shardSeries() []map[string]string {
+	var series []map[string]string
+	for i := range 40 {
+		series = append(series, map[string]string{"__name__": fmt.Sprintf("%c%d", 'a'+i%4, i/8), "host": fmt.Sprintf("%c%d", 'x'+i%3, i)})
+	}
+	return append(series, map[string]string{"job": "nameless"}, map[string]string{"__name__": "a"})
+}
+
+// The audit compares the lists of the source with all shards together, and
+// finds a series that belongs to any of them.
+func TestAuditOfShards(t *testing.T) {
+	source := &groupSource{series: shardSeries(), samples: 10}
+	audit := auditedShards(t, source)
+	result, err := audit.Run(context.Background())
+	if err != nil || !result.Complete || result.Shards != 3 || len(result.Windows) != 1 || result.Windows[0].PublishedSeries != 42 || result.Windows[0].ListedSeries != 42 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	missing := []map[string]string{{"__name__": "a0", "host": "x"}, {"__name__": "b0"}, {"__name__": "z"}, {"job": "other"}}
+	source.series = append(slices.Clone(source.series), missing...)
+	result, err = audit.Run(context.Background())
+	if !errors.Is(err, ErrSeriesMissing) || !result.Complete || result.MissingSeries != len(missing) {
+		t.Fatalf("%+v: %v", result, err)
+	}
+
+	for name, tc := range map[string]struct {
+		change func(*Auditor)
+		want   string
+	}{
+		"one shard": {func(a *Auditor) { a.SourceID = "hot.0001" }, "audit all shards of source hot together"},
+		"windows of other bounds": {func(a *Auditor) {
+			a.Catalog = changedShard{a.Catalog, "hot.0001", func(w *catalog.Window) { w.End -= 1000 }}
+		}, "compact all shards to the same bounds"},
+		"a shard without a window": {func(a *Auditor) {
+			a.Catalog = changedShard{Repository: a.Catalog, shard: "hot.0002"}
+		}, "source hot.0002: no window is published"},
+	} {
+		changed := *audit
+		tc.change(&changed)
+		if result, err := changed.Run(context.Background()); err == nil || !strings.Contains(err.Error(), tc.want) || result.Complete || len(result.Windows) != 0 {
+			t.Errorf("%s: %+v: %v", name, result, err)
+		}
+	}
+}
+
+// A series in a shard whose conditions it does not meet can be in two shards.
+func TestAuditFindsSeriesInAnotherShard(t *testing.T) {
+	audit := auditedShards(t, &groupSource{series: shardSeries(), samples: 10})
+	sources := audit.Config.Sources
+	sources[0].Shard, sources[1].Shard = sources[1].Shard, sources[0].Shard
+	result, err := audit.Run(context.Background())
+	incomplete(t, result, err, "in the shard hot.0000 do not meet its conditions")
+	if result.MissingSeries != 0 || result.Windows[0].ProblemCount != 2 {
+		t.Fatalf("%+v", result)
+	}
+}
+
+// changedShard changes the windows of one shard, or leaves them out.
+type changedShard struct {
+	catalog.Repository
+	shard  string
+	change func(*catalog.Window)
+}
+
+func (c changedShard) Select(ctx context.Context, q catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := c.Repository.Select(ctx, q)
+	if q.SourceID != c.shard {
+		return plan, err
+	}
+	if c.change == nil {
+		plan.Windows = nil
+	}
+	for i := range plan.Windows {
+		c.change(&plan.Windows[i])
+	}
+	return plan, err
 }

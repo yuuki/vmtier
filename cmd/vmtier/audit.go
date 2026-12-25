@@ -24,7 +24,7 @@ func runAuditCommand(args []string) error {
 	fs.Int64Var(&opt.start, "start", 0, "inclusive epoch milliseconds of the first published window")
 	fs.Int64Var(&opt.end, "end", 0, "exclusive epoch milliseconds of the last published window")
 	fs.StringVar(&opt.tenant, "tenant", "", "configured tenant (required when more than one)")
-	fs.StringVar(&opt.source, "source", "", "configured source ID (required when more than one)")
+	fs.StringVar(&opt.source, "source", "", "configured source ID, with all its shards (required when more than one)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
@@ -48,10 +48,7 @@ func runAudit(ctx context.Context, c *config.Config, opt auditOptions, out io.Wr
 	if opt.tenant == "" && len(c.Tenants) == 1 {
 		opt.tenant = c.Tenants[0]
 	}
-	var err error
-	if opt.source, err = c.SelectSource(opt.source); err != nil {
-		return err
-	}
+	opt.source = c.SelectWholeSource(opt.source)
 	if opt.tenant == "" || opt.source == "" {
 		return errors.New("select one configured -tenant and -source for audit")
 	}
