@@ -35,8 +35,8 @@ type StreamCapacity struct {
 
 // CapacityReader is implemented by the service backends. Each observation
 // reads the catalog in one read-only transaction that also checks its state:
-// one row and the newest window per stream, never a scan of the windows or packs. It performs no
-// catalog write and no object-store operation.
+// one row and the newest window per stream, never a scan of the windows or
+// packs. It performs no catalog write and no object-store operation.
 type CapacityReader interface {
 	Capacity(ctx context.Context) (Capacity, error)
 }

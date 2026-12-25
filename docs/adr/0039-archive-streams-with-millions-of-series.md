@@ -426,8 +426,8 @@ Without a change, a query reads the index of every pack in its range.
   a second one, and a range behind all coverage loads none (implemented with item 4).
   Before, each source needed two statements and each window one. With 256 shards a
   selection of 257 windows takes 3 ms instead of 15 ms on SQLite, and 21 ms on
-  PostgreSQL with a delay of about 1 ms for each of 12 messages, whatever the number of
-  shards. A query that only Hot answers takes 0.5 ms instead of 10 ms on SQLite.
+  PostgreSQL with a delay of about 1 ms for each message. It sends 12 messages, whatever
+  the number of shards. A query that only Hot answers takes 0.5 ms instead of 10 ms on SQLite.
 
 - **Indexes of one query are read in parallel**, with a small bound below the
   requests in flight of the budget. Without this the latency of the store, not its

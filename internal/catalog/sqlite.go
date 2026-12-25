@@ -565,7 +565,7 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 }
 
 // sqliteWindowQuery selects the stored windows of a tenant (?1) that overlap
-// [?2, ?3+1), of one source (?4) or of all (”), if the coverage of the source
+// [?2, ?3+1), of one source or, if ?4 is empty, of all, if the coverage of the source
 // reaches into the selection. Because the spans of a stream do not overlap, at
 // most one that starts at or before ?2 can reach into it; one index seek for each
 // stream finds its start without a scan of earlier history. SQLite keeps the order

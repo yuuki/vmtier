@@ -222,7 +222,7 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	}
 	details := strings.Join(plans["window_selection"], " ")
 	for _, search := range []string{"SEARCH c USING PRIMARY KEY (tenant=?)", "SEARCH w USING INDEX", "(tenant=? AND source_id=? AND start_ms>? AND start_ms<?)", "SEARCH p USING COVERING INDEX"} {
-		if !strings.Contains(details, search) || strings.Contains(details, "SCAN") {
+		if !strings.Contains(details, search) || strings.Contains(details, "SCAN") || strings.Contains(details, "TEMP B-TREE") {
 			t.Fatalf("window selection does not use a bounded index search for each source: %s", details)
 		}
 	}
@@ -231,6 +231,9 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	}
 	if details := strings.Join(plans["pack_selection"], " "); !strings.Contains(details, "SEARCH packs USING PRIMARY KEY") || strings.Contains(details, "TEMP B-TREE") {
 		t.Fatalf("pack selection does not use primary key: %s", details)
+	}
+	if details := strings.Join(plans["capacity_streams"], " "); !strings.Contains(details, "SEARCH w USING INDEX") || !strings.Contains(details, "(tenant=? AND source_id=?)") {
+		t.Fatalf("the newest window of a stream does not use an index search: %s", details)
 	}
 	result["query_plans"] = plans
 	var refusals []map[string]any

@@ -53,10 +53,11 @@ func streamTotalsBackfillSQL(coverage, windows, packs string) string {
 }
 
 // streamTotalsSQL reads every stream's totals, and the packs of its newest window
-// with one index seek for each stream.
+// with one index seek for each stream. A stream without windows is left out of
+// the seek: PostgreSQL could choose an index of all sources and read all of it.
 func streamTotalsSQL(coverage, windows string) string {
 	return `SELECT tenant, source_id, committed_packs, committed_data_bytes, committed_index_bytes,
- COALESCE((SELECT w.pack_count FROM ` + windows + ` w WHERE w.tenant=c.tenant AND w.source_id=c.source_id ORDER BY w.start_ms DESC LIMIT 1),0) FROM ` + coverage + ` c`
+ COALESCE((SELECT w.pack_count FROM ` + windows + ` w WHERE c.end_ms>c.start_ms AND w.tenant=c.tenant AND w.source_id=c.source_id ORDER BY w.start_ms DESC LIMIT 1),0) FROM ` + coverage + ` c`
 }
 
 // readStreamTotals reads the rows of streamTotalsSQL by stream.

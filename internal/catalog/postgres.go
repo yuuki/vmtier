@@ -536,14 +536,17 @@ func (p *Postgres) Select(ctx context.Context, sel Selection) (QueryPlan, error)
 
 // postgresWindowQuery is sqliteWindowQuery with the same arguments. It is one
 // statement, so that the number of round trips does not depend on the number of
-// shards. OFFSET 0 and the LIMIT in the lateral query, which the outer one makes
-// redundant, keep the planner from other join orders, which can read the whole
-// history of a stream.
+// shards. The planner can expect wrong numbers of rows, above all after streams
+// were added, and then read the whole history for each stream:
+//   - OFFSET 0 and the LIMIT in the lateral query, which the outer one makes
+//     redundant, keep it from other join orders.
+//   - A stream that starts after $2 has no earlier window to look for.
+//   - end_ms+0 keeps it from the index windows_end, which has all sources.
 const postgresWindowQuery = `SELECT w.id,c.source_id,w.start_ms,w.end_ms,w.generation,w.pack_count,w.digest
  FROM %[1]s c
- CROSS JOIN LATERAL (SELECT COALESCE((SELECT MAX(p.start_ms) FROM %[2]s p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=$2),$2) AS lower OFFSET 0) b
+ CROSS JOIN LATERAL (SELECT COALESCE(CASE WHEN c.start_ms<=$2 THEN (SELECT MAX(p.start_ms) FROM %[2]s p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=$2) END,$2) AS lower OFFSET 0) b
  CROSS JOIN LATERAL (SELECT id,start_ms,end_ms,generation,pack_count,digest FROM %[2]s
-  WHERE tenant=c.tenant AND source_id=c.source_id AND start_ms>=b.lower AND start_ms<=$3 AND end_ms>$2 ORDER BY start_ms LIMIT $5) w
+  WHERE tenant=c.tenant AND source_id=c.source_id AND start_ms>=b.lower AND start_ms<=$3 AND end_ms+0>$2 ORDER BY start_ms LIMIT $5) w
  WHERE c.tenant=$1 AND c.end_ms>$2 AND ($4='' OR c.source_id=$4)
  LIMIT $5`
 
