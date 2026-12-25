@@ -56,11 +56,30 @@ type groupSource struct {
 	refuse  func(path string, matching int) (status int, message string)
 	exports [][]map[string]string
 	index   int
+
+	// matched has the answers of matching for matchedSeries: the windows of a
+	// test repeat their selectors.
+	matched       map[string][]map[string]string
+	matchedSeries []map[string]string
 }
 
-// matching evaluates a selector as the source does: a missing label is empty,
-// and a regular expression is anchored.
 func (s *groupSource) matching(selector string) []map[string]string {
+	if len(s.series) != len(s.matchedSeries) || len(s.series) > 0 && &s.series[0] != &s.matchedSeries[0] {
+		s.matched, s.matchedSeries = map[string][]map[string]string{}, s.series
+	}
+	out, ok := s.matched[selector]
+	if !ok {
+		out = s.evaluate(selector)
+		if s.matched != nil {
+			s.matched[selector] = slices.Clip(out)
+		}
+	}
+	return out
+}
+
+// evaluate answers a selector as the source does: a missing label is empty,
+// and a regular expression is anchored.
+func (s *groupSource) evaluate(selector string) []map[string]string {
 	if selector == "" {
 		return s.series
 	}
@@ -1363,11 +1382,11 @@ func TestMergedGroupDoesNotFallBack(t *testing.T) {
 // merged group that exceeds it. Larger groups are tried again later, and less
 // and less often.
 func TestSourceLimitIsLearned(t *testing.T) {
-	source := &groupSource{series: letterNames(300), samples: 1}
-	limit := 15
+	source := &groupSource{series: letterNames(160), samples: 1}
+	limit := 8
 	source.refuse = func(path string, matching int) (int, string) {
 		if path == "query" && matching > limit {
-			return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 15"
+			return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 8"
 		}
 		return 0, ""
 	}
@@ -1395,7 +1414,7 @@ func TestSourceLimitIsLearned(t *testing.T) {
 			quiet++
 		}
 	}
-	if total > 24 || quiet < windows-12 || groups[windows-1] > 100 {
+	if total > 24 || quiet < windows-12 || groups[windows-1] > 60 {
 		t.Fatalf("failed exports %v for %v groups", failed, groups)
 	}
 	if late := failed[4*refusedWindows:]; slices.Max(late) > 3 {
