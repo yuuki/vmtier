@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 // workerReport starts the report of a violated property of specs/workers.qnt,
@@ -95,9 +96,15 @@ type watchedCatalog struct {
 	// publish replaces a publication if it is set. commit runs the real one.
 	publish func(p catalog.Publication, commit func() (uint64, error)) (uint64, error)
 	status  func() error
-	mu      sync.Mutex
-	active  int
-	overlap bool
+	// record runs before the keys of a window are recorded.
+	record func(tenant string) error
+	// pause gives another publication the time to overlap.
+	pause time.Duration
+	// noDeadline is true if a publication had no deadline.
+	noDeadline bool
+	mu         sync.Mutex
+	active     int
+	overlap    bool
 	// foreign is true if another process changed the catalog since the last
 	// time that the archiver read it.
 	foreign bool
@@ -116,13 +123,24 @@ func (c *watchedCatalog) Status(ctx context.Context) (catalog.Status, error) {
 	return c.Repository.Status(ctx)
 }
 
+func (c *watchedCatalog) RecordPendingObjects(ctx context.Context, tenant string, objects []catalog.PendingObject) error {
+	if c.record != nil {
+		if err := c.record(tenant); err != nil {
+			return err
+		}
+	}
+	return c.Repository.RecordPendingObjects(ctx, tenant, objects)
+}
+
 func (c *watchedCatalog) PublishWindow(ctx context.Context, generation uint64, p catalog.Publication) (uint64, error) {
 	c.mu.Lock()
 	c.active++
 	c.overlap = c.overlap || c.active > 1
+	if _, ok := ctx.Deadline(); !ok {
+		c.noDeadline = true
+	}
 	c.mu.Unlock()
-	// Give another publication the time to overlap.
-	time.Sleep(time.Millisecond)
+	time.Sleep(c.pause)
 	commit := func() (uint64, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -188,16 +206,25 @@ func requireArchived(t *testing.T, a *Archiver, now time.Time) {
 func TestWorkersArchiveStreamsAtTheSameTime(t *testing.T) {
 	a, source, repo := workerArchiver(t, 3, 7)
 	source.before = together(3)
+	repo.pause = 30 * time.Millisecond
+	memory := &MemoryStats{}
+	a.Config.Memory = memory
 	committed := 0
 	a.OnWindowCommitted = func(string, string, time.Duration) { committed++ }
 	for range 2 {
 		result, err := a.RunPass(t.Context(), testNow)
+		repo.requireNothingWasted(t)
 		if err != nil || result.CommittedWindows != 7 || result.Samples != 21 {
 			t.Fatalf("%+v: %v", result, err)
 		}
 	}
-	repo.requireNothingWasted(t)
 	source.requireOneAttemptPerStream(t)
+	if repo.noDeadline {
+		t.Fatal("a publication is not bounded by the timeout of its window")
+	}
+	if m := memory.Snapshot(); m.VerifierBytes != 0 || m.PackBytes != 0 || m.NormalizerBytes != 0 || m.VerifierPeakBytes == 0 || m.PackPeakBytes == 0 {
+		t.Fatalf("memory after the pass: %+v", m)
+	}
 	if source.most != 3 || committed != 14 {
 		t.Fatalf("%d exports at the same time, %d windows observed", source.most, committed)
 	}
@@ -266,11 +293,12 @@ func TestWorkerDropsAWindowThatAnotherProcessPublished(t *testing.T) {
 func TestWorkerChecksRetentionAfterItsTurn(t *testing.T) {
 	a, source, repo := workerArchiver(t, 2, 2)
 	source.before = together(2)
-	// The oldest window leaves the safety margin 700ms after testNow.
-	a.Config.Retention = 4*time.Hour + 700*time.Millisecond
+	// The oldest window leaves the safety margin 2s after testNow.
+	a.Config.Retention = 4*time.Hour + 2*time.Second
+	expired := time.Now().Add(2100 * time.Millisecond)
 	repo.publish = func(_ catalog.Publication, commit func() (uint64, error)) (uint64, error) {
 		next, err := commit()
-		time.Sleep(800 * time.Millisecond)
+		time.Sleep(time.Until(expired))
 		return next, err
 	}
 	result, err := a.RunPass(t.Context(), testNow)
@@ -296,7 +324,7 @@ func TestLeaseLossStopsEveryWorker(t *testing.T) {
 	repo.publish = func(catalog.Publication, func() (uint64, error)) (uint64, error) {
 		return 0, fmt.Errorf("publish: %w", catalog.ErrLeaseLost)
 	}
-	a.WindowTimeout = 5 * time.Second
+	a.WindowTimeout = 10 * time.Second
 	failures := 0
 	a.OnWindowFailure = func(string, string, error) { failures++ }
 	result, err := a.RunPass(t.Context(), oneWindowNow)
@@ -307,6 +335,137 @@ func TestLeaseLossStopsEveryWorker(t *testing.T) {
 		t.Fatalf("%+v, %d failures: %v", result, failures, err)
 	}
 	source.requireOneAttemptPerStream(t)
+}
+
+// The ledger can find the lease lost before a window is finished.
+func TestLeaseLossWhileAWindowIsBuilt(t *testing.T) {
+	a, source, repo := workerArchiver(t, 2, 9)
+	source.before = together(2)
+	var mu sync.Mutex
+	records := 0
+	repo.record = func(string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		records++
+		return fmt.Errorf("record: %w", catalog.ErrLeaseLost)
+	}
+	_, err := a.RunPass(t.Context(), oneWindowNow)
+	if records > 2 {
+		t.Fatalf("%sS-WORK-3 NoStartAfterLeaseLoss\n%d attempts of 2 workers", workerReport, records)
+	}
+	if !errors.Is(err, catalog.ErrLeaseLost) {
+		t.Fatal(err)
+	}
+}
+
+// The lease loss is reported also if the pass had already ended for another
+// reason, after many failures.
+func TestLeaseLossAfterTheEndOfAPass(t *testing.T) {
+	a, source, repo := workerArchiver(t, 3, 30)
+	ended := make(chan struct{})
+	var mu sync.Mutex
+	failed := 0
+	repo.status = func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if failed < 14 {
+			return nil
+		}
+		select {
+		case <-ended:
+		default:
+			close(ended)
+		}
+		return errors.New("catalog unavailable")
+	}
+	source.before = func(ctx context.Context, tenant string) error {
+		if tenant == "10:0" {
+			select {
+			case <-ended:
+			case <-ctx.Done():
+			}
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		failed++
+		return io.ErrUnexpectedEOF
+	}
+	repo.record = func(string) error { return catalog.ErrLeaseLost }
+	if _, err := a.RunPass(t.Context(), oneWindowNow); !errors.Is(err, catalog.ErrLeaseLost) {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	default:
+		t.Fatal("the pass did not end before the lease was lost")
+	}
+}
+
+// A short outage of the catalog does not discard finished windows.
+func TestFinishedWindowsSurviveAFailedReload(t *testing.T) {
+	a, source, repo := workerArchiver(t, 4, 4)
+	source.before = together(4)
+	refused := errors.New("refused")
+	first, outage := true, 0
+	repo.publish = func(_ catalog.Publication, commit func() (uint64, error)) (uint64, error) {
+		if first {
+			first, outage = false, 3
+			return 0, refused
+		}
+		return commit()
+	}
+	repo.status = func() error {
+		if outage > 0 {
+			outage--
+			return errors.New("catalog unavailable")
+		}
+		return nil
+	}
+	result, err := a.RunPass(t.Context(), oneWindowNow)
+	if !errors.Is(err, refused) || strings.Contains(err.Error(), "unavailable") || result.CommittedWindows != 3 || outage != 0 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+}
+
+// lockedTransport serializes the requests of a source that is not safe for
+// concurrent use.
+type lockedTransport struct {
+	mu   sync.Mutex
+	next http.RoundTripper
+}
+
+func (l *lockedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.next.RoundTrip(r)
+}
+
+// A slow catalog is not a source that does not answer.
+func TestWaitForPublicationIsNotAStalledSource(t *testing.T) {
+	series := &groupSource{series: namedSeries("a", "b", "c", "d", "e", "f"), samples: 10}
+	var tree *seriesgroup.Node
+	for _, name := range []string{"e", "d", "c", "b", "a"} {
+		tree = &seriesgroup.Node{Label: "__name__", Prefixes: []string{name}, Without: tree}
+	}
+	cfg := shardedConfig(t, series, tree)
+	cfg.HTTPClient = &http.Client{Transport: &lockedTransport{next: series}}
+	a, _ := newSQLiteArchiver(t, cfg)
+	a.Workers, a.WindowTimeout = 6, 2*time.Second
+	repo := &watchedCatalog{Repository: a.Catalog}
+	repo.publish = func(_ catalog.Publication, commit func() (uint64, error)) (uint64, error) {
+		next, err := commit()
+		time.Sleep(2100 * time.Millisecond)
+		return next, err
+	}
+	a.Catalog = repo
+	result, err := a.RunPass(t.Context(), time.UnixMilli(groupEnd).Add(cfg.Age))
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waited for its publication") || result.CommittedWindows != 1 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	if len(a.stalled) != 0 {
+		t.Fatalf("shards count as stalled: %v", a.stalled)
+	}
 }
 
 // The error that tells that the lease is lost survives many other failures.

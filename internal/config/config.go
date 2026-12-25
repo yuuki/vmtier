@@ -394,9 +394,9 @@ func (c *Config) validateService() error {
 // MaxArchiveWorkers bounds the streams that are archived at the same time.
 const MaxArchiveWorkers = 16
 
-// validateArchiveWorkers keeps the workers from filling the S3 queue, which
-// refuses the requests of queries when it is full. Each worker has at most one
-// request at a time.
+// validateArchiveWorkers keeps the workers from holding every S3 request slot and
+// from filling the queue, which refuses the requests of queries when it is full.
+// Each worker has at most one request at a time.
 func (c *Config) validateArchiveWorkers() error {
 	if c.Service.ArchiveWorkers < 0 || c.Service.ArchiveWorkers > MaxArchiveWorkers {
 		return fmt.Errorf("service.archive_workers must be between 1 and %d", MaxArchiveWorkers)
@@ -405,7 +405,13 @@ func (c *Config) validateArchiveWorkers() error {
 	if err != nil {
 		return err
 	}
-	if c.Service.ArchiveWorkers > 1 && store.hasRequestLimits() && c.Service.ArchiveWorkers > store.MaxQueuedRequests/2 {
+	if c.Service.ArchiveWorkers <= 1 || !store.hasRequestLimits() {
+		return nil
+	}
+	if c.Service.ArchiveWorkers >= store.MaxConcurrentRequests {
+		return fmt.Errorf("service.archive_workers must be less than the %d concurrent S3 requests of a process, so that queries have a slot", store.MaxConcurrentRequests)
+	}
+	if c.Service.ArchiveWorkers > store.MaxQueuedRequests/2 {
 		return fmt.Errorf("service.archive_workers must be at most half of the %d queued S3 requests of a process", store.MaxQueuedRequests)
 	}
 	return nil

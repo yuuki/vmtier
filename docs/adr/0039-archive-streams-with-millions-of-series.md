@@ -403,7 +403,9 @@ or two copies of it during the read-back, times the number of workers.
 Workers share the S3 budget with queries, collection and compaction. The budget
 queues 64 requests and refuses more, and each worker waits for one request at a
 time, so the number of workers must stay far below the queue: at most half of the
-share of one process. The configured rate
+share of one process. An upload holds one of the concurrent requests until it ends.
+The workers must be fewer than these, so that a query always finds a slot that no
+upload holds. The configured rate
 of all processes together stays below the rate of the bucket, with room for
 retries: 80 of 100, which PostgreSQL deployments already divide by
 `service.max_replicas`.

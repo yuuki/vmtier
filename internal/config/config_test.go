@@ -41,6 +41,7 @@ func TestSQLiteServiceLimits(t *testing.T) {
 		"negative workers":             func(c *Config) { c.Service.ArchiveWorkers = -1 },
 		"too many workers":             func(c *Config) { c.Service.ArchiveWorkers = 17 },
 		"workers that fill the queue":  func(c *Config) { c.Service.ArchiveWorkers, c.Store.MaxQueuedRequests = 5, 9 },
+		"workers that take all slots":  func(c *Config) { c.Service.ArchiveWorkers = 8 },
 		"unbounded queue":              func(c *Config) { c.Store.MaxQueuedRequests = 100001 },
 		"unsafe endpoint":              func(c *Config) { c.Store.Endpoint = "https://user:secret@example.test" },
 	}
@@ -57,7 +58,7 @@ func TestSQLiteServiceLimits(t *testing.T) {
 		t.Fatal("streams are archived concurrently by default")
 	}
 	c.Service = Service{ArchiveInterval: "100ms", ArchiveTimeout: "30s", ArchiveWorkers: 16}
-	c.Store.RequestsPerSecond, c.Store.MaxConcurrentRequests, c.Store.MaxQueuedRequests = 8, 1, 32
+	c.Store.RequestsPerSecond, c.Store.MaxConcurrentRequests, c.Store.MaxQueuedRequests = 8, 17, 32
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

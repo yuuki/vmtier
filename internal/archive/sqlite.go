@@ -117,7 +117,8 @@ type archivePass struct {
 
 // maxStalls is the number of shards of a source that may fail one after another
 // in a pass because it does not answer. The shards share a URL, so the others
-// would only delay the healthy sources, each by the whole timeout.
+// would only delay the healthy sources, each by the whole timeout. Attempts of
+// other workers that already run are not counted.
 const maxStalls = 3
 
 func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int64, clock func() time.Time, out *Result) *archivePass {
@@ -268,6 +269,9 @@ func (p *archivePass) runStream(ctx context.Context, cfg Config, next attempt) e
 	defer p.mu.Unlock()
 	if err == nil {
 		err = p.publish(windowCtx, next, window)
+	} else {
+		// Only these errors can come from the source.
+		p.recordStall(next.source, next.key, err)
 	}
 	result := window.result
 	p.out.NormalizationFallbacks += result.NormalizationFallbacks
@@ -276,7 +280,6 @@ func (p *archivePass) runStream(ctx context.Context, cfg Config, next attempt) e
 	}
 	if err != nil {
 		p.recordFailure(next, result.exports, err)
-		p.recordStall(next.source, next.key, err)
 		p.reloadNeeded = true
 	}
 	return err
@@ -286,13 +289,10 @@ func (p *archivePass) runStream(ctx context.Context, cfg Config, next attempt) e
 // publication while this window was built or waited, so that the state of the
 // pass is read again before this publication, not only before the next attempt.
 func (p *archivePass) publish(ctx context.Context, next attempt, window stagedWindow) error {
-	if err := ctx.Err(); err != nil {
+	if err := p.reloadForPublication(ctx); err != nil {
 		return err
 	}
-	if p.reloadNeeded {
-		if err := p.reload(ctx); err != nil {
-			return err
-		}
+	if p.refreshed != nil {
 		if end := p.refreshed[next.key].End; end != next.start {
 			return fmt.Errorf("another process moved the coverage to %d while the window was built", end)
 		}
@@ -302,6 +302,38 @@ func (p *archivePass) publish(ctx context.Context, next attempt, window stagedWi
 		p.generation = generation
 	}
 	return err
+}
+
+const (
+	// maxReloadTime bounds the attempts to read the catalog state for a finished
+	// window, so that a short outage does not discard it.
+	maxReloadTime = 30 * time.Second
+	reloadDelay   = 200 * time.Millisecond
+)
+
+// reloadForPublication reads the catalog state again if an error requires it. It
+// releases the lock between its attempts, and any worker can succeed for all.
+func (p *archivePass) reloadForPublication(ctx context.Context) error {
+	giveUp := time.Now().Add(maxReloadTime)
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("a finished window waited for its publication: %w", err)
+		}
+		if !p.reloadNeeded {
+			return nil
+		}
+		err := p.reload(ctx)
+		if err == nil || time.Now().After(giveUp) {
+			return err
+		}
+		slog.Warn("cannot read the catalog state for a finished window", "error", err)
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(reloadDelay):
+		}
+		p.mu.Lock()
+	}
 }
 
 func (p *archivePass) recordCommit(next attempt, result *Result) {
@@ -353,11 +385,14 @@ func (p *archivePass) recordFailure(next attempt, exports int, err error) {
 	p.archiver.retryAfter[next.key] = p.clock().Add(p.retryDelay(next.key, exports))
 	slog.Error("archive stream failed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", next.start, "end_ms", next.end, "error", err)
 	failure := fmt.Errorf("archive tenant %s source %s window [%d,%d): %w", stream.Tenant, stream.SourceID, next.start, next.end, err)
-	if p.ended == nil && errors.Is(err, catalog.ErrLeaseLost) {
-		p.ended = failure
-		return
+	if errors.Is(err, catalog.ErrLeaseLost) {
+		// The last error of the pass is always reported, and the owner stops for
+		// this one.
+		failure, p.ended = p.ended, failure
 	}
-	p.failures = append(p.failures, failure)
+	if failure != nil {
+		p.failures = append(p.failures, failure)
+	}
 }
 
 // recordStall counts a shard whose source did not answer in time or at all. A
