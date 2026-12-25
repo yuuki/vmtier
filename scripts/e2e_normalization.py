@@ -21,6 +21,7 @@ drop reconstructs Hot; it is not natural VM retention expiry.
 """
 import argparse
 import datetime
+import hashlib
 import json
 from pathlib import Path
 import platform
@@ -439,6 +440,7 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'a source that lets a request select few series is archived in groups, with the samples of the whole export')
         self.check_shards(port)
+        self.check_shard_proposal(self.hot.select)
 
     def check_shards(self, port):
         """Archive the fixed shards of the same limited source, each in groups."""
@@ -471,6 +473,59 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'with every archived row also in Hot, stock vmselect over Hot and Cold returns the raw samples, the query results and the metadata of the reference')
 
+    def check_shard_proposal(self, port):
+        """Propose shards for two tenants that no other check reads.
+
+        The command measures a day that is over, which the fixture has not.
+        """
+        day = int(time.time()) // 86400 - 1
+        named, equal = '8:8', '9:9'
+        series = {
+            named: [{'__name__': f'metric_{name}', 'case': str(i)} for name in 'abcde' for i in range(3)] + [{'job': 'nameless'}],
+            # The source counts only the first 1,000 of these values.
+            equal: [{'__name__': 'equal', 'id': hashlib.sha256(str(i).encode()).hexdigest()} for i in range(5000)],
+        }
+        for tenant, labels in series.items():
+            remote_write(self.hot.insert, tenant, [(each, [(day * 86400_000 + HOUR, 1.0)]) for each in labels])
+        self.hot.flush()
+
+        def shards(name, tenants, limit, tree=None, expect_success=True):
+            config = self.work / f'shards-{name}.json'
+            cfg = json.loads((self.services['lossless']['store'].parent / 'config.json').read_text())
+            source = {'id': 'hot', 'url': f'http://127.0.0.1:{port}'}
+            cfg.update(tenants=tenants, sources=[source | ({'shards': tree} if tree else {})])
+            config.write_text(json.dumps(cfg))
+            log = self.work / f'shards-{name}.log'
+            self.procs.command_stats([self.binary, 'shards', '-config', config, '-max-series', limit,
+                                      '-replication-factor', 2], log, expect_success=expect_success)
+            return json.JSONDecoder().raw_decode(log.read_text()[log.read_text().index('{\n'):])[0]
+
+        whole = [{'tenant': tenant, 'series': len(labels)} for tenant, labels in series.items()]
+        # Stock VM counts a new series some seconds after its write. Until then
+        # the command can fail, because the source has no series.
+        began, counted = time.monotonic(), None
+        while counted is None or counted['tenants'] != whole:
+            assert time.monotonic() - began < 60, f'the source does not count the written series after 60s: {counted}'
+            try:
+                counted = shards('counted', [named, equal], 10**6)
+            except AssertionError:
+                counted = None
+            if counted is None or counted['tenants'] != whole:
+                time.sleep(1)
+        assert counted['proposed'] and not counted['shards'] and 'tree' not in counted, counted
+
+        report = {'named': shards('named', [named], 4), 'equal': shards('equal', [equal], 1000), 'both': shards('both', [named, equal], 1000)}
+        for name, limit, least in (('named', 4, 4), ('equal', 1000, 5)):
+            sizes = [shard['series'] for shard in report[name]['shards']]
+            assert least <= len(sizes) <= 2 * least and max(sizes) <= limit and sum(sizes) == len(series[report[name]['tenants'][0]['tenant']]), report[name]
+        measured = shards('measured', [named], 4, report['named']['tree'])
+        assert not measured['proposed'] and measured['shards'] == report['named']['shards'], (report, measured)
+        coarse = shards('coarse', [named], 4, {'label': '__name__', 'prefixes': ['zz']}, expect_success=False)
+        assert 'more series' in coarse['error'] and [s['series'] for s in coarse['shards']] == [0, 16], coarse
+        self.report['shard_proposal'] = report
+        self.report['checks'].append(
+            'the proposed shards of a source are small enough and few, hold all series, and are measured again with the same numbers')
+
     def _audit(self, config, label, tenant, expect_success=True):
         log = self.work / f'audit-{label}-{tenant.replace(":", "-")}.log'
         self.procs.command_stats([self.binary, 'audit', '-config', config, '-tenant', tenant,
@@ -492,14 +547,23 @@ class _NormalizationRunner:
         self.procs.stop(service['process'])
         assert service['process'].returncode == 0, service['process'].returncode
         config = service['store'].parent / 'config.json'
+        # The same source with shards, which are audited together.
+        self.archive('lossless', 'audited-shards', port, SHARD_TREE)
+        service = self.services.pop('audited-shards')
+        self.procs.stop(service['process'])
+        assert service['process'].returncode == 0, service['process'].returncode
+        sharded = service['store'].parent / 'config.json'
         windows = (self.boundary - self.start) // HOUR
         for tenant in self.tenants:
+            together = self._audit(sharded, 'sharded', tenant)
+            assert together['shards'] == SHARDS and together['complete'] and together['missing_series'] == 0, together
             report = self._audit(config, 'whole', tenant)
             assert report['complete'] and report['missing_series'] == 0 and len(report['windows']) == windows, report
             published = [w['published_series'] for w in report['windows']]
             assert all(n == 0 if tenant == EMPTY_TENANT else n > 10 for n in published), report
             assert all(w['listed_series'] == w['published_series'] + w['listed_without_samples']
                        for w in report['windows']), report
+            assert together['windows'] == report['windows'], (together, report)
 
         tenant, first = self.tenants[0], self.start + HOUR
         times = range(self.start, first, INTERVAL)
@@ -524,6 +588,8 @@ class _NormalizationRunner:
             assert time.monotonic() - began < 60, f'the audit does not find all series after 60s: {report}'
             time.sleep(1)
         assert report['missing_series'] == len(extra), report
+        together = self._audit(sharded, 'sharded-missing', tenant, expect_success=False)
+        assert together['complete'] and together['missing_series'] == len(extra), together
         self.procs.command_stats([self.binary, 'backfill', '-config', config, '-tenant', tenant,
                                   '-start', self.start, '-end', first], self.work / 'audit-backfill.log')
         repaired = self._audit(config, 'repaired', tenant)
@@ -532,7 +598,8 @@ class _NormalizationRunner:
             report['windows'][0]['published_series'] + len(extra), (report, repaired)
         self.report['audit'] = {'missing': report, 'repaired': repaired}
         self.report['checks'].append(
-            'the audit finds each series that only Hot has, reports no other, and passes after a backfill')
+            'the audit finds each series that only Hot has, reports no other, and passes after a backfill; '
+            'it reports the same for a source with shards')
 
     def wait_hot_all_series(self, late):
         """Wait until the recreated Hot serves its written series to the all-series selector.

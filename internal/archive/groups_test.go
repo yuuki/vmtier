@@ -281,12 +281,10 @@ func (s *groupSource) answer(function string, series []map[string]string) []byte
 // among equal ones.
 func indexStatistics(series []map[string]string, focus string) []byte {
 	names, values, withLabel, byLabel := map[string]int{}, map[string]int{}, map[string]int{}, map[string]map[string]bool{}
-	total := 0
+	// The source counts series without a name under the empty one.
+	total := len(series)
 	for _, labels := range series {
-		if labels["__name__"] != "" {
-			names[labels["__name__"]]++
-			total++
-		}
+		names[labels["__name__"]]++
 		if labels[focus] != "" {
 			values[labels[focus]]++
 		}
@@ -301,7 +299,7 @@ func indexStatistics(series []map[string]string, focus string) []byte {
 		}
 	}
 	// The empty name counts as a value.
-	if total < len(series) {
+	if names[""] > 0 {
 		if byLabel["__name__"] == nil {
 			byLabel["__name__"] = map[string]bool{}
 		}
@@ -963,7 +961,7 @@ func TestPackLimitMergesSmallGroups(t *testing.T) {
 		names = append(names, weighted{labels["__name__"], targetGroupSeries})
 	}
 	total := int64(len(names)) * targetGroupSeries
-	groups, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	groups, err := divide(seriesgroup.NameLabel, names, total, total, targetGroupSeries).Groups()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1020,7 +1018,7 @@ func TestDivideRandomValues(t *testing.T) {
 		if rng.IntN(3) == 0 {
 			total += rng.Int64N(20000)
 		}
-		node := divide("l", values, labelled, total)
+		node := divide("l", values, labelled, total, targetGroupSeries)
 		if node == nil {
 			// No prefix without the characters that a selector cannot have
 			// tells two values apart.
@@ -1072,7 +1070,7 @@ func TestDivideManyNames(t *testing.T) {
 	for i := range 1000 {
 		values = append(values, weighted{fmt.Sprintf("%s_metric_%03d_total", []string{"cpu", "node", "go", "http"}[i%4], i), 1000})
 	}
-	node := divide("__name__", values, 1_000_000, 1_000_000)
+	node := divide("__name__", values, 1_000_000, 1_000_000, targetGroupSeries)
 	groups, err := node.Groups()
 	if err != nil {
 		t.Fatal(err)
@@ -1295,7 +1293,7 @@ func TestDivideScalesTheListedValues(t *testing.T) {
 		values = append(values, weighted{fmt.Sprintf("pod-%05d", i), 1})
 	}
 	for _, total := range []int64{1_000_000, 2_000_000} {
-		groups, err := divide("pod", values, 1_000_000, total).Groups()
+		groups, err := divide("pod", values, 1_000_000, total, targetGroupSeries).Groups()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1590,7 +1588,7 @@ func TestPlanAfterAnAttempt(t *testing.T) {
 		names = append(names, weighted{labels["__name__"], targetGroupSeries})
 	}
 	total := int64(len(names)) * targetGroupSeries
-	leaves, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	leaves, err := divide(seriesgroup.NameLabel, names, total, total, targetGroupSeries).Groups()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1816,7 +1814,7 @@ func TestMoreGroupsThanPacks(t *testing.T) {
 		names = append(names, weighted{labels["__name__"], targetGroupSeries})
 	}
 	total := int64(len(names)) * targetGroupSeries
-	groups, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	groups, err := divide(seriesgroup.NameLabel, names, total, total, targetGroupSeries).Groups()
 	if err != nil {
 		t.Fatal(err)
 	}

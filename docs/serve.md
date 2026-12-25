@@ -190,8 +190,60 @@ archived as a source of its own, with its own windows and coverage:
   window needs more than 1,024 packs, and only a new catalog can divide it.
 - An earlier release refuses a catalog with shards, and one with more than 100
   sources. Upgrade every process before you add them; afterwards a downgrade is
-  not possible. `audit` and `history import`
-  do not support shards yet.
+  not possible. `history import` does not support shards yet.
+
+### Choose the shards
+
+`vmtier shards` proposes a tree from the index statistics of the source. It reads
+no samples and no catalog, and writes nothing:
+
+```sh
+.bin/vmtier shards -config candidate.json -source hot -replication-factor 2 > shards.json
+```
+
+Copy `tree` from the report to `shards` of the source, and run the command again:
+for a source that has shards it measures those, and it fails if one has more series
+than wanted. Use it in this way for a tree that you changed by hand, and later to
+watch the growth of the shards.
+
+- `-max-series` is the most series of one tenant in a shard, 250,000 by default. The
+  1,024 packs of a window hold about 750,000 series if its groups share no packs, so
+  the default leaves room to grow to three times the size. This is an estimate for one
+  window a day and a sample about every 19 seconds. Run
+  [preflight](preflight.md) for the largest proposed shards before `catalog init`.
+- `-replication-factor` is how many storage nodes hold each series: `-replicationFactor`
+  of `vminsert`, times the number of groups if it writes to several groups of storage
+  nodes. The source adds up the series of all nodes, so with the default of 1 a
+  replicated cluster seems to have several times its series, and gets more shards than
+  it needs.
+- **Run it while all storage nodes are up.** A `vmselect` with `-replicationFactor`
+  above 1 answers without an error when a node is missing, or a slow one with
+  `-search.skipSlowReplicas`, and the counts are then too low. A `vmselect` without these
+  flags reports the missing node. The command fails if the shards do not add up to the
+  source, which shows a node that was missing for only a part of the run. Compare the
+  number of series in `tenants` with the number that you expect.
+- `-date` is the UTC day to measure, yesterday by default. Choose a busy one. A window longer than a day has more series than the day if series come and go.
+- The shards apply to all configured tenants, so the report shows for each shard the
+  tenant that has the most series in it (`shards`), and the series of each tenant
+  (`tenants`).
+- The command divides by metric name first. For a single large metric it takes the label
+  with the fewest values that can make parts of the wanted size. **Read the tree before
+  you use it.** Prefixes of values that change, such as the names of pods, can divide the
+  series of a later month less evenly. Values that grow with time, such as
+  numbers of jobs or timestamps, are worse: all new series go to one shard. Replace such
+  a label by hand.
+- The statistics count only the 1,000 largest names or values. For more, the command
+  takes the list of the source and assumes that the others are equally large, and counts
+  each part again. It does not use a label with 100,000 values or more
+  (`-search.maxTagValues`). In tests the proposal had 1.3 to 1.6 times the least
+  possible number of shards.
+- A source that needs no shards gets no `tree`. After an error the report has the shards
+  that were measured, and the tree as far as it was divided.
+- The command first sends a query with the longest selector that the archiver uses. It
+  fails if the source refuses it: `-search.maxQueryLen` of `vmselect` must be 16 KiB, the
+  default, or more. Each shard is counted by at least one request for each
+  tenant. A storage node refuses to count more than `-search.maxTSDBStatusSeries` series of
+  one part (10 million by default).
 
 ## Connect stock vmselect
 

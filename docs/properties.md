@@ -164,7 +164,7 @@ The shards of a source divide its series: each series is published only in the s
 - Formal statement: `matches_partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
 - Code: `Shards` (`internal/catalog/shards.go`), `validateContractShards` (`internal/catalog/shards.go`), `coversShards` (`internal/catalog/shards.go`), `ContractCovers` (`internal/catalog/streams.go`), `get` (`internal/archive/groups.go`), `expectedContract` (`internal/cold/reader.go`)
 - Checked by: `proof`, `mutation`, `unit-test`
-- Tests: `TestShardsPublishEverySeriesOnce`, `TestArchiverRefusesOtherShards`, `TestBackfillOfAShard`, `TestShardsAreTheLeavesOfTheTree`, `TestInvalidShards`, `TestContractWithShards`, `TestContractComparisonIncludesShards`, `TestSQLiteKeepsShards`, `TestSQLiteReaderRejectsChangedContractAndLocator`, `TestShardsOfASource`
+- Tests: `TestShardsPublishEverySeriesOnce`, `TestArchiverRefusesOtherShards`, `TestBackfillOfAShard`, `TestAuditFindsSeriesInAnotherShard`, `TestShardsAreTheLeavesOfTheTree`, `TestInvalidShards`, `TestContractWithShards`, `TestContractComparisonIncludesShards`, `TestSQLiteKeepsShards`, `TestSQLiteReaderRejectsChangedContractAndLocator`, `TestShardsOfASource`
 - Code mutants that a suite must detect through it: `shard-without-conditions` (shards), `shard-tree-not-compared` (shards)
 - Assumes: A-VM-2
 - Note: The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only.

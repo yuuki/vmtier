@@ -35,6 +35,7 @@ func init() {
 		{"import-history", "-config FILE -plan FILE -generation ID [-check]", "bootstrap a new Cold archive from restored VM history", prefixed(runHistory)},
 		{"history-overlap", "-config FILE -plan FILE -generation ID -tenant T -source S -start MS -end MS -closed (-save FILE | -compare FILE)", "compare a restored generation with its successor or live Hot", prefixed(runOverlap)},
 		{"preflight", "-config FILE -start MS -end MS [-tenant T] [-source S]", "verify one source window without publication", prefixed(runPreflightCommand)},
+		{"shards", "-config FILE [-source S] [-date YYYY-MM-DD] [-max-series N] [-replication-factor N]", "propose the shards of a source, or measure the configured ones", prefixed(runShardsCommand)},
 		{"status", "-config FILE", "print the catalog status", runStatus},
 		{"plan", "-config FILE -tenant T -start MS -end MS [-max-windows N] [-max-packs N]", "print a bounded query plan", runPlan},
 		{"verify", "-config FILE", "read and check every referenced object (full scrub)", runVerifyCommand},

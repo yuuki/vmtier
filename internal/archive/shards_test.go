@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
@@ -117,12 +120,6 @@ func TestCommandsThatRefuseShards(t *testing.T) {
 	source := &groupSource{series: namedSeries("a", "b"), samples: 10}
 	cfg := shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}})
 	cfg.StartMS, cfg.EndMS = groupStart, groupEnd
-	a, _ := newSQLiteArchiver(t, cfg)
-	now := time.UnixMilli(groupEnd).Add(cfg.Age)
-	audit := &Auditor{Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: cfg.Tenants[0], SourceID: "hot.0000", Start: groupStart, End: groupEnd, Now: func() time.Time { return now }}
-	if _, err := audit.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "shards") {
-		t.Errorf("audit: %v", err)
-	}
 	if err := cfg.ReadOverlap(context.Background(), cfg.Tenants[0], "hot.0000", groupStart, groupEnd, nil); !errors.Is(err, errShardedHistory) {
 		t.Errorf("overlap: %v", err)
 	}
@@ -223,4 +220,222 @@ func publishedIndex(t *testing.T, store interface {
 		t.Fatal(err)
 	}
 	return idx
+}
+
+func auditedShards(t *testing.T, source *groupSource) *Auditor {
+	t.Helper()
+	cfg := shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"},
+		With: &seriesgroup.Node{Label: "host", Prefixes: []string{"x"}}})
+	a, _ := newSQLiteArchiver(t, cfg)
+	return auditOf(t, a, cfg, "hot")
+}
+
+func shardSeries() []map[string]string {
+	var series []map[string]string
+	for i := range 40 {
+		series = append(series, map[string]string{"__name__": fmt.Sprintf("%c%d", 'a'+i%4, i/8), "host": fmt.Sprintf("%c%d", 'x'+i%3, i)})
+	}
+	return append(series, map[string]string{"job": "nameless"}, map[string]string{"__name__": "a"})
+}
+
+// The audit compares the lists of the source with all shards together, and
+// finds a series that belongs to any of them.
+func TestAuditOfShards(t *testing.T) {
+	source := &groupSource{series: shardSeries(), samples: 10}
+	audit := auditedShards(t, source)
+	result, err := audit.Run(context.Background())
+	if err != nil || !result.Complete || result.Shards != 3 || len(result.Windows) != 1 || result.Windows[0].PublishedSeries != 42 || result.Windows[0].ListedSeries != 42 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	missing := []map[string]string{{"__name__": "a0", "host": "x"}, {"__name__": "b0"}, {"__name__": "z"}, {"job": "other"}}
+	shards := []string{"hot.0000", "hot.0001", "hot.0002", "hot.0002"}
+	source.series = append(slices.Clone(source.series), missing...)
+	result, err = audit.Run(context.Background())
+	if !errors.Is(err, ErrSeriesMissing) || !result.Complete || result.MissingSeries != len(missing) {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	for i, labels := range missing {
+		if !slices.ContainsFunc(result.Windows[0].Examples, func(m MissingSeries) bool {
+			return maps.Equal(m.Labels, labels) && m.Shard == shards[i]
+		}) {
+			t.Errorf("%v of %s is not in %+v", labels, shards[i], result.Windows[0].Examples)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		change func(*Auditor)
+		want   string
+	}{
+		"one shard": {func(a *Auditor) { a.SourceID = "hot.0001" }, "audit all shards of source hot together"},
+		"a shard without a window": {func(a *Auditor) {
+			a.Catalog = lostShard{a.Catalog, "hot.0002"}
+		}, "source hot.0002: no window is published"},
+	} {
+		changed := *audit
+		tc.change(&changed)
+		if result, err := changed.Run(context.Background()); err == nil || !strings.Contains(err.Error(), tc.want) || result.Complete || len(result.Windows) != 0 {
+			t.Errorf("%s: %+v: %v", name, result, err)
+		}
+	}
+}
+
+// A series in a shard whose conditions it does not meet can be in two shards.
+func TestAuditFindsSeriesInAnotherShard(t *testing.T) {
+	audit := auditedShards(t, &groupSource{series: shardSeries(), samples: 10})
+	sources := audit.Config.Sources
+	sources[0].Shard, sources[1].Shard = sources[1].Shard, sources[0].Shard
+	result, err := audit.Run(context.Background())
+	incomplete(t, result, err, "in the shard hot.0000 do not meet its conditions")
+	if result.MissingSeries != 0 || result.Windows[0].ProblemCount != 2 {
+		t.Fatalf("%+v", result)
+	}
+}
+
+// lostShard has no windows of one shard.
+type lostShard struct {
+	catalog.Repository
+	shard string
+}
+
+func (c lostShard) Select(ctx context.Context, q catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := c.Repository.Select(ctx, q)
+	if q.SourceID != c.shard {
+		return plan, err
+	}
+	plan.Windows = nil
+	return plan, err
+}
+
+// One shard has one window for both hours, as a compaction leaves it, and the
+// other shards have two. Each hour is audited alone.
+func TestAuditOfShardsWithOtherBounds(t *testing.T) {
+	source := &groupSource{series: shardSeries(), samples: 10}
+	audit := auditedShards(t, source)
+	end := groupEnd + 3_600_000
+	audit.Now = func() time.Time { return time.UnixMilli(end).Add(audit.Config.Age) }
+	audit.End = end
+	// The second hour has no samples, but is in the same index of a day.
+	source.silent = func(labels map[string]string) bool { return labels["host"] != "late" }
+	compacted := &compactedShard{Repository: audit.Catalog, store: audit.Store, shard: "hot.0001", end: end, t: t}
+	audit.Catalog = compacted
+	result, err := audit.Run(context.Background())
+	if err != nil || len(result.Windows) != 2 || result.Windows[0].EndMS != groupEnd || result.Windows[1].EndMS != end {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	// The long window holds 20 series minus those of the first shard, and all
+	// their blocks are in the first hour.
+	if first, second := result.Windows[0].PublishedSeries, result.Windows[1].PublishedSeries; first != 42 || second != 0 {
+		t.Fatalf("published series: %d and %d", first, second)
+	}
+	source.series = append(slices.Clone(source.series), map[string]string{"__name__": "b0", "host": "late"})
+	result, err = audit.Run(context.Background())
+	if !errors.Is(err, ErrSeriesMissing) || !result.Complete || result.Windows[0].Missing != 1 || result.Windows[0].Examples[0].Shard != "hot.0001" {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	// A series with samples in the second hour has a block there or is missing.
+	silent := source.silent
+	source.silent = func(labels map[string]string) bool { return silent(labels) && labels["__name__"] != "b0" }
+	if result, err = audit.Run(context.Background()); !errors.Is(err, ErrSeriesMissing) || result.Windows[1].Missing < 2 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+}
+
+// compactedShard has the published first hour. In the second hour the shards
+// have an empty window, and one shard has a single window for both hours.
+type compactedShard struct {
+	catalog.Repository
+	store objectstore.BlobStore
+	shard string
+	end   int64
+	t     *testing.T
+}
+
+func (c *compactedShard) Select(ctx context.Context, q catalog.Selection) (catalog.QueryPlan, error) {
+	first := q
+	first.Start, first.End = groupStart, groupStart+1
+	plan, err := c.Repository.Select(ctx, first)
+	if err != nil {
+		return plan, err
+	}
+	w := &plan.Windows[0]
+	if q.SourceID != c.shard {
+		if q.Start >= groupEnd {
+			w.Start, w.End, w.Packs = groupEnd, c.end, nil
+		}
+		return plan, nil
+	}
+	w.End = c.end
+	for i, ref := range w.Packs {
+		idx := publishedIndex(c.t, c.store, ref)
+		idx.End = c.end
+		data, err := pack.MarshalBinaryIndex(idx, pack.Limits{})
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		ref.IndexKey, ref.IndexBytes, ref.IndexSHA256 = "long/"+ref.IndexKey, int64(len(data)), pack.Sum(data)
+		if _, err := c.store.Get(ctx, ref.IndexKey); err != nil {
+			if err := c.store.Put(ctx, ref.IndexKey, data); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+		w.Packs[i] = ref
+	}
+	return plan, nil
+}
+
+// A window of any shard can be replaced during the audit.
+func TestAuditFollowsAReplacedShard(t *testing.T) {
+	source := &groupSource{series: shardSeries(), samples: 10}
+	audit := auditedShards(t, source)
+	repository := &replacedShard{Repository: audit.Catalog, shard: "hot.0002"}
+	audit.Catalog = repository
+	if result, err := audit.Run(context.Background()); err != nil || !result.Complete || result.Windows[0].PublishedSeries != 42 || repository.selects < 4 {
+		t.Fatalf("%d selections, %+v: %v", repository.selects, result, err)
+	}
+}
+
+// replacedShard gives a shard without packs at the second read, the first one
+// that the audit uses.
+type replacedShard struct {
+	catalog.Repository
+	shard   string
+	selects int
+}
+
+func (r *replacedShard) Select(ctx context.Context, q catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := r.Repository.Select(ctx, q)
+	if err == nil && q.SourceID == r.shard {
+		if r.selects++; r.selects == 2 {
+			plan.Windows[0].Packs = nil
+		}
+	}
+	return plan, err
+}
+
+// Another source can have an ID like that of a shard, and series that are
+// missing in the shards. They do not hide the missing ones.
+func TestAuditOfShardsLeavesOutOtherSources(t *testing.T) {
+	hot, other := &groupSource{series: shardSeries(), samples: 10}, &groupSource{series: shardSeries(), samples: 10}
+	extra := map[string]string{"__name__": "z"}
+	other.series = append(other.series, extra)
+	cfg := shardedConfig(t, hot, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"}})
+	cfg.Sources = append(cfg.Sources, Source{ID: "hot.0007", URL: "http://other.invalid"})
+	cfg.HTTPClient = &http.Client{Transport: hostSources{"source.invalid": hot, "other.invalid": other}}
+	a, _ := newSQLiteArchiver(t, cfg)
+	for _, id := range []string{"hot.0007", "hot"} {
+		hot.series = shardSeries()
+		if result, err := auditOf(t, a, cfg, id).Run(context.Background()); err != nil || !result.Complete {
+			t.Fatalf("%s: %+v: %v", id, result, err)
+		}
+	}
+	hot.series = append(hot.series, extra)
+	if result, err := auditOf(t, a, cfg, "hot").Run(context.Background()); !errors.Is(err, ErrSeriesMissing) || result.MissingSeries != 1 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+}
+
+type hostSources map[string]*groupSource
+
+func (s hostSources) RoundTrip(r *http.Request) (*http.Response, error) {
+	return s[r.URL.Host].RoundTrip(r)
 }

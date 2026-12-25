@@ -1,5 +1,8 @@
 # Archive capacity preflight
 
+For a source with millions of series, first
+[choose its shards](serve.md#choose-the-shards), and then check the largest ones here.
+
 Run `vmtier preflight` against representative busy windows **before initializing
 a SQLite or PostgreSQL catalog**. It uses the service's bounded native pack rotation and the
 same independent raw/count verification. It reads only the selected Hot source:

@@ -566,6 +566,15 @@ func (c *Config) SelectSource(id string) (string, error) {
 	return id, nil
 }
 
+// SelectWholeSource is SelectSource for a command that works on a source with
+// all its shards.
+func (c *Config) SelectWholeSource(id string) string {
+	if id == "" && len(c.Sources) == 1 {
+		return c.Sources[0].ID
+	}
+	return id
+}
+
 // isHTTPBaseURL reports whether u is an HTTP(S) URL with a host and without
 // credentials, query or fragment.
 func isHTTPBaseURL(u *url.URL) bool {

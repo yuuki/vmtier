@@ -21,12 +21,17 @@ import (
 func auditedWindow(t *testing.T, source *groupSource) *Auditor {
 	t.Helper()
 	a, cfg := archiveGroups(t, source)
+	return auditOf(t, a, cfg, cfg.Sources[0].ID)
+}
+
+func auditOf(t *testing.T, a *Archiver, cfg Config, sourceID string) *Auditor {
+	t.Helper()
 	now := time.UnixMilli(groupEnd).Add(cfg.Age)
 	if result, err := a.RunPass(context.Background(), now); err != nil {
 		t.Fatalf("%+v: %v", result, err)
 	}
 	return &Auditor{
-		Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: cfg.Tenants[0], SourceID: cfg.Sources[0].ID,
+		Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: cfg.Tenants[0], SourceID: sourceID,
 		Start: groupStart, End: groupEnd, Now: func() time.Time { return now }, retryDelay: time.Microsecond,
 	}
 }

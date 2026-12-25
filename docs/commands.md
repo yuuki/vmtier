@@ -21,6 +21,7 @@ The configuration names the catalog: every command except
 | `history-overlap -config FILE -plan FILE -generation ID -tenant T -source S -start MS -end MS -closed (-save FILE \| -compare FILE)` | Compare adjacent restores or the final restore and live Hot before import | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md#compare-before-confirming-the-plan) |
 | `import-history -config FILE -plan FILE -generation ID [-check]` | Offline import into a new SQLite or PostgreSQL catalog | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md) |
 | `preflight -config FILE -start MS -end MS` | SQLite/PostgreSQL candidate policy: verify one source window without publication | [Preflight](preflight.md) |
+| `shards -config FILE` | SQLite/PostgreSQL candidate policy, reads only the source: propose the shards of a source, or measure the configured ones; optional `-source S -date YYYY-MM-DD -max-series N -replication-factor N` | [Choose the shards](serve.md#choose-the-shards) |
 | `status -config FILE` | Catalog status (SQLite offline, PostgreSQL online) | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |
 | `plan -config FILE -tenant T -start MS -end MS` | SQLite/PostgreSQL bounded reference plan; optional `-max-windows N -max-packs N` | [Inspection](sqlite-catalog.md#build-and-initialization) |
 | `verify -config FILE` | Read and validate every referenced object and native block | [SQLite](sqlite-catalog.md), [PostgreSQL](postgres-catalog.md) |
@@ -40,7 +41,7 @@ window is missing inside the committed coverage.
 Stop `serve` before opening its SQLite directory with any maintenance command.
 PostgreSQL `status`, `plan`, `audit` and `verify` can run online, with a reserved share of
 the aggregate S3 budget for verification; backups use PostgreSQL native tooling.
-`preflight` does not open a catalog.
+`preflight` and `shards` do not open a catalog.
 
 ## Removed names
 
