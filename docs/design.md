@@ -313,8 +313,9 @@ For one tenant/source/window:
    Content-MD5. Verify lengths and SHA-256 through GET. Packs may be staged before
    the whole window is verified to bound memory, but remain invisible until commit.
    A normalized window is staged after its export has ended.
-   Retain one pack at a time; read-back temporarily holds the returned object
-   alongside that pack. Index, decoded-block, deduplication, and HTTP scratch also
+   Retain one pack at a time, and up to two more that wait for others if the
+   window is divided; read-back temporarily holds the returned object
+   alongside. Index, decoded-block, deduplication, and HTTP scratch also
    consume memory beyond the bounded expected map.
 6. Recheck retention, commit all references atomically, and record metrics.
 

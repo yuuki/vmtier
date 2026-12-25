@@ -263,30 +263,42 @@ comparison and count checks, with the limits above applied to the group.
   series and their names, from which the groups are computed again; a shared pack
   does not record its groups. All of this is a hint: a wrong tree costs time or
   fails the window, and never makes a wrong one.
-- A failed attempt at a divided window leaves a pack for each verified group in the
+- A failed attempt at a divided window leaves the packs that it uploaded in the
   object store. The delay before the next attempt therefore doubles with each such
   failure of the stream, up to one hour.
 - The archiver evaluates the predicate of the group on every exported series,
   and rejects a series outside its group. As each series is in one group only,
   this also excludes a series in two groups.
 - A group whose normalization fails falls back alone.
-- **Verified groups that are neighbors in the order of metric names share a pack**,
-  up to a target size and the limits of a pack: 64 MiB and 10,000 series. A pack
-  holds only verified groups, and never those of two shards. Neighbors in the tree
-  are not enough: the second child of a node holds all other names, so its groups
-  can lie on both sides of the first child, and the name range of a shared pack
-  would then cover names that it does not hold.
-- At the pack limits the target has about 1,600 packs a day instead of 18,000, a
+- **Verified groups that follow each other in the tree share a pack**, up to the
+  limits of a pack: 64 MiB and 10,000 series. A pack holds only verified groups,
+  and never those of two shards. Only the last pack of a group is joined: the
+  others are full, and are uploaded before their group is verified, as before.
+- The groups of a tree are almost in the order of the metric names, but the second
+  child of a node holds all other names, so its groups can lie on both sides of
+  the first child. The name range of a shared pack can then cover names that it
+  does not hold. An order check of the names would not prevent that, because it
+  does not see the names between two packs. In simulations such a check cost up to
+  38% more packs, and changed the index reads for a name little. There is none.
+- With full packs the target would have about 1,600 packs a day instead of 18,000, a
   tenth of the objects and of the requests. With one sample each minute the limit
-  of 10,000 series comes first: about 1,300 instead of 5,500, a quarter.
+  of 10,000 series comes first: about 1,300 instead of 5,500, a quarter. These are
+  lower bounds, because a pack is joined as a whole and never divided. Simulations
+  with 3 million series gave 338 packs where 300 is the least for a 24-hour window
+  with one sample each minute. For windows of one hour the groups are almost as
+  large as a pack, and the join saves only about a sixth.
 - The cost is that a query of a small metric reads the index entries of its
   neighbors, up to 1.7 MB for each pack, or 4.3 MB with the smaller blocks of
-  section 7. The target size is therefore a setting, and the qualification
-  chooses it from the requests and the index bytes of real queries.
-- A group that falls back to the exported form gets packs of its own, because its
-  blocks can hold rows outside the window. A shared pack stays in memory until its
-  last group is verified and it is read back, up to two copies of 64 MiB for each
-  worker.
+  section 7. The target size is first that of the pack limits. It becomes a
+  setting if the qualification finds from the requests and the index bytes of real
+  queries that another one is better.
+- A pack with rows outside the window, as the exported form of a group can have
+  them, is not shared. The shared pack and the last pack of the group that is being
+  built stay in memory. While a full pack of that group is uploaded and read back,
+  four payloads are in memory for each worker, about 270 MiB at the default limits.
+  A window that is not divided holds no pack back.
+- An upload of a shared pack that fails, fails the window: the groups in it are
+  verified, but not stored.
 
 The window is still published by one catalog transaction after every group is
 verified and every object is read back. The durability contract, the ledger and
@@ -497,7 +509,7 @@ items 1 to 7.
 | --- | --- | --- | --- |
 | 1 | Clip on arrival; separate limits for rows read and rows retained; raw size checked before upload | For the target's sample rate, about 1,000 series for each 24-hour window, or 23,000 for one hour, instead of about 305 (derived) | Meaning of the sample limit, preflight fields |
 | 2 | Publication allowance, and lag metrics from the eligible end | Queries keep working while a window is archived | Timing contract, configuration, readiness, metrics |
-| 3 | Packs that several groups share. Decision trees, their first guess and groups inside a window, with the proof, the stock-VM test and the audit | A stream is limited by time and by 1,024 packs | Metrics, preflight, commands |
+| 3 | Packs that several groups share. Decision trees, their first guess and groups inside a window, with the proof, the stock-VM test and the audit | A stream is limited by time, by 1,024 packs and by 4,096 exports in one attempt | Metrics, preflight, commands |
 | 4 | Shards in the contract, one selection query for all of them, and a command that proposes a tree and checks the source's limits | Restart point and unit of parallel work | Configuration, catalog contract |
 | 5 | Concurrent workers | Throughput | Configuration, metrics |
 | 6 | Selection by shard and by the name range of a pack; parallel index reads; refusal of a query that the request budget cannot serve | Queries of one metric read few indexes | Catalog schemas, upgrade |

@@ -18,11 +18,119 @@ import (
 // group is verified, so the sink holds them apart until keep.
 type packSink struct {
 	// begin starts an attempt at one group and drops the packs that were
-	// emitted since the last keep.
-	begin func()
+	// emitted since the last keep. whole reports that the group has every
+	// series of the window.
+	begin func(whole bool)
 	emit  func(*pack.Index, []byte) error
 	// keep adds the emitted packs to the window: their group is verified.
 	keep func() error
+	// packs returns how many packs the window has for the kept groups. A nil
+	// one counts the emitted packs.
+	packs func() int
+}
+
+// packJoiner is a sink between the builder and next. It joins small packs of
+// verified groups into one, so that a window has fewer objects: a pack has at
+// most 10,000 series, and the last one of a group is usually not full. Every
+// pack but the last of a group goes to next at once. The last one waits until
+// its group is verified, and then for the packs of the groups that follow.
+// Between two calls the joiner holds at most two packs.
+type packJoiner struct {
+	next   packSink
+	limits pack.Limits
+	memory *MemoryStats
+	// joined has the last packs of verified groups.
+	joined pack.Joiner
+	// held is the last pack of the group that is being built.
+	held     *pack.Index
+	heldData []byte
+	// kept counts the packs of verified groups in next, and emitted those of
+	// the group that is being built.
+	kept, emitted int
+	// whole is set if no other group follows: no pack waits.
+	whole bool
+}
+
+func (j *packJoiner) sink() packSink {
+	return packSink{begin: j.begin, emit: j.emit, keep: j.keep, packs: j.packs}
+}
+
+func (j *packJoiner) begin(whole bool) {
+	j.held, j.heldData, j.emitted, j.whole = nil, nil, 0, whole
+	j.next.begin(whole)
+	j.observe()
+}
+
+// observe reports the packs that the joiner holds.
+func (j *packJoiner) observe() {
+	n := j.joined.MemoryBytes()
+	if j.held != nil {
+		n += int64(cap(j.heldData)) + pack.IndexMemoryEstimate(j.held)
+	}
+	j.memory.setWaiting(n)
+}
+
+func (j *packJoiner) emit(idx *pack.Index, data []byte) error {
+	if !j.whole {
+		idx, j.held = j.held, idx
+		data, j.heldData = j.heldData, data
+		j.observe()
+	}
+	if idx == nil {
+		return nil
+	}
+	if err := j.next.emit(idx, data); err != nil {
+		return err
+	}
+	j.emitted++
+	return nil
+}
+
+func (j *packJoiner) keep() error {
+	defer j.observe()
+	if err := j.next.keep(); err != nil {
+		return err
+	}
+	j.kept += j.emitted
+	idx, data := j.held, j.heldData
+	j.held, j.heldData, j.emitted = nil, nil, 0
+	if idx == nil {
+		return nil
+	}
+	added, err := j.joined.Add(idx, data, j.limits)
+	if err != nil || added {
+		return err
+	}
+	if err := j.finish(); err != nil {
+		return err
+	}
+	_, err = j.joined.Add(idx, data, j.limits)
+	return err
+}
+
+// finish passes the joined pack on. The window is complete only after it.
+func (j *packJoiner) finish() error {
+	if j.joined.Empty() {
+		return nil
+	}
+	idx, data, err := j.joined.Finish(j.limits)
+	j.observe()
+	if err != nil {
+		return err
+	}
+	j.next.begin(false)
+	if err := j.next.emit(idx, data); err != nil {
+		return err
+	}
+	j.kept++
+	return j.next.keep()
+}
+
+func (j *packJoiner) packs() int {
+	if j.joined.Empty() {
+		return j.kept
+	}
+	return j.kept + 1
 }
 
 // GroupHints keeps the groups of series that the windows of each stream were
@@ -162,12 +270,19 @@ type windowGroups struct {
 	maxGuess int
 	// lowered is set when this attempt has lowered plan.maxLoad.
 	lowered bool
+	// exporting is set while the next group is exported and verified. Other
+	// failures say nothing about it.
+	exporting bool
 }
 
 func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, sink packSink, total *windowBuild) error {
 	for len(w.plan.groups) > 0 {
-		if total.packs >= catalog.MaxPacksPerWindow {
-			return fmt.Errorf("%w: %d packs, with groups of series left", pack.ErrPackLimit, total.packs)
+		packs := total.packs
+		if sink.packs != nil {
+			packs = sink.packs()
+		}
+		if packs >= catalog.MaxPacksPerWindow {
+			return fmt.Errorf("%w: %d packs, with groups of series left", pack.ErrPackLimit, packs)
 		}
 		if total.exports >= maxWindowExports {
 			return errTooManyExports
@@ -175,7 +290,8 @@ func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, ten
 		w.mergeUnverified()
 		group, merged := w.plan.groups[0].Group, len(w.plan.groups[0].parts) > 0
 		total.exports++
-		build, err := buildGroup(ctx, cfg, source, tenant, group, start, end, catalog.MaxPacksPerWindow-total.packs, !merged, sink)
+		w.exporting = true
+		build, err := buildGroup(ctx, cfg, source, tenant, group, start, end, catalog.MaxPacksPerWindow-packs, !merged, sink)
 		if merged && ctx.Err() == nil && (errors.Is(err, pack.ErrTooLarge) || errors.Is(err, errMergedNotNormalizable)) {
 			w.unmerge(err)
 			slog.Info("took a merged group of series apart", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "groups", len(w.done)+len(w.plan.groups), "error", err)
@@ -191,9 +307,7 @@ func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, ten
 			slog.Info("split a group of series that exceeds a limit", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "parts", len(parts), "groups", len(w.done)+len(w.plan.groups), "error", err)
 			continue
 		}
-		if err := sink.keep(); err != nil {
-			return err
-		}
+		w.exporting = false
 		build.load, err = groupLoad(cfg, build)
 		if err != nil {
 			return err
@@ -204,6 +318,10 @@ func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, ten
 		}
 		w.done = append(w.done, plannedGroup{Group: group, load: build.load, known: true})
 		w.plan.groups = w.plan.groups[1:]
+		// This can upload a pack that waited for the group.
+		if err := sink.keep(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -288,13 +406,13 @@ func (w *windowGroups) next(err error, interrupted bool) groupPlan {
 		w.completed()
 	case errors.Is(err, pack.ErrPackLimit) || errors.Is(err, errTooManyExports):
 		done := w.mergeKnown(w.done, max(w.plan.mergeLimit(), maxMergedLoadFull))
-		if len(done) == len(w.done) {
+		if len(done) == len(w.done) && errors.Is(err, pack.ErrPackLimit) {
 			// Only other groups can need fewer packs.
 			return groupPlan{}
 		}
 		w.plan.groups = append(done, w.plan.groups...)
 		return w.plan
-	case !interrupted && len(w.plan.groups) > 0 && len(w.plan.groups[0].parts) > 0:
+	case w.exporting && !interrupted && len(w.plan.groups) > 0 && len(w.plan.groups[0].parts) > 0:
 		// The parts may not have this error, for example a timeout of one
 		// query. No group is larger than a verified one in the next attempt,
 		// so that not each of them has to fail once.
@@ -406,6 +524,7 @@ func (b *windowBuild) add(group windowBuild) {
 	b.normalized = b.normalized && group.normalized
 	b.fallback = b.fallback || group.fallback
 	b.packs += group.packs
+	b.series += group.series
 	b.groups++
 	b.countBytes = max(b.countBytes, group.countBytes)
 	b.load = max(b.load, group.load)

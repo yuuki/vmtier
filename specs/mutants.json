@@ -41,7 +41,7 @@
     },
     "groups": {
       "package": "./internal/archive",
-      "run": "^(TestArchiverPublishesEveryGroup|TestEachGroupIsVerified|TestSmallGroupsAreMerged)$",
+      "run": "^(TestArchiverPublishesEveryGroup|TestEachGroupIsVerified|TestSmallGroupsAreMerged|TestFailedPutOfASharedPack)$",
       "env": {},
       "when": "expected",
       "what": "one window of five series that a source lets the archiver verify only one at a time, and divided windows with a wrong value, a wrong count or a missing series, and windows whose groups are merged; the simulations have one series for each window and never split. It runs only on the mutants that expect a detection of it"
@@ -1002,8 +1002,8 @@
       "model": "groups_keep_split_packs",
       "edits": [
         {
-          "find": "begin: func() { staged = nil },",
-          "replace": "begin: func() {},"
+          "find": "begin: func(bool) { staged = nil },",
+          "replace": "begin: func(bool) {},"
         }
       ],
       "expect": {
@@ -1035,6 +1035,70 @@
         {
           "find": " || (i < n && a[i].Negated != b[i].Negated) || !slices.Equal(a[i].Prefixes, b[i].Prefixes)",
           "replace": ""
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "join-unverified-pack",
+      "class": "a guard is left out",
+      "description": "A pack of a group is joined before the group is verified, so a split leaves it in the joined pack.",
+      "file": "internal/archive/groups.go",
+      "model": "groups_join_unverified",
+      "edits": [
+        {
+          "find": "\tj.held, j.heldData, j.emitted, j.whole = nil, nil, 0, whole\n",
+          "replace": "\tif j.held != nil {\n\t\t_, _ = j.joined.Add(j.held, j.heldData, j.limits)\n\t}\n\tj.held, j.heldData, j.emitted, j.whole = nil, nil, 0, whole\n"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "join-keeps-part",
+      "class": "a step is repeated",
+      "description": "A pack that was joined is also published on its own.",
+      "file": "internal/archive/groups.go",
+      "model": "groups_join_keeps_part",
+      "edits": [
+        {
+          "find": "\tif err != nil || added {\n\t\treturn err\n\t}\n",
+          "replace": "\tif err != nil {\n\t\treturn err\n\t}\n\tif added {\n\t\tj.next.begin(false)\n\t\tif err := j.next.emit(idx, data); err != nil {\n\t\t\treturn err\n\t\t}\n\t\treturn j.next.keep()\n\t}\n"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "publish-without-waiting-pack",
+      "class": "an error is swallowed",
+      "description": "The window is published although the upload of the last shared pack failed.",
+      "file": "internal/archive/pipeline.go",
+      "model": "groups_publish_waiting",
+      "edits": [
+        {
+          "find": "\t\terr = joiner.finish()\n",
+          "replace": "\t\t_ = joiner.finish()\n"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "join-swallows-upload-error",
+      "class": "an error is swallowed",
+      "description": "The archiver goes on although the upload of a full shared pack failed.",
+      "file": "internal/archive/groups.go",
+      "model": "groups_publish_waiting",
+      "edits": [
+        {
+          "find": "\tif err := j.finish(); err != nil {\n\t\treturn err\n\t}\n",
+          "replace": "\t_ = j.finish()\n"
         }
       ],
       "expect": {

@@ -318,7 +318,7 @@ func (r *backfillRun) exportWindow(ctx context.Context, w catalog.Window, maxSam
 			kept := *rows
 			_, err := buildVerifiedPacks(ctx, r.cfg, r.source, r.tenant, start, start+r.contract.WindowMS, packSink{
 				// A group can be exported again in another form, or in parts.
-				begin: func() { group, *rows = map[string]*compactSeriesAcc{}, kept },
+				begin: func(bool) { group, *rows = map[string]*compactSeriesAcc{}, kept },
 				emit: func(idx *pack.Index, data []byte) error {
 					return appendSourcePackSeries(idx, data, maxSamples, rows, group)
 				},

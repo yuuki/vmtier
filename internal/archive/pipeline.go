@@ -17,8 +17,8 @@ import (
 	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
-// stageVerifiedPacks holds one pack at a time and one bounded window-wide
-// expected-sample map. Objects staged before source completion remain invisible
+// stageVerifiedPacks holds one pack at a time, for a divided window also those that
+// wait in packJoiner, and one bounded expected-sample map for each export. Objects staged before source completion remain invisible
 // until the caller atomically publishes every reference and the coverage window.
 // Each pack's keys are recorded in the ledger before its upload, so that the
 // objects of an attempt that never publishes can be collected.
@@ -47,8 +47,9 @@ func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger
 	// attempt that is not kept stay unreferenced.
 	refs, staged := []catalog.PackRef{}, []catalog.PackRef(nil)
 	hooks := newPackLedgerHooks(ledger, tenant.String())
-	build, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, packSink{
-		begin: func() { staged = nil },
+	defer cfg.Memory.setWaiting(0)
+	joiner := &packJoiner{limits: cfg.PackLimits, memory: cfg.Memory, next: packSink{
+		begin: func(bool) { staged = nil },
 		emit: func(idx *pack.Index, data []byte) error {
 			ref, err := uploadPack(ctx, blobs, hooks, cfg, idx, data)
 			if err != nil {
@@ -61,7 +62,11 @@ func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger
 			refs, staged = append(refs, staged...), nil
 			return nil
 		},
-	})
+	}}
+	build, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, joiner.sink())
+	if err == nil {
+		err = joiner.finish()
+	}
 	if err != nil {
 		return nil, build, err
 	}
@@ -81,8 +86,10 @@ type windowBuild struct {
 	// fallback reports that normalization was attempted first and failed
 	// with pack.ErrNotNormalizable.
 	fallback bool
-	// packs counts the emitted packs.
+	// packs counts the emitted packs, before small ones are joined.
 	packs int
+	// series counts the series of the packs.
+	series int
 	// groups counts the groups of series that the window was built from.
 	groups int
 	// exports counts the groups that were exported, also those that were
@@ -104,7 +111,7 @@ type windowBuild struct {
 // either, and the error matches errMergedNotNormalizable. The sink keeps nothing
 // here.
 func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, maxPacks int, fallback bool, sink packSink) (windowBuild, error) {
-	sink.begin()
+	sink.begin(len(group) == 0)
 	if cfg.Normalization == NormalizeOff {
 		return buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, false, sink.emit)
 	}
@@ -134,7 +141,7 @@ func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 		return build, fmt.Errorf("%w: the window is not normalizable, and its export of %d physical samples and %d bytes exceeds the limits of the exported form (%d and %d): %w", pack.ErrTooLarge, build.stats.PhysicalSamples, build.stats.NativeInputBytes, cfg.MaxSamples, limits.MaxInputBytes, err)
 	}
 	slog.Warn("archive window is not normalizable; archiving its exported blocks unchanged", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "error", err)
-	sink.begin()
+	sink.begin(len(group) == 0)
 	build, err = buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, false, sink.emit)
 	build.fallback = true
 	return build, err
@@ -160,6 +167,7 @@ func buildAttempt(ctx context.Context, cfg Config, source Source, tenant pack.Te
 			return err
 		}
 		build.packs++
+		build.series = len(verifier.names)
 		return emit(idx, data)
 	}
 	body := contextReader{ctx, resp.Body}

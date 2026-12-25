@@ -416,10 +416,14 @@ value, a wrong count or a missing series, and windows whose groups are merged.
 | `split-keeps-packs` | The packs that a group uploaded before it was split are published with those of its parts. | `groups_keep_split_packs` | must name S-GROUP-2: does |
 | `merge-verified-group` | A group that is left is merged with the group that was verified last. | `groups_merge_verified` | must name S-GROUP-2: does |
 | `merge-other-node` | Two groups are merged although they are not the sides of one node. | none | must name S-GROUP-2: does |
+| `join-unverified-pack` | A pack of a group is joined before the group is verified, so a split leaves it in the joined pack. | `groups_join_unverified` | must name S-GROUP-2: does |
+| `join-keeps-part` | A pack that was joined is also published on its own. | `groups_join_keeps_part` | must name S-GROUP-2: does |
+| `publish-without-waiting-pack` | The window is published although the upload of the last shared pack failed. | `groups_publish_waiting` | must name S-GROUP-2: does |
+| `join-swallows-upload-error` | The archiver goes on although the upload of a full shared pack failed. | `groups_publish_waiting` | must name S-GROUP-2: does |
 | `group-raw-check-skipped` | The raw comparison is left out for a group of a divided window. | none | must name S-GROUP-2: does |
 | `group-counts-skipped` | The sample counts are not compared for a group of a divided window. | none | must name S-GROUP-2: does |
 
-All 59 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 63 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
