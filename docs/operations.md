@@ -122,7 +122,7 @@ The adapter sends Content-MD5 in line with the checksum scope in the [official A
 The documented bucket limits are 100 requests/second and 100 concurrent requests for the [standard plan](https://manual.sakura.ad.jp/cloud/objectstorage/about.html), and 10 requests/second with one concurrent request for the [archive plan](https://manual.sakura.ad.jp/cloud/objectstorage/archiveplan.html). The SQLite `serve` runtime shares one paced budget across archival, reads, metadata, verification, and every SDK retry attempt, defaulting to 80 requests/second, eight in flight, and 64 queued requests. An archive-plan candidate is eight requests/second, one in flight, and 64 queued; it remains unqualified on the actual provider. All clients using the bucket must fit the aggregate provider limits; a dedicated prefix alone does not isolate them.
 
 For PostgreSQL, the configured S3 totals are aggregate budgets divided by
-`service.max_replicas`. Include rolling replacements and online verification in
+`service.max_replicas`. Include rolling replacements and online `verify` and `audit` runs in
 that maximum; static allocation does not discover or exclude extra clients. See
 [budget allocation](ha-deployment.md#static-s3-budget-allocation) for rounding, pacing,
 and failure behavior.
@@ -267,12 +267,17 @@ The archiver checks each window with the selectors that exported it, so it canno
 .bin/vmtier audit -config serve.json -tenant 1:2 -source hot-a -start 1700000000000 -end 1700007200000
 ```
 
-- Run it while Hot still holds the windows (`hot_retention` and `safety_margin`); an older window is refused. The range must have the bounds of published windows or [compacted spans](serve.md#window-compaction). On SQLite, stop `serve`: the command takes the directory lock. On PostgreSQL it runs online and needs no lease.
+- Run it while Hot still holds the windows (`hot_retention` and `safety_margin`); an older window is refused. The range must have the bounds of published windows or [compacted spans](serve.md#window-compaction). On SQLite, stop `serve` for the whole audit: the command takes the directory lock, and nothing is archived or read from Cold meanwhile. On PostgreSQL it runs online and needs no lease; it is one more client of the object store and of the source.
 - The report has `missing_series` for the range and, for each window, the numbers of series and up to 20 examples (`missing_examples`) with their labels and sample counts. The source lists series for whole UTC days, so the audit counts the samples of every listed series that the window does not have. `listed_without_samples` is the number of those that have no sample in the window; they are not missing.
 - The command exits unsuccessfully if a series is missing. Samples that reached Hot after the publication are the usual cause. Use [manual backfill](#manual-backfill) to add them, within its limits. If the samples were not late, report the examples as a defect: the assumption about the source (`A-VM-2` in [properties](properties.md)) can be wrong.
-- It also exits unsuccessfully, with `complete` false, if it cannot compare every series: the source does not list a series that the window has (for example after a deletion in Hot), it lists 100,000 metric names or more (`-search.maxTagValues`), or it refuses to list the series of a metric (`-search.maxSeries`) and up to three more labels do not divide them enough.
+- It also exits unsuccessfully, with `complete` false, if it could not compare every series. It continues with the other metrics and windows, and `problems` gives up to 20 reasons for each window:
+  - The source does not list a metric or a series that the window has, for example after a deletion in Hot.
+  - It lists 100,000 metric names or more, or fewer than its index statistics count. It cuts such a list without a sign (`-search.maxTagValues` of `vmstorage`). With a value below the default, the audit can miss a cut list when several storage nodes hold different series; do not lower it for an audit.
+  - It refuses to list the series of a metric at once (`-search.maxSeries`), and the values of the other labels do not divide them.
+  - A metric name is not valid UTF-8. The archiver cannot store such a series.
+- An audit ends early if the source fails three times to answer a request. A list has only 5 seconds by default (`-search.maxLabelsAPIDuration` of `vmselect`).
 - It compares the series and not their samples: a stored series that lacks samples is not reported. The archiver verifies the samples of each series that it exports. A series that the source leaves out of its own lists too is found by neither.
-- It reads every index of the range and sends at least one request to the source for each metric name, one after another.
+- It reads every index of the range, and sends its requests to the source one after another: at least one for each metric name, one for each value of a label that divides a large metric, and two sample counts for each list that has series outside the window. A large metric whose only useful label has a value for each series needs a request for each. Counts for a whole metric read its samples in the window. Audit a few windows first, above all windows shorter than a day, where most series of the day can be outside the window.
 
 Although the gateway rejects delete, write, and administration RPCs, a delete sent through the top-level vmselect can modify Hot before Cold returns an error. Block the read frontend's HTTP mutation APIs at the access-control layer too. Deleting a series only from Hot can make it reappear from Cold. Environments requiring deletion need tombstones or a safe archive rebuild; vmtier does not provide deletion management.
 

@@ -65,11 +65,20 @@ func (c *indexCounts) withLabel(name string) int64 {
 // It reads no samples. The counts choose the groups and nothing else: a wrong
 // or partial answer can cost time or fail the window, and never loses a series.
 func queryIndex(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, day time.Time, focusLabel string) (*indexCounts, error) {
-	q := url.Values{"date": {day.Format(time.DateOnly)}, "topN": {fmt.Sprint(indexTopN)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
+	selector := ""
 	if len(group) > 0 {
+		selector = group.Selector()
+	}
+	return queryIndexOf(ctx, cfg, source, tenant, selector, day, focusLabel)
+}
+
+// queryIndexOf is queryIndex for the series of a selector, or for all.
+func queryIndexOf(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, selector string, day time.Time, focusLabel string) (*indexCounts, error) {
+	q := url.Values{"date": {day.Format(time.DateOnly)}, "topN": {fmt.Sprint(indexTopN)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
+	if selector != "" {
 		// Without a selector the source does not collect the matching
 		// series first, which it refuses for very many.
-		q.Set("match[]", "{"+group.Selector()+"}")
+		q.Set("match[]", "{"+selector+"}")
 	}
 	if focusLabel != "" {
 		q.Set("focusLabel", focusLabel)

@@ -52,7 +52,11 @@ func backfillSource(t *testing.T, ts int64) *httptest.Server {
 			w.Write(body)
 			return
 		}
-		// The audit lists names and series.
+		// The audit reads the index statistics, and lists names and series.
+		if strings.HasSuffix(r.URL.Path, "/status/tsdb") {
+			w.Write([]byte(`{"status":"success","data":{"totalSeries":1,"labelValueCountByLabelName":[{"name":"__name__","value":1}]}}`))
+			return
+		}
 		if labels := strings.HasSuffix(r.URL.Path, "/values"); labels || strings.HasSuffix(r.URL.Path, "/series") {
 			list := []any{}
 			switch {

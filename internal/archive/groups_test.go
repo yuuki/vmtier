@@ -53,8 +53,13 @@ type groupSource struct {
 	// onDay tells whether a series is in the index of a day. The default
 	// index has all series, and only for the day of the window.
 	onDay func(date string, labels map[string]string) bool
+	// maxSeries is the most series that one list can have. Like the source, a
+	// list by absent labels alone is also refused for all that it looks at.
+	maxSeries int
 	// silent series are in the index and have no samples.
 	silent func(labels map[string]string) bool
+	// stale series have stale markers alone.
+	stale func(labels map[string]string) bool
 	// refuse answers a request with an error of the source.
 	refuse  func(path string, matching int) (status int, message string)
 	exports [][]map[string]string
@@ -102,7 +107,8 @@ func (s *groupSource) evaluate(selector string) []map[string]string {
 	for _, labels := range s.series {
 		if slices.ContainsFunc(expr.(*metricsql.MetricExpr).LabelFilterss, func(filters []metricsql.LabelFilter) bool {
 			return !slices.ContainsFunc(filters, func(f metricsql.LabelFilter) bool {
-				matches := labels[f.Label] == f.Value
+				// The source takes __graphite__ for a query of paths.
+				matches := labels[f.Label] == f.Value && f.Label != "__graphite__"
 				if f.IsRegexp {
 					matches = compiled[f.Value].MatchString(labels[f.Label])
 				}
@@ -165,18 +171,32 @@ func (s *groupSource) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "query":
 		return respond(http.StatusOK, "application/json", s.answer(function, matching))
 	case "series":
+		absent := !regexp.MustCompile(`="[^"]`).MatchString(selector)
+		if s.maxSeries > 0 && (len(matching) > s.maxSeries || absent && len(s.series) > 50*s.maxSeries) {
+			return respond(http.StatusUnprocessableEntity, "application/json", fmt.Appendf(nil, "the number of matching timeseries exceeds %d", s.maxSeries))
+		}
+		if q.Get("start")+" "+q.Get("end") != window(groupStart) && q.Get("start")+" "+q.Get("end") != window(groupEnd) && s.onDay == nil || q.Get("deny_partial_response") != "1" {
+			return nil, fmt.Errorf("unexpected list %v", q)
+		}
 		return respond(http.StatusOK, "application/json", listAnswer(matching))
 	}
 	if label, ok := strings.CutPrefix(path, "label/"); ok {
 		values := map[string]bool{}
+		label = strings.TrimSuffix(label, "/values")
+		if escaped, ok := strings.CutPrefix(label, "U__"); ok {
+			label = strings.ReplaceAll(escaped, "__", "_")
+		}
 		for _, labels := range matching {
-			values[labels[strings.TrimSuffix(label, "/values")]] = true
+			values[labels[label]] = true
 		}
 		delete(values, "")
 		return respond(http.StatusOK, "application/json", listAnswer(slices.Sorted(maps.Keys(values))))
 	}
 	return nil, fmt.Errorf("unexpected request %q", path)
 }
+
+// window is the time range of a list of the hour from start.
+func window(start int64) string { return seconds(start) + " " + seconds(start+3_600_000-1) }
 
 func listAnswer(data any) []byte {
 	body, _ := json.Marshal(map[string]any{"status": "success", "isPartial": false, "data": data})
@@ -232,7 +252,14 @@ func (s *groupSource) answer(function string, series []map[string]string) []byte
 				values = append(values, []any{groupStart/1000 + int64(i), value})
 			}
 			result = append(result, map[string]any{"metric": metric, "values": values})
+		case "stale_samples_over_time":
+			if s.stale != nil && s.stale(labels) {
+				result = append(result, map[string]any{"metric": metric, "value": []any{0, fmt.Sprint(s.samples)}})
+			}
 		case "count_over_time":
+			if s.stale != nil && s.stale(labels) {
+				continue
+			}
 			n := s.samples
 			if s.wrongCount != nil && s.wrongCount(len(series)) {
 				n++
@@ -272,6 +299,13 @@ func indexStatistics(series []map[string]string, focus string) []byte {
 				withLabel[k]++
 			}
 		}
+	}
+	// The empty name counts as a value.
+	if total < len(series) {
+		if byLabel["__name__"] == nil {
+			byLabel["__name__"] = map[string]bool{}
+		}
+		byLabel["__name__"][""] = true
 	}
 	entries := func(counts map[string]int) []weighted {
 		out := []weighted{}

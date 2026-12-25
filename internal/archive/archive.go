@@ -492,6 +492,8 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g serie
 	return queryCountsOf(ctx, c, s, t, g.Selector(), start, end, mode)
 }
 
+var errDuplicateSeries = errors.New("duplicate verification series")
+
 // queryCountsOf is queryCounts for the series of a selector.
 func queryCountsOf(ctx context.Context, c Config, s Source, t pack.Tenant, selector string, start, end int64, mode string) (map[string]int, error) {
 	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, selector, end-start)
@@ -523,7 +525,7 @@ func queryCountsOf(ctx context.Context, c Config, s Source, t pack.Tenant, selec
 		}
 		key, _ := json.Marshal(oracleLabels(r.Metric))
 		if _, ok := got[string(key)]; ok {
-			return nil, errors.New("duplicate verification series")
+			return nil, errDuplicateSeries
 		}
 		got[string(key)] = n
 	}
