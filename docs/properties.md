@@ -177,10 +177,10 @@ A shard that a query does not read has no series that the query matches. The que
 - Formal statement: `mayHold_keeps` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `mayHold_subset` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `left_out_holds_no_match` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
 - Code: `MayHold` (`internal/seriesgroup/seriesgroup.go`), `mark` (`internal/seriesgroup/seriesgroup.go`), `KnownValues` (`internal/gateway/matcher.go`), `values` (`internal/gateway/matcher.go`), `selectedSources` (`internal/catalog/shards.go`), `selectPacks` (`internal/cold/reader.go`)
 - Checked by: `proof`, `mutation`, `unit-test`
-- Tests: `TestMayHoldKeepsTheGroupOfEverySeries`, `TestMayHold`, `TestKnownValues`, `FuzzMatcher`, `TestSelectLeavesOutShards`, `TestQueriesReadTheirShards`
+- Tests: `TestMayHoldKeepsTheGroupOfEverySeries`, `TestMayHold`, `TestKnownValues`, `FuzzMatcher`, `TestSelectLeavesOutShards`, `TestQueriesReadTheirShards`, `TestQueryRequiresTheCoverageOfEveryShard`, `TestSelectionOfTwoShardedSources`
 - Code mutants that a suite must detect through it: `shard-of-first-alternative` (shards), `shard-of-first-value` (shards)
 - Assumes: A-VM-2
-- Note: The proof covers the decision for a model of the tree that was written by hand after the Go code, if every series that an alternative matches has the known values. That the matcher's known values have this property is tested and fuzzed, not proved. That each series is stored in its shard is S-SHARD-1.
+- Note: The proof covers the decision for a model of the tree that was written by hand after the Go code, if every series that an alternative matches has the known values. That the matcher's known values have this property is tested and fuzzed, not proved. That each series is stored in its shard is S-SHARD-1. Its values are lists of characters, so values that are not valid UTF-8 are only tested. A query without alternatives is not in the proof: the code then reads every shard.
 
 ### S-WORK-1 FinishedWorkIsNotWasted
 
@@ -296,8 +296,10 @@ A successful query includes every window of its range that was published when it
 - Status: **checked**
 - Formal statement: `SuccessFresh` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Search` (`internal/cold/reader.go`)
-- Checked by: `model-checking`
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestQueriesReadTheirShards`
 - Assumes: A-CAT-1
+- Note: The model has no shards; TestQueriesReadTheirShards checks the exception.
 
 ### S-READ-4 SuccessPlannedFromCatalog
 

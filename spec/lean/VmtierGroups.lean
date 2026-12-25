@@ -214,7 +214,10 @@ theorem mayHold_subset (t : Tree Prefixes) (known : Values) :
         exact .inr ⟨x, ihb _ x hx, rfl⟩
 
 /-- A query is a list of alternatives, and a group is left out only if each of them
-leaves it out. So a group that is left out has no series that the query matches. -/
+leaves it out. So a group that is left out has no series with the known values of any
+alternative. That every series that the query matches has them is a premise about the
+matcher, which is tested. An empty list leaves out every group; the code selects all
+sources then. -/
 theorem left_out_holds_no_match (t : Tree Prefixes) (query : List Values)
     (g : List (Condition Prefixes)) (hg : g ∈ t.groups)
     (out : ∀ known ∈ query, g ∉ t.mayHold known) (s : String → List Char)
