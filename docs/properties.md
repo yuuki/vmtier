@@ -169,6 +169,56 @@ The shards of a source divide its series: each series is published only in the s
 - Assumes: A-VM-2
 - Note: The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only.
 
+### S-WORK-1 FinishedWorkIsNotWasted
+
+A finished window is refused because of its generation only if another process changed the catalog after this process last read it, or if the lease is lost: publications of one pass never overlap, and after an error the pass reads the catalog state again before its next attempt and before its next publication.
+
+- Status: **checked**
+- Formal statement: `FinishedWorkIsNotWasted` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
+- Code: `publish` (`internal/archive/sqlite.go`), `publishStaged` (`internal/archive/sqlite.go`), `reload` (`internal/archive/sqlite.go`), `prepare` (`internal/archive/sqlite.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestLostReplyDoesNotWasteTheWorkOfOtherWorkers`, `TestWorkersArchiveStreamsAtTheSameTime`, `TestWorkerDropsAWindowThatAnotherProcessPublished`, `TestLostPublicationReplyDoesNotFailHealthyStream`, `TestLostPublicationReplyReloadFailureStopsPass`, `TestWorkersWithRandomFaults`
+- Code mutants that a suite must detect through it: `worker-publishes-without-reload` (workers), `workers-publish-together` (workers)
+- Assumes: A-CAT-1
+- Note: The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. The model covers two workers, three streams, two passes and one commit of another process.
+
+### S-WORK-2 PublishedWithinRetention
+
+A window that waited for the publications of other workers is published only if the source still holds it with the safety margin when its turn comes.
+
+- Status: **checked**
+- Formal statement: `PublishedWithinRetention` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
+- Code: `publishStaged` (`internal/archive/sqlite.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestWorkerChecksRetentionAfterItsTurn`, `TestSQLiteArchiverRechecksRetentionBeforeCommit`
+- Code mutants that a suite must detect through it: `worker-checks-time-before-its-turn` (workers)
+- Assumes: A-HOT-1, A-CLOCK-2
+- Note: The arithmetic of the check is T-TIME-1. In the model a catalog call under the lock ends within one tick of the check, and the wait for the lock has no bound.
+
+### S-WORK-3 NoStartAfterLeaseLoss
+
+After a worker found the lease lost, the pass starts no other attempt and cancels those that run.
+
+- Status: **checked**
+- Formal statement: `NoStartAfterLeaseLoss` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
+- Code: `run` (`internal/archive/sqlite.go`), `take` (`internal/archive/sqlite.go`), `recordFailure` (`internal/archive/sqlite.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestLeaseLossStopsEveryWorker`, `TestLeaseLossAmongManyFailures`
+- Code mutants that a suite must detect through it: `worker-goes-on-without-lease` (workers)
+- Note: That no publication commits without the lease is S-LEASE-3. The model checks that no attempt starts; the cancellation of the others is tested only.
+
+### S-WORK-4 OneAttemptPerStream
+
+A stream never has two attempts of one process at the same time: a pass takes each stream once and returns only after all of its workers have ended.
+
+- Status: **checked**
+- Formal statement: `OneAttemptPerStream` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
+- Code: `run` (`internal/archive/sqlite.go`), `take` (`internal/archive/sqlite.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestWorkersArchiveStreamsAtTheSameTime`, `TestCanceledPassWaitsForItsWorkers`, `TestLeaseLossStopsEveryWorker`, `TestWorkersWithRandomFaults`
+- Code mutants that a suite must detect through it: `pass-ends-before-its-workers` (workers)
+- Note: The owner calls RunPass serially. Attempts of two processes are the subject of specs/lifecycle.qnt and spec/VmtierPublication.tla.
+
 ### S-ARCH-1 NormalizedWindowExact
 
 The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window.

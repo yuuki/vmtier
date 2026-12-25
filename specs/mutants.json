@@ -52,6 +52,13 @@
       "env": {},
       "when": "expected",
       "what": "one window of a source with four shards, some of which are divided into groups, and a catalog that is opened with another tree or without the shards; the simulations have no shards. It runs only on the mutants that expect a detection of it"
+    },
+    "workers": {
+      "package": "./internal/archive",
+      "run": "^(TestWorkersArchiveStreamsAtTheSameTime|TestLostReplyDoesNotWasteTheWorkOfOtherWorkers|TestWorkerChecksRetentionAfterItsTurn|TestLeaseLossStopsEveryWorker|TestCanceledPassWaitsForItsWorkers)$",
+      "env": {},
+      "when": "expected",
+      "what": "passes with several workers whose exports overlap, with a lost reply, a slow publication, a lost lease and a cancellation; the simulations have one worker. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -1174,6 +1181,98 @@
       ],
       "expect": {
         "shards": "S-SHARD-1"
+      }
+    },
+    {
+      "id": "worker-publishes-without-reload",
+      "class": "a step is left out",
+      "description": "A worker publishes its finished window with the generation of the pass after the reply of another publication was lost.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_no_reload",
+      "edits": [
+        {
+          "find": "\t\treturn err\n\t}\n\tif p.reloadNeeded {\n",
+          "replace": "\t\treturn err\n\t}\n\tif false {\n"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-1"
+      }
+    },
+    {
+      "id": "workers-publish-together",
+      "class": "a guard is left out",
+      "description": "Workers publish at the same time, with the same generation.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_concurrent_publish",
+      "edits": [
+        {
+          "find": "\tgeneration, err := p.archiver.publishStaged(ctx, p.cfg, window, p.generation, p.clock)\n",
+          "replace": "\tknown := p.generation\n\tp.mu.Unlock()\n\tgeneration, err := p.archiver.publishStaged(ctx, p.cfg, window, known, p.clock)\n\tp.mu.Lock()\n"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-1"
+      }
+    },
+    {
+      "id": "worker-checks-time-before-its-turn",
+      "class": "a guard is left out",
+      "description": "The retention check runs before the export only, and not after a finished window has waited for its publication.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_check_before_wait",
+      "edits": [
+        {
+          "find": "if err := cfg.validateTime(window.publication.Start, window.publication.End, clock()); err != nil {",
+          "replace": "if err := error(nil); err != nil {"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-2"
+      }
+    },
+    {
+      "id": "worker-goes-on-without-lease",
+      "class": "a guard is left out",
+      "description": "The pass goes on with the other streams after a worker found the lease lost.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_go_on_without_lease",
+      "edits": [
+        {
+          "find": "if p.ended == nil && errors.Is(err, catalog.ErrLeaseLost) {",
+          "replace": "if false {"
+        },
+        {
+          "find": "if errors.Is(p.runStream(ctx, cfg, next), catalog.ErrLeaseLost) {",
+          "replace": "if p.runStream(ctx, cfg, next); false {"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-3"
+      }
+    },
+    {
+      "id": "pass-ends-before-its-workers",
+      "class": "a step is left out",
+      "description": "RunPass returns when the first of its workers has ended.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_no_drain",
+      "edits": [
+        {
+          "find": "\tvar workers sync.WaitGroup\n",
+          "replace": "\tvar workers sync.WaitGroup\n\tone := make(chan struct{}, 100)\n"
+        },
+        {
+          "find": "\t\tworkers.Go(func() {\n",
+          "replace": "\t\tworkers.Go(func() {\n\t\t\tdefer func() { one <- struct{}{} }()\n"
+        },
+        {
+          "find": "\tworkers.Wait()\n",
+          "replace": "\t<-one\n"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-4"
       }
     }
   ]
