@@ -44,6 +44,8 @@ func BuildPacksMeasured(r io.Reader, tenant Tenant, start, end int64, limits Lim
 	return stats, err
 }
 
+var errInputLimit = TooLarge("native export exceeds input limit")
+
 func buildPacks(r io.Reader, tenant Tenant, start, end int64, limits Limits, maxPacks, maxSamples int, emit func(*Index, []byte) error, stats *BuildStats) error {
 	l, err := limits.normalized()
 	if err != nil {
@@ -64,6 +66,10 @@ func buildPacks(r io.Reader, tenant Tenant, start, end int64, limits Limits, max
 		if err == io.EOF { //nolint:errorlint // readNativeRecord returns a bare io.EOF only at a record boundary; anything wrapped is truncation.
 			break
 		}
+		if err != nil && lr.N <= 0 {
+			// The limit usually ends the stream inside a record.
+			return errInputLimit
+		}
 		if err != nil {
 			return err
 		}
@@ -72,7 +78,7 @@ func buildPacks(r io.Reader, tenant Tenant, start, end int64, limits Limits, max
 		}
 	}
 	if lr.N <= 0 {
-		return errors.New("native export exceeds input limit")
+		return errInputLimit
 	}
 	return p.flush()
 }
@@ -105,7 +111,7 @@ func (p *packRotation) flush() error {
 		return nil
 	}
 	if p.packs >= p.maxPacks {
-		return errors.New("archive window exceeds pack count limit")
+		return ErrPackLimit
 	}
 	p.builder.idx.Size = p.builder.size
 	if p.dry {
@@ -135,7 +141,7 @@ func (p *packRotation) add(name, payload []byte) error {
 		return fmt.Errorf("portable block: %w", err)
 	}
 	if len(pb.ts) > p.maxSamples-p.physicalRows {
-		return errors.New("archive physical sample verification limit exceeded")
+		return TooLarge("archive physical sample verification limit exceeded")
 	}
 	p.physicalRows += len(pb.ts)
 	p.stats.PhysicalSamples = p.physicalRows
@@ -175,7 +181,7 @@ func (p *packRotation) place(key string, labels map[string]string, name, payload
 		return err
 	}
 	if p.packs >= p.maxPacks {
-		return errors.New("archive window exceeds pack count limit")
+		return ErrPackLimit
 	}
 	added, err = p.builder.add(key, labels, name, payload, ref, p.limits)
 	if err != nil {

@@ -219,16 +219,24 @@ comparison and count checks, with the limits above applied to the group.
   known. Otherwise every pack would span all names, and selection by name would
   not save anything. A prefix also matches longer names that appear later. This
   costs reads and not correctness, because selection uses the recorded names.
-- The first tree of a stream comes from the series counts of the source's index
+- A window starts as one group, so a small stream is exported as before. The first
+  tree comes from the first limit that this group exceeds. The splits come from
+  the series counts of the source's index
   (`/api/v1/status/tsdb` for the day, by name and then by one label), which reads
   no samples. The source caps that list at 1,000 names by default, so it is a
-  first guess; a source that refuses it leaves the splits below.
+  guess. All names that it leaves out can share the prefix of the listed ones, so
+  a split must divide the listed names: a part that has only unlisted names can be
+  empty, and its sibling is then the same group again. The counts are of one day;
+  a group that the first day of the window does not divide is looked up on the later
+  ones. A window whose source refuses the counts fails with both errors; the
+  request for the first split has no selector, because the source limits only the
+  series that a selector matches.
 - A group is split when it exceeds a limit that depends on its size: samples,
   retained bytes, 10,000 series, the raw or the count response, a size limit of
   the source, or its own deadline. The number of parts follows from the counts
   of the index, or is two without them, and the number of split attempts is
   bounded. A split after a deadline is not kept, because a slow source looks like
-  a large group. A series that exceeds a
+  a large group; the present code does not split after a deadline at all. A series that exceeds a
   limit alone, or series that differ only in bytes that cannot be used, fail the
   window. Every other error fails the window and never splits.
 - Other splits are kept after a failed attempt, so that a retry makes progress.
@@ -236,10 +244,14 @@ comparison and count checks, with the limits above applied to the group.
   also in a failed attempt: small neighbors are merged again, and always before a
   window would exceed 1,024 packs. After a restart the indexes of the last published
   window give the sizes of the series and their names, from which the groups are
-  computed again; a shared pack does not record its groups. All of this is a hint: a wrong tree costs time, not
-  correctness.
+  computed again; a shared pack does not record its groups. All of this is a hint: a
+  wrong tree costs time or fails the window, and never makes a wrong one.
+- A failed attempt at a divided window leaves a pack for each verified group in the
+  object store. The delay before the next attempt therefore doubles with each such
+  failure of the stream, up to one hour.
 - The archiver evaluates the predicate of the group on every exported series,
-  and rejects a series outside its group or present in two groups.
+  and rejects a series outside its group. As each series is in one group only,
+  this also excludes a series in two groups.
 - A group whose normalization fails falls back alone.
 - **Verified groups that are neighbors in the order of metric names share a pack**,
   up to a target size and the limits of a pack: 64 MiB and 10,000 series. A pack
@@ -450,7 +462,7 @@ checks the model before the code changes.
 | --- | --- | --- |
 | Partition | For every tree, each series is in exactly one leaf, given complementary selectors | Lean proof |
 | Complementary selectors | Stock VictoriaMetrics returns each series for exactly one of a prefix selector and its negation | Assumption; differential test against stock VM, audit command |
-| Group completeness | A window is published only with the packs of every leaf of one tree | `specs/lifecycle.qnt`, with a variant and a mutant that omit a group |
+| Group completeness | A window is published only with the packs of every leaf of one tree | `specs/groups.qnt`, with a variant for each way to lose or repeat series, and mutants. The attempt of `specs/lifecycle.qnt` has one pack, and more would multiply its states |
 | One tree | The archiver and every reader of a catalog use the tree of its contract, and another tree is refused | Go tests of every comparison, with a mutant |
 | No gap during the allowance | A range that Cold does not have yet and that is not required is still in Hot | Lean proof in `spec/lean` |
 | One attempt for each stream | Concurrent workers keep the publication, ledger and lease properties, also after a lost lease | `specs/lifecycle.qnt` with two streams, and `spec/VmtierPublication.tla` |

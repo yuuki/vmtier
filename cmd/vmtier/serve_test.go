@@ -99,7 +99,7 @@ func TestArchiveLoopDrainsProgressAndCancelsIdleWait(t *testing.T) {
 	}
 	var metrics strings.Builder
 	writeArchiveMetrics(&metrics, &stats)
-	for _, want := range []string{"vmtier_archive_samples_total 2\n", "vmtier_archive_source_samples_total 5\n", "vmtier_archive_stored_samples_total 2\n", "vmtier_archive_normalized_windows_total 1\n", "vmtier_archive_normalization_fallbacks_total 1\n"} {
+	for _, want := range []string{"vmtier_archive_samples_total 2\n", "vmtier_archive_source_samples_total 5\n", "vmtier_archive_stored_samples_total 2\n", "vmtier_archive_normalized_windows_total 1\n", "vmtier_archive_normalization_fallbacks_total 1\n", "vmtier_archive_series_groups_total 0\n"} {
 		if !strings.Contains(metrics.String(), want) {
 			t.Fatalf("missing %q in %s", want, metrics.String())
 		}
@@ -110,7 +110,7 @@ type leaseLostPassRunner struct{ calls atomic.Int64 }
 
 func (r *leaseLostPassRunner) RunPass(ctx context.Context, now time.Time) (*archive.Result, error) {
 	r.calls.Add(1)
-	return &archive.Result{CommittedWindows: 2, Samples: 7, Bytes: 30, SourceSamples: 9, StoredSamples: 7, NormalizedWindows: 1, NormalizationFallbacks: 1}, errors.Join(errors.New("stream failed"), catalog.ErrLeaseLost)
+	return &archive.Result{CommittedWindows: 2, Samples: 7, Bytes: 30, SourceSamples: 9, StoredSamples: 7, NormalizedWindows: 1, NormalizationFallbacks: 1, SeriesGroups: 6}, errors.Join(errors.New("stream failed"), catalog.ErrLeaseLost)
 }
 
 // A pass can commit windows for some streams before it loses the lease on a
@@ -136,7 +136,7 @@ func TestArchiveLoopCountsWindowsCommittedBeforeLeaseLoss(t *testing.T) {
 	if stats.windows.Load() != 2 || stats.samples.Load() != 7 || stats.bytes.Load() != 30 {
 		t.Fatalf("committed windows not counted: windows=%d samples=%d bytes=%d", stats.windows.Load(), stats.samples.Load(), stats.bytes.Load())
 	}
-	if stats.sourceSamples.Load() != 9 || stats.storedSamples.Load() != 7 || stats.normalizedWindows.Load() != 1 || stats.normalizationFallbacks.Load() != 1 {
+	if stats.sourceSamples.Load() != 9 || stats.storedSamples.Load() != 7 || stats.normalizedWindows.Load() != 1 || stats.normalizationFallbacks.Load() != 1 || stats.seriesGroups.Load() != 6 {
 		t.Fatalf("normalization not counted: source=%d stored=%d normalized=%d fallbacks=%d", stats.sourceSamples.Load(), stats.storedSamples.Load(), stats.normalizedWindows.Load(), stats.normalizationFallbacks.Load())
 	}
 	if stats.lastCommit.Load() < before {

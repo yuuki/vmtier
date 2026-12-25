@@ -14,6 +14,7 @@ import (
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 // stageVerifiedPacks holds one pack at a time and one bounded window-wide
@@ -42,19 +43,24 @@ func newPackLedgerHooks(ledger catalog.ObjectLedger, tenant string) packLedgerHo
 }
 
 func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger catalog.ObjectLedger, cfg Config, source Source, tenant pack.Tenant, start, end int64) ([]catalog.PackRef, windowBuild, error) {
-	var refs []catalog.PackRef
+	// staged holds the packs of the current attempt of one group. Those of an
+	// attempt that is not kept stay unreferenced.
+	refs, staged := []catalog.PackRef{}, []catalog.PackRef(nil)
 	hooks := newPackLedgerHooks(ledger, tenant.String())
-	build, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, func() func(*pack.Index, []byte) error {
-		// The packs that a failed normalized attempt staged stay unreferenced.
-		refs = []catalog.PackRef{}
-		return func(idx *pack.Index, data []byte) error {
+	build, err := buildVerifiedPacks(ctx, cfg, source, tenant, start, end, packSink{
+		begin: func() { staged = nil },
+		emit: func(idx *pack.Index, data []byte) error {
 			ref, err := uploadPack(ctx, blobs, hooks, cfg, idx, data)
 			if err != nil {
 				return err
 			}
-			refs = append(refs, ref)
+			staged = append(staged, ref)
 			return nil
-		}
+		},
+		keep: func() error {
+			refs, staged = append(refs, staged...), nil
+			return nil
+		},
 	})
 	if err != nil {
 		return nil, build, err
@@ -75,21 +81,28 @@ type windowBuild struct {
 	// fallback reports that normalization was attempted first and failed
 	// with pack.ErrNotNormalizable.
 	fallback bool
+	// packs counts the emitted packs.
+	packs int
+	// groups counts the groups of series that the window was built from.
+	groups int
+	// exports counts the groups that were exported, also those that were
+	// split.
+	exports int
 }
 
-// buildVerifiedPacks builds and verifies the packs of one window. attempt
-// starts an attempt and returns its pack callback. With normalization, a
-// window that the builder does not normalize is exported again and archived
-// with its exported blocks unchanged, so that an unusual window does not stop
-// the coverage of its stream (ADR 0021). The builder decides that before it
-// emits a pack, so the first attempt has staged nothing. A window whose export
-// exceeds the limits of the exported form is not exported again. Every other
-// failure fails the window.
-func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, attempt func() func(*pack.Index, []byte) error) (windowBuild, error) {
+// buildGroup builds and verifies the packs of one group of the series of a
+// window: at most maxPacks. With normalization, a group that the builder does
+// not normalize is exported again and archived with its exported blocks
+// unchanged, so that unusual series do not stop the coverage of their stream
+// (ADR 0021). The builder decides that before it emits a pack, so the first
+// attempt has staged nothing. A group whose export exceeds the limits of the
+// exported form is not exported again. The sink keeps nothing here.
+func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, maxPacks int, sink packSink) (windowBuild, error) {
+	sink.begin()
 	if cfg.Normalization == NormalizeOff {
-		return buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
+		return buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, false, sink.emit)
 	}
-	build, err := buildWindow(ctx, cfg, source, tenant, start, end, true, attempt())
+	build, err := buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, true, sink.emit)
 	if !errors.Is(err, pack.ErrNotNormalizable) {
 		return build, err
 	}
@@ -104,26 +117,31 @@ func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant p
 	if limitsErr != nil {
 		return build, limitsErr
 	}
+	if errors.Is(err, pack.ErrPackLimit) && (build.stats.PhysicalSamples > cfg.MaxSamples || build.stats.NativeInputBytes > limits.MaxInputBytes) {
+		// Parts of the group would not need fewer packs.
+		return build, fmt.Errorf("the export also exceeds the limits of the exported form: %w", err)
+	}
 	if build.stats.PhysicalSamples > cfg.MaxSamples || build.stats.NativeInputBytes > limits.MaxInputBytes {
-		return build, fmt.Errorf("the window is not normalizable, and its export of %d physical samples and %d bytes exceeds the limits of the exported form (%d and %d): %w", build.stats.PhysicalSamples, build.stats.NativeInputBytes, cfg.MaxSamples, limits.MaxInputBytes, err)
+		return build, fmt.Errorf("%w: the window is not normalizable, and its export of %d physical samples and %d bytes exceeds the limits of the exported form (%d and %d): %w", pack.ErrTooLarge, build.stats.PhysicalSamples, build.stats.NativeInputBytes, cfg.MaxSamples, limits.MaxInputBytes, err)
 	}
 	slog.Warn("archive window is not normalizable; archiving its exported blocks unchanged", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "error", err)
-	build, err = buildWindow(ctx, cfg, source, tenant, start, end, false, attempt())
+	sink.begin()
+	build, err = buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, false, sink.emit)
 	build.fallback = true
 	return build, err
 }
 
-// buildWindow exports one window, builds its packs in the selected form and
+// buildAttempt exports one group, builds its packs in the selected form and
 // runs the independent checks against the source on the samples that the
 // packs hold.
-func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, normalize bool, emit func(*pack.Index, []byte) error) (windowBuild, error) {
+func buildAttempt(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, maxPacks int, normalize bool, emit func(*pack.Index, []byte) error) (windowBuild, error) {
 	build := windowBuild{normalized: normalize}
-	resp, err := openNativeExport(ctx, cfg, source, tenant, start, end)
+	resp, err := openNativeExport(ctx, cfg, source, tenant, group, start, end)
 	if err != nil {
 		return build, err
 	}
 	defer resp.Body.Close()
-	verifier := newWindowVerifier(cfg.Memory, start, end)
+	verifier := newWindowVerifier(cfg.Memory, group, start, end)
 	defer cfg.Memory.setVerifier(0)
 	verified := func(idx *pack.Index, data []byte) error {
 		if err := ctx.Err(); err != nil {
@@ -132,6 +150,7 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 		if err := verifier.addPack(idx, data); err != nil {
 			return err
 		}
+		build.packs++
 		return emit(idx, data)
 	}
 	body := contextReader{ctx, resp.Body}
@@ -141,16 +160,16 @@ func buildWindow(ctx context.Context, cfg Config, source Source, tenant pack.Ten
 		// that a window that is too large to verify leaves no objects.
 		size := rawResponseSize{limit: maxOracleBytes}
 		observer := pack.NormalizerObserver{Retained: cfg.Memory.setNormalizer, Series: size.add}
-		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, observer, verified)
+		build.stats, err = pack.BuildNormalizedPacks(body, tenant, start, end, cfg.PackLimits, maxPacks, cfg.MaxSamples, observer, verified)
 		build.rawBytes = size.bytes
 	} else {
-		build.stats, err = pack.BuildPacksMeasured(body, tenant, start, end, cfg.PackLimits, catalog.MaxPacksPerWindow, cfg.MaxSamples, verified)
+		build.stats, err = pack.BuildPacksMeasured(body, tenant, start, end, cfg.PackLimits, maxPacks, cfg.MaxSamples, verified)
 	}
 	if err != nil {
 		return build, fmt.Errorf("export tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
 	verifier.deduplicate()
-	build.samples, err = verifySamples(ctx, cfg, source, tenant, start, end, verifier.samples)
+	build.samples, err = verifySamples(ctx, cfg, source, tenant, group, start, end, verifier.samples)
 	if err != nil {
 		return build, err
 	}
@@ -172,19 +191,20 @@ func checkNormalizedRows(stored int, confirmed uint64) error {
 	return nil
 }
 
-// windowVerifier collects the samples that the packs of one window hold, as
+// windowVerifier collects the samples that the packs of one group hold, as
 // the expected result of the independent checks against the source. It
 // reports the memory that it retains to memory.
 type windowVerifier struct {
 	memory     *MemoryStats
+	group      seriesgroup.Group
 	start, end int64
 	samples    map[string][]sample
 	names      map[string]string
 	bytes      int64
 }
 
-func newWindowVerifier(memory *MemoryStats, start, end int64) *windowVerifier {
-	return &windowVerifier{memory: memory, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
+func newWindowVerifier(memory *MemoryStats, group seriesgroup.Group, start, end int64) *windowVerifier {
+	return &windowVerifier{memory: memory, group: group, start: start, end: end, samples: map[string][]sample{}, names: map[string]string{}}
 }
 
 // addPack adds the samples of every block of one pack.
@@ -204,8 +224,13 @@ func (v *windowVerifier) addPack(idx *pack.Index, data []byte) error {
 }
 
 // addSeries returns the sample key of a series, and records the native name
-// of a series whose key it has not seen before.
+// of a series whose key it has not seen before. A series outside the group is
+// an error. As each series is in one group only, this also excludes a series
+// that is in the packs of two groups.
 func (v *windowVerifier) addSeries(series pack.Series) (string, error) {
+	if !v.group.Matches(series.Labels) {
+		return "", mismatch("the source exported a series outside the selected group")
+	}
 	keyBytes, _ := json.Marshal(series.Labels)
 	key := string(keyBytes)
 	previous, exists := v.names[key]
@@ -255,12 +280,12 @@ func (v *windowVerifier) deduplicate() {
 // verifySamples runs the independent completeness checks of one window
 // against the source, and returns the number of samples that they confirmed.
 // Both publication backends use the same checks.
-func verifySamples(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, samples map[string][]sample) (uint64, error) {
+func verifySamples(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, samples map[string][]sample) (uint64, error) {
 	counts := countsOf(samples)
-	if err := verifyRaw(ctx, cfg, source, tenant, start, end, samples); err != nil {
+	if err := verifyRaw(ctx, cfg, source, tenant, group, start, end, samples); err != nil {
 		return 0, fmt.Errorf("raw verification tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
-	if err := verifyCounts(ctx, cfg, source, tenant, start, end, counts); err != nil {
+	if err := verifyCounts(ctx, cfg, source, tenant, group, start, end, counts); err != nil {
 		return 0, fmt.Errorf("verify tenant %s source %s: %w", tenant.String(), source.ID, err)
 	}
 	if err := hook(cfg, "exported"); err != nil {

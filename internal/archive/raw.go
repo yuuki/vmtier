@@ -14,7 +14,7 @@ import (
 
 const maxOracleBytes = 128 << 20
 
-var errRawResponseTooLarge = errors.New("raw verification response too large; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
+var errRawResponseTooLarge = pack.TooLarge("raw verification response too large; choose a smaller window before catalog initialization; changing a bound window requires migration to a new catalog")
 
 // rawResponseSize adds up how many bytes the pinned VM needs at least to write
 // the samples of a window as the raw verification response. It leaves out the

@@ -136,13 +136,14 @@ name. The optional top-level `max_pack_blocks` can lower the block limit to
 immutable window contract; the same limit is used by capacity preflight. Lower
 values increase object and request counts, and do not increase window capacity.
 
-One attempt is also limited to 1,024 packs, the independently bounded raw oracle
-response (128 MiB), and `service.archive_timeout` (two minutes by default). The
-other bounds depend on the stored form:
+One attempt is also limited to 1,024 packs and `service.archive_timeout` (two
+minutes by default). The other bounds apply to one export: of the whole window, or
+of one [group of its series](#groups-of-series). The raw response of the
+verification can have 128 MiB. The rest depends on the stored form:
 
 | Bound | Normalized form | Exported form and fallback |
 | --- | --- | --- |
-| Five million samples | Deduplicated samples of the window, and the rows of any one series inside the window | Every exported row, including replicas and rows outside the window |
+| Five million samples | Deduplicated samples of the export, and the rows of any one series inside the window | Every exported row, including replicas and rows outside the window |
 | 128 MiB native input | Clipped blocks and series names that are retained | The whole export |
 | Whole export | 4 GiB and 500 million rows | As above |
 
@@ -151,8 +152,55 @@ most rows of an export can lie outside the window. They cost time and no memory 
 the normalized form. The raw response has 25 to 29 bytes for a typical sample, so
 its limit is usually reached first, at about 4.6 million samples. Each series needs
 at least one block, for which the normalizer counts 192 bytes, so a normalized
-window has at most about 699,000 series. An attempt
-exceeding any bound fails without advancing coverage.
+export has at most about 699,000 series. An attempt that cannot stay within the
+bounds fails without advancing coverage.
+
+### Groups of series
+
+The archiver exports a window whole at first. When the series exceed one of these
+bounds, or a limit of the source for the series, samples, memory or response of one
+request, it divides them into groups and exports and verifies one group after the
+other ([ADR 0039](adr/0039-archive-streams-with-millions-of-series.md)). The window
+is published by one transaction after every group is verified.
+
+- A group is a set of prefixes of the metric name, or of another label if all
+  series of the group have one name. The archiver chooses them from the series counts
+  in the index of the source (`/api/v1/status/tsdb` for a day of the
+  window), so the source must answer that request. The counts decide only how the
+  work is divided: every series is in exactly one group whatever they are. A wrong
+  count costs time, or fails the window if it leaves no way to divide a group.
+- Each group has its own export, raw comparison and sample counts, its own fallback to
+  the exported form, and at least one pack. A series that the source exports outside
+  its group fails the window.
+- The process keeps the groups of a stream for the next window and for a retry. It
+  begins with the whole window again after a restart, so the first window
+  repeats the exports that exceed a bound. Groups are not merged again.
+- All groups of a window share `service.archive_timeout` (two minutes by default) and
+  the 1,024 packs, and a window has at most 1,024 groups. A much larger group is
+  first divided into parts of about 10,000 series, where each replica counts, even if
+  more would fit. So a window of several million series can reach 1,024 groups
+  before it reaches the other bounds, and usually needs a longer timeout before that.
+- A failed attempt leaves the packs of its verified groups as orphans, and a retry
+  exports and uploads every group again. The delay before the next attempt doubles
+  with each failure of a divided window, from `service.archive_interval` up to one
+  hour, and a commit resets it. Enable
+  [garbage collection](serve.md#garbage-collection) for such streams, and alert on
+  the archive lag.
+- A window fails if one series exceeds a bound, if its series differ only in label values that
+  cannot be used, or if the source does not return its series counts. An
+  error of the source that does not depend on the size, such as a timeout, never
+  divides a window.
+
+`vmtier_archive_series_groups_total` counts the groups of the committed windows, and the
+log reports each split. The memory of an attempt depends on its largest export and
+not on the window.
+
+**What the checks cannot see.** All checks of a group use its selector. They would not
+notice a series that the source leaves out of a selector and also out of its negation.
+vmtier uses only a form of selector for which the storage engine of the pinned
+VictoriaMetrics selects each series exactly once in differential tests (assumption
+`A-VM-2` in [properties.md](properties.md)). A window that is exported whole does not
+depend on this.
 
 **A window that can be archived is not always useful at that size:**
 
@@ -162,12 +210,12 @@ exceeding any bound fails without advancing coverage.
   than about 700 series, also when it asks for one hour. `vmtier preflight`
   reports the charge as `full_window_query_bytes`.
 - [Manual backfill](operations.md#manual-backfill) refuses a window with more than
-  about 2.5 million samples.
+  about 2.5 million samples, however it was archived.
 - [Window compaction](serve.md#window-compaction) skips two neighboring
   windows that together hold more than five million stored rows.
 
 The pipeline retains one pack under construction/upload/read-back and a bounded
-expected-sample map for the whole window. For a normalized window the map holds
+expected-sample map for one export. For a normalized window the map holds
 the samples; for the exported form it holds every physical row inside the window. Upload verification temporarily holds
 the returned object bytes alongside that pack; it does not accumulate prior pack
 payloads. Index metadata, upload references, decoded-block scratch, deduplication

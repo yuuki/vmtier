@@ -562,7 +562,7 @@ func TestCountVerifierDedupAndStale(t *testing.T) {
 			b = encoding.MarshalUint32(b, uint32(len(payload)))
 			b = append(b, payload...)
 			// Collect the samples as the archive pipeline does for a window.
-			verifier := newWindowVerifier(nil, cfg.StartMS, cfg.EndMS)
+			verifier := newWindowVerifier(nil, nil, cfg.StartMS, cfg.EndMS)
 			build := func(maxSamples int) error {
 				_, err := pack.BuildPacksMeasured(bytes.NewReader(b), pack.Tenant{}, cfg.StartMS, cfg.EndMS, pack.Limits{}, catalog.MaxPacksPerWindow, maxSamples, verifier.addPack)
 				return err

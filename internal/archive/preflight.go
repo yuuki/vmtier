@@ -42,8 +42,12 @@ type PreflightResult struct {
 	// charges to a query that selects them.
 	StoredSamples   int    `json:"stored_samples"`
 	VerifiedSamples uint64 `json:"verified_deduplicated_samples"`
+	// SeriesGroups is the number of groups of series that the window was
+	// built from. MaxPhysicalSamples, MaxSamples and MaxRawResponseBytes
+	// apply to each group.
+	SeriesGroups int `json:"series_groups"`
 	// RawResponseBytes is the smallest size of the raw verification response
-	// of a normalized window. MaxRawResponseBytes bounds it.
+	// of a normalized window, or the largest one of its groups. MaxRawResponseBytes bounds it.
 	RawResponseBytes int64 `json:"raw_response_bytes"`
 	// FullWindowQueryBytes is what the reader charges to a query that selects
 	// every series of the window, however short its range is within a block.
@@ -81,15 +85,22 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 		return out, err
 	}
 	tenant, _ := pack.ParseTenant(out.Tenant)
-	var seriesKeys map[string]bool
-	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, func() func(*pack.Index, []byte) error {
-		// Describe only the packs of the attempt that the service would publish.
-		seriesKeys = map[string]bool{}
-		out.Packs, out.Blocks, out.DataBytes, out.IndexBytes, out.FullWindowQueryBytes = []PreflightPack{}, 0, 0, 0, 0
-		return func(idx *pack.Index, data []byte) error {
-			return observePreflightPack(out, seriesKeys, idx, data, cfg.PackLimits, cfg.IndexEncoding)
-		}
+	// Describe only the packs of the attempts that the service would publish,
+	// and those of an attempt that failed the window.
+	var staged preflightPacks
+	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, packSink{
+		begin: func() { staged = preflightPacks{} },
+		emit: func(idx *pack.Index, data []byte) error {
+			return staged.observe(idx, data, cfg.PackLimits, cfg.IndexEncoding)
+		},
+		keep: func() error {
+			out.addPacks(staged)
+			staged = preflightPacks{}
+			return nil
+		},
 	})
+	out.addPacks(staged)
+	out.SeriesGroups = build.groups
 	stats, samples := build.stats, build.samples
 	out.NativeInputBytes, out.NativeRecords, out.PhysicalSamples = stats.NativeInputBytes, stats.Records, stats.PhysicalSamples
 	out.StoredSamples, out.NormalizationFallback = stats.StoredSamples, build.fallback
@@ -100,7 +111,6 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 		out.Normalization = "lossless"
 		out.MaxPhysicalSamples = out.PackLimits.MaxReadRows
 	}
-	out.UniqueSeries = len(seriesKeys)
 	if buildErr != nil {
 		return out, buildErr
 	}
@@ -142,7 +152,29 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 	return nil
 }
 
-func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx *pack.Index, data []byte, limits pack.Limits, encoding pack.IndexEncoding) error {
+// preflightPacks describes the packs of one attempt of a group of series.
+type preflightPacks struct {
+	packs      []PreflightPack
+	series     map[string]bool
+	queryBytes int64
+}
+
+func (r *PreflightResult) addPacks(staged preflightPacks) {
+	for _, p := range staged.packs {
+		r.Packs = append(r.Packs, p)
+		r.Blocks += p.Blocks
+		r.DataBytes += p.DataBytes
+		r.IndexBytes += p.IndexBytes
+	}
+	// A series is in one group only.
+	r.UniqueSeries += len(staged.series)
+	r.FullWindowQueryBytes += staged.queryBytes
+}
+
+func (s *preflightPacks) observe(idx *pack.Index, data []byte, limits pack.Limits, encoding pack.IndexEncoding) error {
+	if s.series == nil {
+		s.series = map[string]bool{}
+	}
 	encoded, _, err := pack.EncodeIndex(idx, limits, encoding)
 	if err != nil {
 		return err
@@ -150,19 +182,16 @@ func observePreflightPack(out *PreflightResult, seriesKeys map[string]bool, idx 
 	p := PreflightPack{DataBytes: int64(len(data)), IndexBytes: int64(len(encoded)), Series: len(idx.Series)}
 	for _, series := range idx.Series {
 		key, _ := json.Marshal(series.Labels)
-		seriesKeys[string(key)] = true
+		s.series[string(key)] = true
 		p.Blocks += len(series.Blocks)
 		for _, block := range series.Blocks {
 			p.PhysicalSamples += block.Rows
 			// The reader's allowance for each block of its result.
-			out.FullWindowQueryBytes += int64(len(series.NativeName))*2 + 512
+			s.queryBytes += int64(len(series.NativeName))*2 + 512
 		}
 	}
-	out.Packs = append(out.Packs, p)
-	out.Blocks += p.Blocks
-	out.DataBytes += p.DataBytes
+	s.packs = append(s.packs, p)
 	// The terms that cold.Reader charges for a pack that it reads completely.
-	out.FullWindowQueryBytes += p.IndexBytes + pack.IndexMemoryEstimate(idx) + p.DataBytes + int64(p.PhysicalSamples)*32
-	out.IndexBytes += p.IndexBytes
+	s.queryBytes += p.IndexBytes + pack.IndexMemoryEstimate(idx) + p.DataBytes + int64(p.PhysicalSamples)*32
 	return nil
 }

@@ -31,6 +31,10 @@ type Archiver struct {
 	// It must return promptly.
 	OnWindowCommitted func(tenant, source string, elapsed time.Duration)
 	retryAfter        map[string]time.Time
+	// costlyFailures counts the failures of a stream in a row whose window
+	// needed several exports.
+	costlyFailures map[string]int
+	groups         GroupHints
 }
 
 // RunPass archives at most one oldest eligible window per tenant/source. A failed
@@ -106,7 +110,7 @@ func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int
 		windowTimeout = 2 * time.Minute
 	}
 	if a.retryAfter == nil {
-		a.retryAfter = map[string]time.Time{}
+		a.retryAfter, a.costlyFailures = map[string]time.Time{}, map[string]int{}
 	}
 	sources := make(map[string]Source, len(cfg.Sources))
 	for _, source := range cfg.Sources {
@@ -183,28 +187,52 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	if result.CommittedWindows > 0 {
 		p.generation = next
 		delete(p.archiver.retryAfter, key)
+		delete(p.archiver.costlyFailures, key)
 		p.out.CommittedWindows += result.CommittedWindows
 		p.out.Entries += result.Entries
 		p.out.Samples += result.Samples
 		p.out.SourceSamples += result.SourceSamples
 		p.out.StoredSamples += result.StoredSamples
 		p.out.NormalizedWindows += result.NormalizedWindows
+		p.out.SeriesGroups += result.SeriesGroups
 		p.out.Bytes += result.Bytes
 		slog.Info("archive stream committed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "generation", p.generation)
 	}
 	if err != nil {
-		p.recordFailure(stream, key, start, end, err)
+		p.recordFailure(stream, key, start, end, result.exports, err)
 		p.reloadNeeded = true
 		return errors.Is(err, catalog.ErrLeaseLost), nil
 	}
 	return false, nil
 }
 
-func (p *archivePass) recordFailure(stream catalog.StreamCoverage, key string, start, end int64, err error) {
+// maxRetryInterval bounds the growing delay after costly failures.
+const maxRetryInterval = time.Hour
+
+// retryDelay returns the delay after a failed attempt. One that made several
+// exports can have uploaded a pack for each group, which stay as orphans. If
+// that repeats, the window may never fit, so the delay doubles.
+func (p *archivePass) retryDelay(key string, exports int) time.Duration {
+	if exports <= 1 {
+		return p.retryInterval
+	}
+	delay := p.retryInterval
+	for range p.archiver.costlyFailures[key] {
+		if delay >= maxRetryInterval/2 {
+			delay = max(p.retryInterval, maxRetryInterval)
+			break
+		}
+		delay *= 2
+	}
+	p.archiver.costlyFailures[key]++
+	return delay
+}
+
+func (p *archivePass) recordFailure(stream catalog.StreamCoverage, key string, start, end int64, exports int, err error) {
 	if p.archiver.OnWindowFailure != nil {
 		p.archiver.OnWindowFailure(stream.Tenant, stream.SourceID, err)
 	}
-	p.archiver.retryAfter[key] = p.clock().Add(p.retryInterval)
+	p.archiver.retryAfter[key] = p.clock().Add(p.retryDelay(key, exports))
 	p.failures = append(p.failures, fmt.Errorf("archive tenant %s source %s window [%d,%d): %w", stream.Tenant, stream.SourceID, start, end, err))
 	slog.Error("archive stream failed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "error", err)
 }
@@ -233,6 +261,9 @@ func (a *Archiver) passConfig() (Config, error) {
 	}
 	if cfg.MaxSamples == 0 {
 		cfg.MaxSamples = 5000000
+	}
+	if cfg.Groups == nil {
+		cfg.Groups = &a.groups
 	}
 	return cfg, nil
 }
@@ -264,6 +295,7 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 		return generation, out, err
 	}
 	refs, build, err := stageVerifiedPacks(ctx, a.Store, a.Catalog, cfg, source, tenant, start, end)
+	out.exports = build.exports
 	if build.fallback {
 		out.NormalizationFallbacks = 1
 	}
@@ -290,6 +322,7 @@ func (a *Archiver) publishStream(ctx context.Context, cfg Config, source Source,
 	}
 	out.CommittedWindows, out.Entries, out.Samples, out.Bytes = 1, 1, build.samples, uploaded
 	out.SourceSamples, out.StoredSamples = uint64(build.stats.PhysicalSamples), uint64(build.stats.StoredSamples)
+	out.SeriesGroups = build.groups
 	if build.normalized {
 		out.NormalizedWindows = 1
 	}

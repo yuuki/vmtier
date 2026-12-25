@@ -182,6 +182,9 @@ eligible window per tenant/source, ordered by coverage end. Successful progress
 triggers another pass immediately, allowing catch-up without one fixed sleep per
 historical window. Once no progress is made, the worker waits `archive_interval`.
 Each failed stream also receives that retry cooldown while healthy streams advance.
+It doubles, up to one hour, each time that a window which is exported in several
+[groups of series](archive-packs.md#groups-of-series) fails again, because each
+attempt can upload many objects. A restart begins with `archive_interval` again.
 
 `archive_timeout` bounds the complete attempt for one stream/window, including
 source export, exact oracle comparison, upload/read-back, and publication. Its default
@@ -537,6 +540,7 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_archive_committed_windows_total`, `vmtier_archive_samples_total`, `vmtier_archive_bytes_total` | Successful publication work in this process |
 | `vmtier_archive_source_samples_total`, `vmtier_archive_stored_samples_total` | Rows that the source exported for the committed windows, and rows that their packs hold. The ratio is the amplification that [normalization](archive-packs.md#normalized-windows) removed; with `archive_normalization: "off"` the stored rows are the exported rows of every block that reaches into its window |
 | `vmtier_archive_normalized_windows_total`, `vmtier_archive_normalization_fallbacks_total` | Windows committed in the normalized form, and attempts in which the archiver [did not normalize](archive-packs.md#normalized-windows) a window and archived its exported blocks unchanged. The second counter counts each attempt, also one that fails afterwards and is retried |
+| `vmtier_archive_series_groups_total` | [Groups of series](archive-packs.md#groups-of-series) from which the committed windows were built. Divided by the committed windows, it is one while every window is within the limits of one export |
 | `vmtier_archive_last_commit_timestamp_seconds` | Last commit observed by this process; zero before one occurs |
 | `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source. Lag counts from the newest eligible window, without `publication_allowance` |
 | `vmtier_catalog_generation` | Current persisted generation |

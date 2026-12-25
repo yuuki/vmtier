@@ -49,7 +49,7 @@ func BenchmarkVerifyRaw(b *testing.B) {
 	b.SetBytes(int64(len(payload)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := verifyRaw(context.Background(), c, Source{URL: "http://oracle.invalid"}, pack.Tenant{}, 1000, 3000, want); err != nil {
+		if err := verifyRaw(context.Background(), c, Source{URL: "http://oracle.invalid"}, pack.Tenant{}, nil, 1000, 3000, want); err != nil {
 			b.Fatal(err)
 		}
 	}

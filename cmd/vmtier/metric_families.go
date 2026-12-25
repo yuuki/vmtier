@@ -78,6 +78,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_archive_stored_samples_total":           {counter, "Rows that the packs of the published windows hold."},
 	"vmtier_archive_normalized_windows_total":       {counter, "Windows published in the normalized form."},
 	"vmtier_archive_normalization_fallbacks_total":  {counter, "Window attempts that archived the exported blocks without normalization."},
+	"vmtier_archive_series_groups_total":            {counter, "Groups of series that the committed windows were built from."},
 	"vmtier_archive_leader":                         {gauge, "1 when this process holds the archiver lease, else 0."},
 	"vmtier_archive_lease_acquisitions_total":       {counter, "PostgreSQL archive lease acquisitions by this process."},
 	"vmtier_archive_lease_renewal_failures_total":   {counter, "PostgreSQL archive lease renewals that failed and ended the leadership of this process."},

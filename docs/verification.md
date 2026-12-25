@@ -26,7 +26,7 @@ which does not meet the stated checks is not accepted.
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
 | [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector |
-| [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
+| [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
 
@@ -403,7 +403,21 @@ not run that code.
 | `lease-renew-keeps-expiry` | `RenewLease` reports success and does not extend the expiry. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 | `lease-ttl-in-seconds` | `AcquireLease` takes the time to live in seconds. | none | must name R-LIFE-1: does | must name R-LIFE-1: does |
 
-All 52 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the groups of series (`specs/groups.qnt`). A window of the simulations and
+of the kept traces has one series and is never split, so nothing is required of
+those suites. A fifth suite archives one window of five series from a source that
+refuses to verify more than one series at a time, and divided windows with a wrong
+value, a wrong count or a missing series.
+
+| Mutant | Defect | Model variant | Test of the groups |
+| --- | --- | --- | --- |
+| `publish-with-group-left` | `buildVerifiedPacks` ends after the second group and reports a complete window. | `groups_partial` | must name S-GROUP-2: does |
+| `split-loses-part` | A split puts only its first part in the place of the group. | `groups_lose_part` | must name S-GROUP-2: does |
+| `split-keeps-packs` | The packs that a group uploaded before it was split are published with those of its parts. | `groups_keep_split_packs` | must name S-GROUP-2: does |
+| `group-raw-check-skipped` | The raw comparison is left out for a group of a divided window. | none | must name S-GROUP-2: does |
+| `group-counts-skipped` | The sample counts are not compared for a group of a divided window. | none | must name S-GROUP-2: does |
+
+All 57 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

@@ -33,6 +33,15 @@ const (
 // A label name of this form needs no escape in a selector.
 var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// CanDivideBy reports whether a node can divide series by this label.
+func CanDivideBy(label string) bool { return labelName.MatchString(label) && label != graphiteLabel }
+
+// ValidPrefix reports whether a node can have this prefix.
+func ValidPrefix(p string) bool { return validatePrefix(p) == nil }
+
+// graphiteLabel has another meaning in the selectors of the source.
+const graphiteLabel = "__graphite__"
+
 // Node is a node of a decision tree. It divides its series by one label: With
 // has the series whose value starts with one of the prefixes, and Without has
 // all others, also those that do not have the label. A nil node is a leaf.
@@ -70,6 +79,16 @@ func (n *Node) Groups() ([]Group, error) {
 	return groups, nil
 }
 
+// Divide returns the groups that take the place of g when its leaf becomes the
+// tree n: the leaves of n, each with the conditions of g. It fails like Groups.
+func (g Group) Divide(n *Node) ([]Group, error) {
+	var groups []Group
+	if err := n.appendGroups(slices.Clip(g), len(g.Selector()), &groups); err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
 func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
 	// Every node has a leaf below it, so this also bounds the depth.
 	if selectorBytes > MaxSelectorBytes {
@@ -102,35 +121,42 @@ func (n *Node) validate() error {
 	if !labelName.MatchString(n.Label) {
 		return fmt.Errorf("label %q cannot divide series", n.Label)
 	}
-	if n.Label == "__graphite__" {
+	if n.Label == graphiteLabel {
 		return errors.New("label __graphite__ cannot divide series: the source gives it another meaning")
 	}
 	if len(n.Prefixes) == 0 {
 		return errors.New("a series group needs a prefix")
 	}
 	for i, p := range n.Prefixes {
-		// An empty prefix would also match a missing label.
-		if p == "" {
-			return errors.New("a prefix of a series group is empty")
-		}
-		// The regular expressions of the source read an invalid byte as
-		// U+FFFD, so that character would match values that do not have it.
-		if !utf8.ValidString(p) || strings.ContainsRune(p, utf8.RuneError) {
-			return fmt.Errorf("prefix %q is not valid UTF-8 or has the replacement character", p)
-		}
-		// The index of the source escapes these bytes, and its search with
-		// several alternatives then also finds values with another of them.
-		if strings.ContainsAny(p, "\x00\x01\x02") {
-			return fmt.Errorf("prefix %q has a byte that the source escapes", p)
-		}
-		// It also escapes the text of these escapes in a regular expression,
-		// after a quoted backslash as well, and then looks for another text.
-		if strings.Contains(p, `\x00`) || strings.Contains(p, `\x01`) || strings.Contains(p, `\x02`) {
-			return fmt.Errorf("prefix %q has a text that the source rewrites", p)
+		if err := validatePrefix(p); err != nil {
+			return err
 		}
 		if i > 0 && (n.Prefixes[i-1] >= p || strings.HasPrefix(p, n.Prefixes[i-1])) {
 			return fmt.Errorf("prefixes %q and %q are not in order or overlap", n.Prefixes[i-1], p)
 		}
+	}
+	return nil
+}
+
+func validatePrefix(p string) error {
+	// An empty prefix would also match a missing label.
+	if p == "" {
+		return errors.New("a prefix of a series group is empty")
+	}
+	// The regular expressions of the source read an invalid byte as
+	// U+FFFD, so that character would match values that do not have it.
+	if !utf8.ValidString(p) || strings.ContainsRune(p, utf8.RuneError) {
+		return fmt.Errorf("prefix %q is not valid UTF-8 or has the replacement character", p)
+	}
+	// The index of the source escapes these bytes, and its search with
+	// several alternatives then also finds values with another of them.
+	if strings.ContainsAny(p, "\x00\x01\x02") {
+		return fmt.Errorf("prefix %q has a byte that the source escapes", p)
+	}
+	// It also escapes the text of these escapes in a regular expression,
+	// after a quoted backslash as well, and then looks for another text.
+	if strings.Contains(p, `\x00`) || strings.Contains(p, `\x01`) || strings.Contains(p, `\x02`) {
+		return fmt.Errorf("prefix %q has a text that the source rewrites", p)
 	}
 	return nil
 }

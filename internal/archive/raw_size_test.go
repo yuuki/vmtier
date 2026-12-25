@@ -58,7 +58,8 @@ type nativeBlock struct {
 }
 
 // buildFrom runs buildVerifiedPacks on an export of blocks. It returns the
-// numbers of emitted packs, exports and other source requests.
+// numbers of emitted packs, exports and other source requests. The source
+// refuses the request for its index statistics, so that no group is split.
 func buildFrom(cfg Config, start, end int64, blocks []nativeBlock) (packs, exports, other int, err error) {
 	body := encoding.MarshalInt64(nil, start)
 	body = encoding.MarshalInt64(body, end-1)
@@ -75,6 +76,9 @@ func buildFrom(cfg Config, start, end int64, blocks []nativeBlock) (packs, expor
 		body = append(encoding.MarshalUint32(body, uint32(len(payload))), payload...)
 	}
 	cfg.HTTPClient = &http.Client{Transport: rawTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/status/tsdb") {
+			return nil, errors.New("no index statistics")
+		}
 		if !strings.HasSuffix(r.URL.Path, "/export/native") {
 			other++
 			return nil, errors.New("unexpected request")
@@ -82,8 +86,10 @@ func buildFrom(cfg Config, start, end int64, blocks []nativeBlock) (packs, expor
 		exports++
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{"Content-Type": {"VictoriaMetrics/native"}}}, nil
 	})}
-	_, err = buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, start, end, func() func(*pack.Index, []byte) error {
-		return func(*pack.Index, []byte) error { packs++; return nil }
+	_, err = buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, start, end, packSink{
+		begin: func() {},
+		emit:  func(*pack.Index, []byte) error { packs++; return nil },
+		keep:  func() error { return nil },
 	})
 	return packs, exports, other, err
 }

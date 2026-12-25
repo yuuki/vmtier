@@ -3,7 +3,9 @@
 
 A Hot cluster and a reference cluster receive the same writes. Two vmtier
 services archive the same Hot windows, one in the normalized form (ADR 0021)
-and one with the exported blocks unchanged. Every answer of stock vmselect over
+and one with the exported blocks unchanged. A third one archives through a stock
+vmselect that refuses to select more than a few series, so that it exports each
+window in groups of series (ADR 0039). Every answer of stock vmselect over
 either archive is compared with the reference, which keeps all samples and has
 no Cold tier.
 
@@ -22,6 +24,7 @@ import json
 from pathlib import Path
 import platform
 import time
+import urllib.error
 import urllib.parse
 
 from e2e_common import (
@@ -53,7 +56,8 @@ INTERVAL = 30000
 # The interval of the dense series: 14,400 rows in a window, more than the
 # 8,192 rows of one block.
 DENSE_INTERVAL = 250
-FORMS = ('lossless', 'off')
+# The series that the source of the grouped archive lets one request select.
+GROUP_SERIES = 3
 # The tenant whose archived windows hold no samples.
 EMPTY_TENANT = '3:3'
 EXTRA_EXPRESSIONS = [
@@ -268,14 +272,15 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'the storage nodes hold conflicting rows: the reference returns the greater number, and a number before a stale marker')
 
-    def archive(self, form):
-        root = self.work / form
+    def archive(self, form, name=None, source_port=None):
+        name = name or form
+        root = self.work / name
         store, catalog_dir = root / 'objects', root / 'catalog'
         root.mkdir()
         cfg = {
             'store': {'type': 'local', 'path': str(store)},
-            'catalog': {'type': 'sqlite', 'path': str(catalog_dir), 'id': 'normalization-' + form},
-            'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': f'http://127.0.0.1:{self.hot.select}'}],
+            'catalog': {'type': 'sqlite', 'path': str(catalog_dir), 'id': 'normalization-' + name},
+            'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': f'http://127.0.0.1:{source_port or self.hot.select}'}],
             'archive_age': f'{self.age_ms}ms', 'hot_retention': '240h', 'lateness': '30m',
             'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True,
             'coverage_start_ms': self.start, 'service': {'archive_interval': '100ms'},
@@ -288,7 +293,7 @@ class _NormalizationRunner:
         self.procs.command_stats([self.binary, 'catalog', 'init', '-config', config], root / 'init.log')
         rpc, http = free_port(), free_port()
         process = self.procs.start(
-            'serve-' + form,
+            'serve-' + name,
             [self.binary, 'serve', '-config', config, '-listen', f'127.0.0.1:{rpc}', '-http', f'127.0.0.1:{http}'],
             f'http://127.0.0.1:{http}/health')
         wait_ready(process, http, self.work)
@@ -302,7 +307,8 @@ class _NormalizationRunner:
         counters = {key: int(observed[key]) for key in (
             'vmtier_archive_samples_total', 'vmtier_archive_source_samples_total',
             'vmtier_archive_stored_samples_total', 'vmtier_archive_normalized_windows_total',
-            'vmtier_archive_normalization_fallbacks_total', 'vmtier_archive_committed_windows_total')}
+            'vmtier_archive_normalization_fallbacks_total', 'vmtier_archive_committed_windows_total',
+            'vmtier_archive_series_groups_total')}
         assert counters['vmtier_archive_committed_windows_total'] == windows, counters
         assert counters['vmtier_archive_stored_samples_total'] == stored['rows'], (counters, stored)
         assert counters['vmtier_archive_normalization_fallbacks_total'] == 0, counters
@@ -310,8 +316,8 @@ class _NormalizationRunner:
         empty = {window['id'] for window in state['windows'] if window['tenant'] == EMPTY_TENANT}
         assert len(empty) == (self.boundary - self.start) // HOUR
         assert not [ref for ref in state['packs'] if ref['window_id'] in empty], 'an empty window published a pack'
-        self.services[form] = {'rpc': rpc, 'http': http, 'store': store, 'state': state}
-        self.report['forms'][form] = {'windows': windows, 'packs': len(state['packs']), 'stored': stored,
+        self.services[name] = {'rpc': rpc, 'http': http, 'store': store, 'state': state}
+        self.report['forms'][name] = {'windows': windows, 'packs': len(state['packs']), 'stored': stored,
                                       'counters': counters}
         return stored, counters
 
@@ -396,6 +402,30 @@ class _NormalizationRunner:
                 params = {'match[]': '{__name__!=""}', 'start': start / 1000, 'end': end / 1000}
                 self.compare_one(api(self.ref.select, tenant, path, params), api(port, tenant, path, params),
                                  f'{context}: {path} of {tenant}')
+
+    def check_groups(self):
+        """Archive through a vmselect that refuses requests for more than a few series."""
+        port = free_port()
+        limits = [f'-search.{flag}={GROUP_SERIES}' for flag in ('maxUniqueTimeseries', 'maxExportSeries')]
+        # Its index statistics leave names and values out of each list, as they
+        # do by default for more than 1,000 of them.
+        limits.append('-search.maxTSDBStatusTopNSeries=3')
+        start_select(self.procs, 'limited-select', port, self.hot.storage_read, flags=limits)
+        try:
+            raw_export(port, self.tenants[0], self.start, self.boundary - 1)
+        except urllib.error.HTTPError:
+            pass
+        else:
+            raise AssertionError('the limited source exported all series, so that nothing is split')
+        grouped, counters = self.archive('lossless', 'grouped', port)
+        whole = self.report['forms']['lossless']
+        assert whole['counters']['vmtier_archive_series_groups_total'] == whole['windows'], whole
+        windows = (len(self.tenants) - 1) * (self.boundary - self.start) // HOUR
+        assert counters['vmtier_archive_series_groups_total'] > 2 * windows, counters
+        assert counters['vmtier_archive_samples_total'] == whole['counters']['vmtier_archive_samples_total'], counters
+        assert grouped['rows'] == whole['stored']['rows'], (grouped, whole['stored'])
+        self.report['checks'].append(
+            'a source that lets a request select few series is archived in groups, with the samples of the whole export')
 
     def check_cold_only(self):
         for form, service in self.services.items():
@@ -496,6 +526,7 @@ class _NormalizationRunner:
             self.report['platform'] = platform.platform()
             self.ingest()
             self.check_forms()
+            self.check_groups()
             self.check_cold_only()
             self.check_full_overlap()
             self.check_conflicting_overlap()
