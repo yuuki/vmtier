@@ -645,6 +645,11 @@
      "name": "matches_partition"
     },
     {
+        "tool": "lean",
+        "spec": "spec/lean/VmtierGroups.lean",
+        "name": "siblings_merge"
+      },
+      {
      "tool": "lean",
      "spec": "spec/lean/VmtierGroups.lean",
      "name": "missing_label_is_without"
@@ -675,7 +680,7 @@
     "id": "S-GROUP-2",
     "name": "EverySeriesPublishedOnce",
     "class": "safety",
-    "statement": "A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split or of an attempt that failed. Every series is in the packs of exactly one group.",
+    "statement": "A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split, of a group that was merged into another, or of an attempt that failed. Every series is in the packs of exactly one group.",
     "formal": [
       {
         "tool": "quint",
@@ -696,6 +701,8 @@
     "code": [
       "internal/archive/groups.go:buildVerifiedPacks",
       "internal/archive/groups.go:splitTooLarge",
+      "internal/archive/groups.go:mergeUnverified",
+      "internal/seriesgroup/seriesgroup.go:Merge",
       "internal/archive/pipeline.go:stageVerifiedPacks",
       "internal/archive/pipeline.go:addSeries"
     ],
@@ -710,6 +717,8 @@
       "internal/archive:TestPacksOfASplitGroupAreNotKept",
       "internal/archive:TestSeriesOutsideItsGroupFailsTheWindow",
       "internal/archive:TestEachGroupIsVerified",
+      "internal/archive:TestSmallGroupsAreMerged",
+      "internal/seriesgroup:TestMergeUndoesANode",
       "internal/archive:TestSplitOfMoreValuesThanTheSourceLists",
       "internal/archive:TestFailedAttemptKeepsItsGroups",
       "internal/archive:TestDivideRandomValues"
@@ -718,7 +727,7 @@
       "A-VM-2"
     ],
     "status": "checked",
-    "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step."
+    "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step."
   },
   {
    "id": "S-ARCH-1",
