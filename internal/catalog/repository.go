@@ -18,6 +18,7 @@ import (
 
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/querylimit"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 const (
@@ -192,8 +193,13 @@ type Window struct {
 // Selection uses a half-open interval and finite plan limits. Zero limits select
 // the defaults. MaxPlanBytes bounds descriptor size, not the process's total RAM.
 type Selection struct {
-	Tenant       string
-	SourceID     string
+	Tenant   string
+	SourceID string
+	// Query has the known label values of each alternative of a query. The
+	// selection leaves out the shards that cannot have a series with them, and
+	// does not check that their windows are there; CoverageEnd includes them.
+	// Without a query all shards are selected.
+	Query        []seriesgroup.Values
 	Start, End   int64
 	MaxWindows   int
 	MaxPacks     int
@@ -397,9 +403,11 @@ func windowRange(sel Selection, c Contract) (selStart, upper int64, ok bool) {
 // charges the selected windows and pack references against the selection's
 // window, pack and plan byte limits. Each repository supplies its own queries.
 type planReader struct {
-	tx        *sql.Tx
-	sel       Selection
-	state     Status
+	tx    *sql.Tx
+	sel   Selection
+	state Status
+	// sources are those that the selection reads, in the contract's order.
+	sources   []Source
 	planBytes int64
 	packCount int
 	// selected is in the order of the contract's sources, and of the start in
@@ -417,7 +425,7 @@ type selectedWindow struct {
 }
 
 func newPlanReader(tx *sql.Tx, sel Selection, state Status) *planReader {
-	return &planReader{tx: tx, sel: sel, state: state, planBytes: 128}
+	return &planReader{tx: tx, sel: sel, state: state, sources: state.Contract.selectedSources(sel), planBytes: 128}
 }
 
 // build executes the shared selection flow across sources and windows using
@@ -498,8 +506,17 @@ func (p *planReader) windowLimit() int { return p.sel.MaxWindows + 1 }
 // a time.
 func (p *planReader) anyCoverageAfter(ms int64) bool {
 	return slices.ContainsFunc(p.state.Coverage, func(c StreamCoverage) bool {
-		return c.Tenant == p.sel.Tenant && (p.sel.SourceID == "" || c.SourceID == p.sel.SourceID) && c.End > ms
+		return c.Tenant == p.sel.Tenant && c.End > ms && slices.ContainsFunc(p.sources, func(s Source) bool { return s.ID == c.SourceID })
 	})
+}
+
+// sourceIDs returns the IDs of the sources that the selection reads.
+func (p *planReader) sourceIDs() []string {
+	ids := make([]string, len(p.sources))
+	for i, s := range p.sources {
+		ids[i] = s.ID
+	}
+	return ids
 }
 
 // readWindows adds the rows of a window query, in any order, to the plan.
@@ -523,15 +540,12 @@ func (p *planReader) readWindows(rows *sql.Rows) error {
 // cover its part of the selection. The order is made here, because that of a
 // text column depends on the collation of the database.
 func (p *planReader) checkSources() error {
-	bySource := make(map[string][]selectedWindow, len(p.state.Contract.Sources))
+	bySource := make(map[string][]selectedWindow, len(p.sources))
 	for _, v := range p.selected {
 		bySource[v.window.SourceID] = append(bySource[v.window.SourceID], v)
 	}
 	ordered := make([]selectedWindow, 0, len(p.selected))
-	for _, source := range p.state.Contract.Sources {
-		if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
-			continue
-		}
+	for _, source := range p.sources {
 		windows := bySource[source.ID]
 		slices.SortFunc(windows, func(a, b selectedWindow) int { return cmp.Compare(a.window.Start, b.window.Start) })
 		if err := p.checkCoverage(source.ID, windows); err != nil {

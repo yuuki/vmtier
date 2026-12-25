@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/querylimit"
 )
@@ -353,9 +354,13 @@ func TestPostgresPlansOfAddedStreams(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	sources := []string{"a"}
+	for i := range 100 {
+		sources = append(sources, fmt.Sprintf("s%d", i+1))
+	}
 	coverage, windows := p.table("coverage"), p.table("windows")
 	for _, hour := range []int64{5, history / 2, history - 1, history, history + 1} {
-		requireFewPages(t, db, fmt.Sprintf(postgresWindowQuery, coverage, windows), "1:2", hour*hourMS, (hour+1)*hourMS-1, "", 4097)
+		requireFewPages(t, db, fmt.Sprintf(postgresWindowQuery, coverage, windows), "1:2", hour*hourMS, (hour+1)*hourMS-1, pq.Array(sources), 4097)
 	}
 	requireFewPages(t, db, streamTotalsSQL(coverage, windows))
 }

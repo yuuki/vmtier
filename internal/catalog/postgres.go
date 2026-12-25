@@ -547,11 +547,11 @@ const postgresWindowQuery = `SELECT w.id,c.source_id,w.start_ms,w.end_ms,w.gener
  CROSS JOIN LATERAL (SELECT COALESCE(CASE WHEN c.start_ms<=$2 THEN (SELECT MAX(p.start_ms) FROM %[2]s p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=$2) END,$2) AS lower OFFSET 0) b
  CROSS JOIN LATERAL (SELECT id,start_ms,end_ms,generation,pack_count,digest FROM %[2]s
   WHERE tenant=c.tenant AND source_id=c.source_id AND start_ms>=b.lower AND start_ms<=$3 AND end_ms+0>$2 ORDER BY start_ms LIMIT $5) w
- WHERE c.tenant=$1 AND c.end_ms>$2 AND ($4='' OR c.source_id=$4)
+ WHERE c.tenant=$1 AND c.end_ms>$2 AND c.source_id=ANY($4)
  LIMIT $5`
 
 func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error) {
-	return plan.tx.QueryContext(ctx, fmt.Sprintf(postgresWindowQuery, p.table("coverage"), p.table("windows")), plan.sel.Tenant, selStart, upper, plan.sel.SourceID, plan.windowLimit())
+	return plan.tx.QueryContext(ctx, fmt.Sprintf(postgresWindowQuery, p.table("coverage"), p.table("windows")), plan.sel.Tenant, selStart, upper, pq.Array(plan.sourceIDs()), plan.windowLimit())
 }
 
 // selectPacks reads the pack references of the selected windows. It reads one row

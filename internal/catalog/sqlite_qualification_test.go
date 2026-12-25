@@ -197,7 +197,7 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	}
 	plans := map[string][]string{}
 	for name, query := range map[string]string{
-		"window_selection":  explain(sqliteWindowQuery, "'1:0'", "1735689600000", "1735772400000", "''", "25"),
+		"window_selection":  explain(sqliteWindowQuery, "'1:0'", "1735689600000", "1735772400000", `'["hot"]'`, "25"),
 		"window_retirement": `EXPLAIN QUERY PLAN SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=1735772400000 ORDER BY end_ms,start_ms,tenant,source_id LIMIT 25`,
 		"pack_selection":    explain(sqlitePackQuery, "'[1,2]'", "25"),
 		"capacity_streams":  `EXPLAIN QUERY PLAN ` + streamTotalsSQL("coverage", "windows"),

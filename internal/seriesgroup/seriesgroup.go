@@ -12,6 +12,7 @@ package seriesgroup
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -186,12 +187,79 @@ func validatePrefix(p string) error {
 // does not have counts as empty, as in the source.
 func (g Group) Matches(labels map[string]string) bool {
 	for _, c := range g {
-		value := labels[c.Label]
-		if slices.ContainsFunc(c.Prefixes, func(p string) bool { return strings.HasPrefix(value, p) }) == c.Negated {
+		if hasPrefix(labels[c.Label], c.Prefixes) == c.Negated {
 			return false
 		}
 	}
 	return true
+}
+
+func hasPrefix(value string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(value, p) })
+}
+
+// Values has, for some labels, the values that a series can have if one
+// alternative of a query matches it. The value of a missing label is empty. A
+// label that is not a key can have any value.
+type Values map[string][]string
+
+// MayHold reports for each group of the tree, in the order of Groups, whether it
+// can have a series that one of the alternatives matches. A group is left out
+// only if every alternative leaves it out (spec/lean/VmtierGroups.lean,
+// left_out_holds_no_match). The tree must be valid.
+func (n *Node) MayHold(query []Values) []bool {
+	held := make([]bool, n.Leaves())
+	for _, known := range query {
+		n.mark(known, held)
+	}
+	return held
+}
+
+// mark sets held, which has one element for each leaf of the tree, for the
+// leaves that can have a series with the known values.
+func (n *Node) mark(known Values, held []bool) {
+	if n == nil {
+		held[0] = true
+		return
+	}
+	with, without := known, known
+	if values, ok := known[n.Label]; ok {
+		var inside, outside []string
+		for _, v := range values {
+			if hasPrefix(v, n.Prefixes) {
+				inside = append(inside, v)
+			} else {
+				outside = append(outside, v)
+			}
+		}
+		with, without = known.with(n.Label, inside), known.with(n.Label, outside)
+	}
+	first := n.With.Leaves()
+	if with != nil {
+		n.With.mark(with, held[:first])
+	}
+	if without != nil {
+		n.Without.mark(without, held[first:])
+	}
+}
+
+// with returns the values with those of one label replaced, or nil if there are
+// none: no series has them.
+func (v Values) with(label string, values []string) Values {
+	if len(values) == 0 {
+		return nil
+	}
+	out := maps.Clone(v)
+	out[label] = values
+	return out
+}
+
+// Leaves returns the number of groups of the tree.
+func (n *Node) Leaves() int {
+	if n == nil {
+		return 1
+	}
+	return n.With.Leaves() + n.Without.Leaves()
 }
 
 // Selector returns the filters of the group for a series selector, without the

@@ -64,3 +64,5 @@ run in normal service. `verify` skipped the range.
   the rows of a stream whose coverage ends at or before its start, so it does not
   report damage there. A plan above the window or pack limit is refused as such
   before missing windows are looked for.
+- A query does not read the shards that cannot have its series, so it does not report
+  damage there either. The other callers of `Select` read every shard.

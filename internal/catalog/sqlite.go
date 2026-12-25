@@ -565,20 +565,24 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 }
 
 // sqliteWindowQuery selects the stored windows of a tenant (?1) that overlap
-// [?2, ?3+1), of one source or, if ?4 is empty, of all, if the coverage of the source
+// [?2, ?3+1), of the sources in the JSON list ?4, if the coverage of the source
 // reaches into the selection. Because the spans of a stream do not overlap, at
 // most one that starts at or before ?2 can reach into it; one index seek for each
 // stream finds its start without a scan of earlier history. SQLite keeps the order
 // of a CROSS JOIN: it reads the coverage and then seeks the windows of each stream.
 const sqliteWindowQuery = `SELECT w.id,w.source_id,w.start_ms,w.end_ms,w.generation,w.pack_count,w.digest
  FROM coverage c CROSS JOIN windows w
- WHERE c.tenant=?1 AND c.end_ms>?2 AND (?4='' OR c.source_id=?4)
+ WHERE c.tenant=?1 AND c.end_ms>?2 AND c.source_id IN (SELECT value FROM json_each(?4))
  AND w.tenant=c.tenant AND w.source_id=c.source_id AND w.start_ms<=?3 AND w.end_ms>?2
  AND w.start_ms>=COALESCE((SELECT MAX(p.start_ms) FROM windows p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=?2),?2)
  LIMIT ?5`
 
 func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error) {
-	return plan.tx.QueryContext(ctx, sqliteWindowQuery, plan.sel.Tenant, selStart, upper, plan.sel.SourceID, plan.windowLimit())
+	sources, err := json.Marshal(plan.sourceIDs())
+	if err != nil {
+		return nil, err
+	}
+	return plan.tx.QueryContext(ctx, sqliteWindowQuery, plan.sel.Tenant, selStart, upper, string(sources), plan.windowLimit())
 }
 
 const sqlitePackQuery = `SELECT window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id IN (SELECT value FROM json_each(?1)) ORDER BY window_id,ordinal LIMIT ?2`

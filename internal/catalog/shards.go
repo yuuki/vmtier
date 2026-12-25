@@ -153,7 +153,7 @@ func coversShards(stored, configured Contract) bool {
 	}
 	for _, s := range stored.ShardedSources {
 		declared := slices.ContainsFunc(configured.ShardedSources, func(c ShardedSource) bool { return c.ID == s.ID })
-		for i := range leaves(s.Tree) {
+		for i := range s.Tree.Leaves() {
 			if ids[ShardID(s.ID, i)] != declared {
 				return false
 			}
@@ -162,9 +162,23 @@ func coversShards(stored, configured Contract) bool {
 	return true
 }
 
-func leaves(n *seriesgroup.Node) int {
-	if n == nil {
-		return 1
+// selectedSources returns the sources of the contract that a selection reads,
+// in the order of the contract. It leaves out only shards without a series that
+// the query of the selection can match.
+func (c Contract) selectedSources(sel Selection) []Source {
+	out := map[string]bool{}
+	if len(sel.Query) > 0 {
+		for _, s := range c.ShardedSources {
+			for i, held := range s.Tree.MayHold(sel.Query) {
+				out[ShardID(s.ID, i)] = !held
+			}
+		}
 	}
-	return leaves(n.With) + leaves(n.Without)
+	var selected []Source
+	for _, s := range c.Sources {
+		if !out[s.ID] && (sel.SourceID == "" || sel.SourceID == s.ID) {
+			selected = append(selected, s)
+		}
+	}
+	return selected
 }

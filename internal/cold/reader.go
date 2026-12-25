@@ -288,17 +288,17 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 	if limit <= 0 {
 		limit = 128 << 20
 	}
-	selected, coverage, e := r.selectPacks(ctx, tenant, sq, limit)
+	matcher, e := gateway.CompileMatcher(sq.TagFilterss)
+	if e != nil {
+		return nil, e
+	}
+	selected, coverage, e := r.selectPacks(ctx, tenant, sq, matcher, limit)
 	if e != nil {
 		return nil, e
 	}
 	required := r.RequiredEnd(time.Now())
 	if coverage < required && sq.MaxTimestamp >= coverage && sq.MinTimestamp < required {
 		return nil, fmt.Errorf("unarchived required interval [%d,%d)", coverage, required)
-	}
-	matcher, e := gateway.CompileMatcher(sq.TagFilterss)
-	if e != nil {
-		return nil, e
 	}
 	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit}
 	defer r.recordWork(&search.work)
@@ -688,7 +688,7 @@ type selectedPack struct {
 	Ref        catalog.PackRef
 }
 
-func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.SearchQuery, limit int64) ([]selectedPack, int64, error) {
+func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.SearchQuery, matcher *gateway.Matcher, limit int64) ([]selectedPack, int64, error) {
 	var out []selectedPack
 	state, err := r.CatalogStatus(ctx)
 	if err != nil {
@@ -705,7 +705,7 @@ func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.Sea
 		return nil, repositoryCoverage(state)[tenant], nil
 	}
 	plan, err := r.Repository.Select(ctx, catalog.Selection{
-		Tenant: tenant, Start: start, End: end, MaxPlanBytes: min(limit, 16<<20),
+		Tenant: tenant, Query: matcher.KnownValues(), Start: start, End: end, MaxPlanBytes: min(limit, 16<<20),
 	})
 	if err != nil {
 		return nil, 0, err

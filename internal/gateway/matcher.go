@@ -3,9 +3,13 @@ package gateway
 
 import (
 	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/regexutil"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 // Matcher is a compiled disjunction of conjunctions of label filters.
@@ -133,4 +137,55 @@ func (m *Matcher) Prefilters() [][]Prefilter {
 		out = append(out, filters)
 	}
 	return out
+}
+
+// KnownValues returns, for each group of the query, the values that a label can
+// have in a series that the group matches, for each label for which the filters
+// list them: an exact value, or a regular expression of a few alternatives. A
+// query without groups matches every series, so it has one group without labels.
+func (m *Matcher) KnownValues() []seriesgroup.Values {
+	if len(m.groups) == 0 {
+		return []seriesgroup.Values{{}}
+	}
+	out := make([]seriesgroup.Values, len(m.groups))
+	for i, group := range m.groups {
+		out[i] = seriesgroup.Values{}
+		for _, f := range group {
+			if values, ok := f.values(); ok {
+				out[i][f.key] = values
+			}
+		}
+		for _, f := range group {
+			if values, ok := out[i][f.key]; ok {
+				out[i][f.key] = slices.DeleteFunc(values, func(v string) bool { return !f.match(v) })
+			}
+		}
+	}
+	return out
+}
+
+// values returns every value that the filter matches, if it lists them.
+func (f labelMatcher) values() ([]string, bool) {
+	switch {
+	case f.missingOnly:
+		return []string{""}, true
+	case f.negative:
+		return nil, false
+	case f.re == nil:
+		return []string{f.value}, true
+	}
+	// As in NewPromRegex, whose suffix has no outer anchors. GetOrValuesPromRegex
+	// removes them from the text instead, and then lists wrong values for
+	// expressions such as `^*` and `\Qa$`.
+	prefix, suffix := regexutil.SimplifyPromRegex(f.value)
+	values := regexutil.GetOrValuesRegex(suffix)
+	for i := range values {
+		values[i] = prefix + values[i]
+	}
+	// A regular expression reads an invalid byte as U+FFFD, so with that
+	// character it can match other values than those listed.
+	if len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.ContainsRune(v, utf8.RuneError) }) {
+		return nil, false
+	}
+	return values, true
 }
