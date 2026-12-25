@@ -680,7 +680,7 @@
     "id": "S-GROUP-2",
     "name": "EverySeriesPublishedOnce",
     "class": "safety",
-    "statement": "A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split, of a group that was merged into another, or of an attempt that failed. Every series is in the packs of exactly one group.",
+    "statement": "A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split, of a group that was merged into another, or of an attempt that failed. A pack that was joined with others is not also published alone. Every series is in the packs of exactly one group.",
     "formal": [
       {
         "tool": "quint",
@@ -702,6 +702,8 @@
       "internal/archive/groups.go:buildVerifiedPacks",
       "internal/archive/groups.go:splitTooLarge",
       "internal/archive/groups.go:mergeUnverified",
+      "internal/archive/groups.go:keep",
+      "internal/pack/join.go:Add",
       "internal/seriesgroup/seriesgroup.go:Merge",
       "internal/archive/pipeline.go:stageVerifiedPacks",
       "internal/archive/pipeline.go:addSeries"
@@ -724,7 +726,10 @@
       "internal/archive:TestDivideRandomValues",
       "internal/archive:TestMergedGroupThatFailsIsTakenApart",
       "internal/archive:TestMergedGroupDoesNotFallBack",
-      "internal/archive:TestRandomWindowsHaveEverySeriesOnce"
+      "internal/archive:TestRandomWindowsHaveEverySeriesOnce",
+      "internal/archive:TestGroupsSharePacks",
+      "internal/pack:TestJoinerKeepsEveryBlock",
+      "internal/pack:TestJoinerRefusals"
     ],
     "assumes": [
       "A-VM-2"
