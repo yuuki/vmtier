@@ -440,7 +440,12 @@ The stages are:
 2. Cold alone: the raw samples and every query of each archive equal the
    reference over the archived range.
 3. Hot and Cold while Hot still holds every archived row on both replicas.
-4. Hot recreated without the archived rows, then given rows at archived
+4. `vmtier audit` of one more archive, whose source lists at most two series at
+   once. It must find no missing series. After series are written to Hot alone,
+   with a new label set, a new name, unusual labels and no name, it must report
+   exactly those in the window that has their samples, and pass after a
+   backfill.
+5. Hot recreated without the archived rows, then given rows at archived
    timestamps that are greater, smaller or stale: the merged answers of each
    archive equal the reference, which holds all rows. At the end, the recreated
    Hot must hold no archived row of the series that received no late row.

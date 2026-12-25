@@ -316,7 +316,7 @@ class _NormalizationRunner:
         empty = {window['id'] for window in state['windows'] if window['tenant'] == EMPTY_TENANT}
         assert len(empty) == (self.boundary - self.start) // HOUR
         assert not [ref for ref in state['packs'] if ref['window_id'] in empty], 'an empty window published a pack'
-        self.services[name] = {'rpc': rpc, 'http': http, 'store': store, 'state': state}
+        self.services[name] = {'process': process, 'rpc': rpc, 'http': http, 'store': store, 'state': state}
         self.report['forms'][name] = {'windows': windows, 'packs': len(state['packs']), 'stored': stored,
                                       'counters': counters}
         return stored, counters
@@ -444,6 +444,65 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'with every archived row also in Hot, stock vmselect over Hot and Cold returns the raw samples, the query results and the metadata of the reference')
 
+    def _audit(self, config, label, tenant, expect_success=True):
+        log = self.work / f'audit-{label}-{tenant.replace(":", "-")}.log'
+        self.procs.command_stats([self.binary, 'audit', '-config', config, '-tenant', tenant,
+                                  '-start', self.start, '-end', self.boundary], log, expect_success=expect_success)
+        # The report is the first line; an error follows it on standard error.
+        return json.loads(log.read_text().splitlines()[0])
+
+    def check_audit(self):
+        """The audit finds series that only Hot has, and nothing before they are written.
+
+        Its source lists at most two series at once, so that the audit divides
+        larger metrics. The written series stay in Hot until
+        check_conflicting_overlap recreates it.
+        """
+        port = free_port()
+        start_select(self.procs, 'audit-select', port, self.hot.storage_read, flags=['-search.maxSeries=2'])
+        self.archive('lossless', 'audited', port)
+        service = self.services.pop('audited')
+        self.procs.stop(service['process'])
+        assert service['process'].returncode == 0, service['process'].returncode
+        config = service['store'].parent / 'config.json'
+        windows = (self.boundary - self.start) // HOUR
+        for tenant in self.tenants:
+            report = self._audit(config, 'whole', tenant)
+            assert report['complete'] and report['missing_series'] == 0 and len(report['windows']) == windows, report
+            published = [w['published_series'] for w in report['windows']]
+            assert all(n == 0 if tenant == EMPTY_TENANT else n > 10 for n in published), report
+            assert all(w['listed_series'] == w['published_series'] + w['listed_without_samples']
+                       for w in report['windows']), report
+
+        tenant, first = self.tenants[0], self.start + HOUR
+        times = range(self.start, first, INTERVAL)
+        extra = [{'__name__': 'conflict', 'case': 'not archived'}, {'__name__': 'conflict'},
+                 {'__name__': 'not_archived', 'odd label "é"': 'a\\b"\n,}'}, {'job': 'nameless'}]
+        remote_write(self.hot.insert, tenant, [(labels, [(t, 1.0) for t in times]) for labels in extra])
+        self.hot.flush()
+        # Stock VM lists a new series some seconds after its write (ADR 0010).
+        began = time.monotonic()
+        while True:
+            report = self._audit(config, 'missing', tenant, expect_success=False)
+            assert report['complete'], report
+            assert [w['missing_series'] for w in report['windows'][1:]] == [0] * (windows - 1), report
+            examples = report['windows'][0].get('missing_examples', [])
+            assert all(e['labels'] in extra and e['samples'] == len(times) for e in examples), report
+            if len(examples) == len(extra):
+                break
+            assert time.monotonic() - began < 60, f'the audit does not find all series after 60s: {report}'
+            time.sleep(1)
+        assert report['missing_series'] == len(extra), report
+        self.procs.command_stats([self.binary, 'backfill', '-config', config, '-tenant', tenant,
+                                  '-start', self.start, '-end', first], self.work / 'audit-backfill.log')
+        repaired = self._audit(config, 'repaired', tenant)
+        assert repaired['complete'] and repaired['missing_series'] == 0, repaired
+        assert repaired['windows'][0]['published_series'] == \
+            report['windows'][0]['published_series'] + len(extra), (report, repaired)
+        self.report['audit'] = {'missing': report, 'repaired': repaired}
+        self.report['checks'].append(
+            'the audit finds each series that only Hot has, reports no other, and passes after a backfill')
+
     def wait_hot_all_series(self, late):
         """Wait until the recreated Hot serves its written series to the all-series selector.
 
@@ -529,6 +588,7 @@ class _NormalizationRunner:
             self.check_groups()
             self.check_cold_only()
             self.check_full_overlap()
+            self.check_audit()
             self.check_conflicting_overlap()
             assert int(time.time() * 1000) < self.deadline_ms, 'run exceeded the 30-minute fixed archive horizon'
             self.report['exact_comparisons'] = self.comparisons
