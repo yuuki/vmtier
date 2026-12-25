@@ -26,7 +26,7 @@ which does not meet the stated checks is not accepted.
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
 | [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector |
-| [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
+| [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series, the workers of an archive pass | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
 
@@ -431,7 +431,20 @@ four shards, and opens the catalog with another tree and without the shards.
 | `shard-without-conditions` | The first group of a shard has every series of the source, not only those of the shard. | none | must name S-SHARD-1: does |
 | `shard-tree-not-compared` | Neither the comparison of two contracts nor the fingerprint of a shard covers the tree. Each of them alone refuses another tree. | none | must name S-SHARD-1: does |
 
-All 65 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the workers of a pass (`specs/workers.qnt`). The simulations and the
+kept traces have one worker, so nothing is required of those suites. Another suite runs
+passes with several workers whose exports overlap.
+
+| Mutant | Defect | Model variant | Test of the workers |
+| --- | --- | --- | --- |
+| `worker-publishes-without-reload` | A worker publishes its finished window with the generation of the pass after the reply of another publication was lost. | `workers_no_reload` | must name S-WORK-1: does |
+| `workers-publish-together` | Workers publish at the same time, with the same generation. | `workers_concurrent_publish` | must name S-WORK-1: does |
+| `worker-checks-time-before-its-turn` | The retention check runs before the export only, and not after a finished window has waited for its publication. | `workers_check_before_wait` | must name S-WORK-2: does |
+| `worker-goes-on-without-lease` | The pass goes on with the other streams after a worker found the lease lost. | `workers_go_on_without_lease` | must name S-WORK-3: does |
+| `pass-ends-before-its-workers` | RunPass returns when the first of its workers has ended. | `workers_no_drain` | must name S-WORK-4: does |
+| `worker-hides-lease-loss` | A lease that is lost while a window is built counts as a failure of that stream only. | `workers_go_on_without_lease` | must name S-WORK-3: does |
+
+All 71 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -1146,15 +1159,12 @@ What did not change, and why:
 
 ### Reload after an ambiguous publication
 
-Before the next stream attempt after an error, `archivePass.runStream`
-reloads the catalog generation and coverage. A failed reload stops the pass.
-`TestLostPublicationReplyDoesNotFailHealthyStream` and
-`TestLostPublicationReplyReloadFailureStopsPass` in
-[`lost_reply_test.go`](../internal/archive/lost_reply_test.go) test this rule.
-It is outside the model checks. The Quint pass has only one stream.
-TLA+ allows an archiver to abandon an ambiguous attempt and start another
-with stale coverage, so its catalog safety checks also cover that client
-behavior. They cannot detect a missing reload in the Go pass.
+`specs/workers.qnt` states the rule "after an ambiguous commit, reload coverage
+first" as S-WORK-1. No trace of that model is replayed against the code: the tests of
+the workers and six mutants connect them. `specs/lifecycle.qnt` has a pass with one
+stream, and the TLA+ model allows an archiver to start another attempt with stale
+coverage, so neither of them, nor the simulations and the trace validation, can
+detect a missing reload.
 
 ### Trusted, not checked
 

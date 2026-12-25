@@ -303,7 +303,7 @@ class _PostgresE2ERunner:
             'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': self.source.url}],
             'archive_age': f'{self.horizon["archive_age_ms"]}ms', 'hot_retention': '240h', 'lateness': '30m',
             'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True, 'coverage_start_ms': self.start,
-            'cache_bytes': 0, 'service': {'archive_interval': '100ms', 'archive_lease_ttl': '3s', 'max_replicas': 2},
+            'cache_bytes': 0, 'service': {'archive_interval': '100ms', 'archive_lease_ttl': '3s', 'archive_workers': 2, 'max_replicas': 2},
         }
         if self.args.pack_max_blocks:
             self.cfg['max_pack_blocks'] = self.args.pack_max_blocks

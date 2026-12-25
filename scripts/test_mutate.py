@@ -66,7 +66,7 @@ class MutateTest(unittest.TestCase):
             with self.assertRaises(mutate.MutationError):
                 load(when, expect)
         manifest = mutate.load(REPO / "specs" / "mutants.json")
-        self.assertEqual([name for name, suite in manifest["suites"].items() if suite.get("when") == "expected"], ["s3", "pg", "groups", "shards"])
+        self.assertEqual([name for name, suite in manifest["suites"].items() if suite.get("when") == "expected"], ["s3", "pg", "groups", "shards", "workers"])
 
 
 if __name__ == "__main__":

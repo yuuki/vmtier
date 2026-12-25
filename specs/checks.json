@@ -324,6 +324,22 @@
     { "spec": "groups.qnt", "main": "groups_impl", "property": "NeverPublishedJoined", "expect": "reachable" },
     { "spec": "groups.qnt", "main": "groups_join_unverified", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A pack of a verified group is joined with one of a group that is split later" },
     { "spec": "groups.qnt", "main": "groups_join_keeps_part", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A joined pack is published with one of the packs that it was made from" },
-    { "spec": "groups.qnt", "main": "groups_publish_waiting", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "The window is published without a verified pack that was not uploaded" }
+    { "spec": "groups.qnt", "main": "groups_publish_waiting", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "The window is published without a verified pack that was not uploaded" },
+
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "Safety", "expect": "pass", "backends": ["simulate", "tlc"], "note": "The workers of a pass, with lost replies, commits of other processes, a lost lease and a second pass" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverOverlapping", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverReloadedUnderLock", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverLostWhileOtherWaits", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverEveryStreamPublished", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverCoverageMovedUnderLock", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_ignore_coverage", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "The window of a stream that another process moved is published after the reload" },
+    { "spec": "workers.qnt", "main": "workers_impl", "property": "NeverStoppedByLeaseLoss", "expect": "reachable" },
+    { "spec": "workers.qnt", "main": "workers_concurrent_publish", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "Two publications name the same generation, and one of them is refused" },
+    { "spec": "workers.qnt", "main": "workers_no_reload", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "The defect of issue #116: the publication after a lost reply is refused" },
+    { "spec": "workers.qnt", "main": "workers_flag_after_lock", "property": "FinishedWorkIsNotWasted", "expect": "violation", "note": "Another worker publishes before the pass knows that a reply was lost" },
+    { "spec": "workers.qnt", "main": "workers_check_before_wait", "property": "PublishedWithinRetention", "expect": "violation", "note": "The window expires while its worker waits for the publication lock" },
+    { "spec": "workers.qnt", "main": "workers_stream_twice", "property": "OneAttemptPerStream", "expect": "violation", "note": "A stream is taken while another worker archives it" },
+    { "spec": "workers.qnt", "main": "workers_go_on_without_lease", "property": "NoStartAfterLeaseLoss", "expect": "violation", "note": "The pass starts another stream after the lease is lost" },
+    { "spec": "workers.qnt", "main": "workers_no_drain", "property": "OneAttemptPerStream", "expect": "violation", "note": "The next pass takes a stream whose attempt still runs" }
   ]
 }

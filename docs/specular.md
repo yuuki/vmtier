@@ -99,7 +99,7 @@ Where files go:
 make specular-model         # TLC over the derived module: 9 configurations
 make test-specular          # the derived module, 58 kept traces, 14 negative controls
 make test-specular-traces   # record SPECULAR_SEEDS seeds of the simulation and check them (Go, PostgreSQL)
-make test-specular-mutants  # the failing run of each of the 65 mutants (Go, PostgreSQL)
+make test-specular-mutants  # the failing run of each of the 71 mutants (Go, PostgreSQL)
 python3 scripts/specular.py check <trace.json|.ndjson>...   # any recorded run
 ```
 
@@ -244,7 +244,7 @@ object, a claimed key of a published window, coverage past the published
 windows, a generation that skips, a forgotten key that was never deleted, a
 lease token used twice, and a live lease taken by another archiver.
 
-`make test-specular-mutants` runs each of the 65 deliberate defects of the Go
+`make test-specular-mutants` runs each of the 71 deliberate defects of the Go
 code (`specs/mutants.json`) under the simulation suite that detects it, and
 checks the run that the suite kept as its failure.
 [`spec/specular/mutants.json`](../spec/specular/mutants.json) has the verdict
@@ -254,7 +254,7 @@ of every mutant.
 | --- | --- | --- |
 | `rejected` | 26 | The trace search cannot reproduce the failing run: detected |
 | `unprojected` | 2 | The run has no projection onto the model (`record-after-put`, `swallow-record-error`: an object or an attempt whose key the ledger never had): detected |
-| `no run kept` | 13 | The mutants of the groups of series and of the shards of a source: the simulation has one series for each window and no shards, and passes; tests of their own detect them |
+| `no run kept` | 19 | The mutants of the groups of series, of the shards of a source and of the workers of a pass: the simulation has one series for each window, no shards and one worker, and passes; tests of their own detect them |
 | `accepted` | 24 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
 
 For `collector-ignores-abort-error`, the failed abort leaves the upload
@@ -263,7 +263,7 @@ Canonical `GcStep` requires an abort before `GcDelete` for that key, so
 the run is rejected at deletion, before forgetting the ledger entry
 could violate `MultipartUploadsAccounted`.
 
-28 of 63 are detected by the TLA+ model alone, from the recorded run and
+28 of 71 are detected by the TLA+ model alone, from the recorded run and
 without the property checks of the Go tests. They include all mutants of
 the read back, of the ledger and publication records, of the replacement
 transaction's records and bounds, of the upload ID, and 8 of the 10 mutants
@@ -289,7 +289,7 @@ code.
 | # | Finding | Class | Found by | State |
 | --- | --- | --- | --- | --- |
 | F-1 | After a publication that failed (for example a commit whose reply was lost), `archivePass.runStream` kept the generation that the pass read at its start and used it for the next stream. That stream was exported, uploaded and read back in full, and then refused with a generation conflict; it left two pending keys per pack and got a retry delay. AGENTS.md: "after an ambiguous commit, reload coverage first" | **Implementation bug** (cost and progress; no safety property broken) | Code analysis; the TLA+ model has the same behavior and no property about it | Reproduced by `TestLostPublicationReplyDoesNotFailHealthyStream` (`internal/archive/lost_reply_test.go`), which failed before the correction. Fixed in #126. The pass reloads generation and coverage before the next attempt |
-| F-2 | The TLA+ model has no property for the rule of F-1: `Publish` with a lost reply leaves `localGen`, and `StartAttempt` does not require a reload. Model and code agreed, so no check could fail | **Abstraction too coarse** (a rule without a formal statement) | The same analysis | The Go tests cover reloading. The TLA+ model permits stale clients (#120) |
+| F-2 | The TLA+ model has no property for the rule of F-1: `Publish` with a lost reply leaves `localGen`, and `StartAttempt` does not require a reload. Model and code agreed, so no check could fail | **Abstraction too coarse** (a rule without a formal statement) | The same analysis | The Go tests cover reloading. The TLA+ model permits stale clients (#120). `specs/workers.qnt` states the rule since then (S-WORK-1) |
 | F-3 | The original collector model held one key; the code forgets a batch. A late PUT between deleting a key and forgetting the batch could fall outside that model (D-1) | **Abstraction too coarse** | Trace validation, seed 2 with compaction and backfill, call 71 | Covered by canonical batch collection since #130 |
 | F-4 | The original model selected sources and recorded the key in one step. The code records later, after a retirement may have removed the sources (D-2) | **Abstraction too coarse** | Trace validation, the same run, call 114 | Covered by canonical selection and recording since #130 |
 | F-5 | Cold retention and the collector take no lease. A stale leader with a shorter `cold_retention` can retire windows that the current leader's configuration keeps. `Retire` in the model has no lease either | **Environment assumption** (replicas have the same configuration; ADR 0007 states it as an operating rule) | Code analysis | Not changed |

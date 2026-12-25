@@ -26,6 +26,18 @@ func TestPostgresStaticBudgetAllocation(t *testing.T) {
 	}
 }
 
+// The limit on the archive workers applies to the share of one replica.
+func TestArchiveWorkersFitTheShareOfAReplica(t *testing.T) {
+	c := postgresConfig()
+	c.Service.MaxReplicas, c.Store.MaxConcurrentRequests, c.Store.MaxQueuedRequests = 4, 20, 128
+	for workers, valid := range map[int]bool{4: true, 5: false} {
+		c.Service.ArchiveWorkers = workers
+		if err := c.Validate(); (err == nil) != valid {
+			t.Fatalf("%d workers: %v", workers, err)
+		}
+	}
+}
+
 func TestPostgresStaticBudgetRejectsOversubscription(t *testing.T) {
 	for _, replicas := range []int{-1, 0, 101, 3} {
 		c := postgresConfig()

@@ -785,6 +785,139 @@
     "note": "The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only."
   },
   {
+   "id": "S-WORK-1",
+   "name": "FinishedWorkIsNotWasted",
+   "class": "safety",
+   "statement": "A finished window is refused because of its generation only if another process changed the catalog after this process last read it, or if the lease is lost: publications of one pass never overlap, and after an error the pass reads the catalog state again before its next attempt and before its next publication.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/workers.qnt",
+     "name": "FinishedWorkIsNotWasted"
+    }
+   ],
+   "code": [
+    "internal/archive/sqlite.go:publish",
+    "internal/archive/sqlite.go:reloadForPublication",
+    "internal/archive/sqlite.go:publishStaged",
+    "internal/archive/sqlite.go:reload",
+    "internal/archive/sqlite.go:prepare"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestLostReplyDoesNotWasteTheWorkOfOtherWorkers",
+    "internal/archive:TestWorkersArchiveStreamsAtTheSameTime",
+    "internal/archive:TestWorkerDropsAWindowThatAnotherProcessPublished",
+    "internal/archive:TestFinishedWindowsSurviveAFailedReload",
+    "internal/archive:TestLostPublicationReplyDoesNotFailHealthyStream",
+    "internal/archive:TestLostPublicationReplyReloadFailureStopsPass",
+    "internal/archive:TestWorkersWithRandomFaults"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. Finished work can still be lost for other reasons, which this property does not count: the timeout of the window ends while it waits, the catalog cannot be read for 30 seconds, or the source no longer holds the window. The model covers two workers, three streams, two passes and one commit of another process."
+  },
+  {
+   "id": "S-WORK-2",
+   "name": "PublishedWithinRetention",
+   "class": "safety",
+   "statement": "A window that waited for the publications of other workers is published only if the source still holds it with the safety margin when its turn comes.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/workers.qnt",
+     "name": "PublishedWithinRetention"
+    }
+   ],
+   "code": [
+    "internal/archive/sqlite.go:publishStaged"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestWorkerChecksRetentionAfterItsTurn",
+    "internal/archive:TestSQLiteArchiverRechecksRetentionBeforeCommit"
+   ],
+   "assumes": [
+    "A-HOT-1",
+    "A-CLOCK-2"
+   ],
+   "status": "checked",
+   "note": "The arithmetic of the check is T-TIME-1. In the model a catalog call under the lock ends within one tick of the check, and the wait for the lock has no bound."
+  },
+  {
+   "id": "S-WORK-3",
+   "name": "NoStartAfterLeaseLoss",
+   "class": "safety",
+   "statement": "After a worker found the lease lost, the pass starts no other attempt and cancels those that run.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/workers.qnt",
+     "name": "NoStartAfterLeaseLoss"
+    }
+   ],
+   "code": [
+    "internal/archive/sqlite.go:run",
+    "internal/archive/sqlite.go:take",
+    "internal/archive/sqlite.go:recordFailure"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestLeaseLossStopsEveryWorker",
+    "internal/archive:TestLeaseLossWhileAWindowIsBuilt",
+    "internal/archive:TestLeaseLossAmongManyFailures",
+    "internal/archive:TestLeaseLossAfterTheEndOfAPass"
+   ],
+   "assumes": [],
+   "status": "checked",
+   "note": "That no publication commits without the lease is S-LEASE-3. The model checks that no attempt starts; the cancellation of the others is tested only."
+  },
+  {
+   "id": "S-WORK-4",
+   "name": "OneAttemptPerStream",
+   "class": "safety",
+   "statement": "A stream never has two attempts of one process at the same time: a pass takes each stream once and returns only after all of its workers have ended.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/workers.qnt",
+     "name": "OneAttemptPerStream"
+    }
+   ],
+   "code": [
+    "internal/archive/sqlite.go:run",
+    "internal/archive/sqlite.go:take"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/archive:TestWorkersArchiveStreamsAtTheSameTime",
+    "internal/archive:TestCanceledPassWaitsForItsWorkers",
+    "internal/archive:TestLeaseLossStopsEveryWorker",
+    "internal/archive:TestWorkersWithRandomFaults"
+   ],
+   "assumes": [],
+   "status": "checked",
+   "note": "The owner calls RunPass serially. Attempts of two processes are the subject of specs/lifecycle.qnt and spec/VmtierPublication.tla."
+  },
+  {
    "id": "S-ARCH-1",
    "name": "NormalizedWindowExact",
    "class": "safety",

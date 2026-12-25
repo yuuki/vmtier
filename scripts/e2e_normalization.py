@@ -296,7 +296,8 @@ class _NormalizationRunner:
             'tenants': self.tenants, 'sources': [source],
             'archive_age': f'{self.age_ms}ms', 'hot_retention': '240h', 'lateness': '30m',
             'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True,
-            'coverage_start_ms': self.start, 'service': {'archive_interval': '100ms'},
+            'coverage_start_ms': self.start, # Several workers archive the shards at the same time.
+            'service': {'archive_interval': '100ms', 'archive_workers': 3 if shards else 1},
             'archive_normalization': form,
         }
         if self.args.pack_max_blocks:

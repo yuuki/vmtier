@@ -272,6 +272,8 @@ func newSourceClient() *http.Client {
 	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = transport.Clone()
 		transport.Proxy = nil
+		// Each worker of the archiver has one request at a time.
+		transport.MaxIdleConnsPerHost = 16
 		client.Transport = transport
 	}
 	return client

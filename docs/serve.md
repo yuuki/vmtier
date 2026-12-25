@@ -101,6 +101,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `max_pack_blocks` | Optional per-pack block limit, 1–100,000; omitted or zero uses 100,000. Changes packing, not window capacity or the immutable contract. See [archive packing](archive-packs.md). |
 | `archive_normalization` | Stored form of newly archived windows: `"lossless"` (default when omitted) stores one row for each sample that a query can return; `"off"` stores the exported blocks unchanged. It does not change the results of queries, the pack format or the immutable contract. See [normalized windows](archive-packs.md#normalized-windows). |
 | `archive_index_encoding` | Encoding of the index of newly written packs: `"binary"` (default when omitted), a small index with label postings that queries do not decode completely, or `"json"`, the original encoding, which every query decodes completely. The setting does not change the results of queries, the block payload or the immutable contract, and readers accept both encodings in one catalog. See [index encoding](archive-packs.md#index-encoding). |
+| `service.archive_workers` | Optional; the number of tenant/source streams that are archived at the same time, 1–16. Default 1. Fewer than the concurrent S3 requests of one process, and at most half of its queued ones. See [archive workers](#archive-workers). |
 | `service.archive_interval`, `service.archive_timeout` | Default `30s` and `2m`; each accepts 10 ms through 24 hours. See [scheduling](#scheduling-and-publication). |
 | `cold_retention` | Optional; omitted keeps Cold data forever. Whole milliseconds greater than `hot_retention`, up to `876000h`. Requires `service.orphan_gc_interval` and a `service.orphan_gc_min_age` of at least `10m`. See [Cold retention](#cold-retention). |
 | `service.orphan_gc_interval`, `service.orphan_gc_min_age` | Garbage collection of failed attempts' objects; omitted interval disables it. The interval accepts 10 ms through 24 hours; the minimum age defaults to `24h`, accepts up to `720h`, and must be at least `archive_timeout`. With compaction or backfill, keep it longer than the age of the oldest catalog backup that may be restored ([backups, compaction, and backfill](operations.md#backups-compaction-and-backfill)). See [garbage collection](#garbage-collection). |
@@ -176,10 +177,12 @@ archived as a source of its own, with its own windows and coverage:
   source without shards become one with shards. That needs a new catalog and object
   prefix. A new source with its shards can be [added](#add-tenants-or-sources). A
   configuration with another tree is refused.
-- The coverage of a tenant is that of its slowest shard. One archiver works on
-  the shards one after another, so a pass over many shards takes long. If the
+- The coverage of a tenant is that of its slowest shard. By default the archiver
+  works on the shards one after another, so a pass over many shards takes long.
+  [Archive workers](#archive-workers) archive several at the same time. If the
   source does not answer for three shards in a row, its other shards wait for the
-  next pass, which begins with them.
+  next pass, which begins with them. Attempts that other workers have already
+  started then still run into their timeout.
 - Prefixes are not empty, sorted, and none starts another one in the same node. The
   conditions of one shard take at most 7,680 bytes as a selector.
 - A query selects at most 4,096 windows of all shards together: 64 shards with
@@ -306,6 +309,45 @@ settings. Restart resumes from
 committed coverage; uploaded but uncommitted objects remain as orphans until
 [garbage collection](#garbage-collection) deletes them.
 
+### Archive workers
+
+`service.archive_workers` is the number of windows that a pass exports, verifies
+and uploads at the same time, each of another tenant/source stream. It helps a
+catalog with many streams, such as the [shards of a source](#sources-with-shards),
+to keep up. A single stream is not archived faster. The publications still follow
+one after the other. After a publication without a reply, the archiver reads the
+catalog state again before the next one, and tries for up to 30 seconds, so that the
+finished windows of the other workers are not refused or lost in a short outage of
+the catalog. All workers stop when the PostgreSQL lease is lost.
+
+- **Timeout.** `archive_timeout` includes the wait for the publications of other
+  workers. The workers also share the source and the cores, so each window takes
+  longer than with one worker. Choose the timeout, and the
+  [publication allowance](#choosing-the-allowance), from window durations that were
+  measured with the configured workers
+  (`vmtier_archive_window_duration_seconds`).
+- **Memory.** Each worker needs the [memory of one
+  window](query-memory.md#components-outside-query-admission). Raise the number in
+  steps, and compare the RSS and the peaks with the memory of the host.
+  `vmtier_archive_verifier_peak_bytes`, `vmtier_archive_normalizer_peak_bytes` and
+  `vmtier_archive_pack_peak_bytes` are the largest sums of all workers.
+- **Source.** Each worker sends one request at a time to the source. This adds load
+  on the vmselect and on the storage nodes, which also answer dashboards. A vmselect
+  that only the archiver uses, with a low `-search.maxConcurrentRequests`, bounds it.
+- **S3.** All workers share the [S3 budget](#shared-s3-budget) with the queries, and
+  an upload holds its slot until it ends. The workers must be fewer than the
+  concurrent requests of one process, which leaves a slot for queries: at most 7 with
+  the default of 8. PostgreSQL deployments divide the concurrent requests by
+  `max_replicas` first. Many uploads still make queries wait longer; raise
+  `max_concurrent_requests` within the limits of the bucket, or use fewer workers.
+- **Pass.** Each stream has at most one window in a pass, and a pass ends with its
+  last window. Compaction and garbage collection run between passes. Streams of
+  about the same size use the workers best.
+
+To see if another worker helps, compare `rate(vmtier_archive_samples_total[1h])`
+before and after the change while the archiver catches up. If the rate does not grow,
+the source, the cores or S3 are the limit.
+
 ## Garbage collection
 
 Before each pack upload, the archiver records the pack's two object keys as
@@ -412,7 +454,8 @@ above the minimum, so that an operator can act after queries begin to fail.
 An interrupted attempt starts again from the beginning of the window of its stream.
 The allowance that also covers an outage at the worst moment is the sum of
 
-- the time to archive one window of all streams,
+- the time to archive one window of all streams, with the configured
+  [workers](#archive-workers),
 - the time to archive that window of the largest stream once more,
 - the outage during which queries must not fail, and
 - a few `archive_interval`s, for the wait before a pass and after a failure.
@@ -642,6 +685,7 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_archive_committed_windows_total`, `vmtier_archive_samples_total`, `vmtier_archive_bytes_total` | Successful publication work in this process |
 | `vmtier_archive_source_samples_total`, `vmtier_archive_stored_samples_total` | Rows that the source exported for the committed windows, and rows that their packs hold. The ratio is the amplification that [normalization](archive-packs.md#normalized-windows) removed; with `archive_normalization: "off"` the stored rows are the exported rows of every block that reaches into its window |
 | `vmtier_archive_normalized_windows_total`, `vmtier_archive_normalization_fallbacks_total` | Windows committed in the normalized form, and attempts in which the archiver [did not normalize](archive-packs.md#normalized-windows) a window and archived its exported blocks unchanged. The second counter counts each attempt, also one that fails afterwards and is retried |
+| `vmtier_archive_workers` | The configured number of [archive workers](#archive-workers) |
 | `vmtier_archive_series_groups_total` | [Groups of series](archive-packs.md#groups-of-series) from which the committed windows were built. Divided by the committed windows, it is one while every window is within the limits of one export |
 | `vmtier_archive_last_commit_timestamp_seconds` | Last commit observed by this process; zero before one occurs |
 | `vmtier_stream_coverage_end_ms`, `vmtier_stream_archive_lag_seconds`, `vmtier_stream_retention_headroom_seconds` | Coverage and remaining time per tenant/source. Lag counts from the newest eligible window, without `publication_allowance` |

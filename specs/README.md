@@ -36,6 +36,7 @@ with `make test-tla`.
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
 | [`groups.qnt`](groups.qnt) | `buildVerifiedPacks` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
+| [`workers.qnt`](workers.qnt) | `Archiver.RunPass`, `archivePass` (`internal/archive/sqlite.go`) | "After an ambiguous commit, reload coverage first"; one attempt for each stream; the retention check after the wait for a publication; no attempt after a lost lease (ADR 0039) |
 | [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
 
@@ -53,6 +54,17 @@ collector's claim, delete, forget and abandon; a query's begin, plan (one step,
 or two reads without a snapshot), object reads, success and timeout; the clock
 ticks, catalog clock jumps, catalog outages, storage faults and cache
 evictions. Every step of every actor can interleave with every other.
+
+**workers.** State: per worker its step and its stream, the generation and the
+coverage that the pass knows, the flag that asks for a reload, the publication lock,
+the catalog's generation, coverage and lease, a clock and the number of the pass.
+Steps: an attempt starts (with a reload if one is needed), its export and upload
+end or fail, the worker gets the lock, reads the catalog again or fails to, checks
+the coverage and the time, publishes and gets a reply or none; another process
+commits, and can move a stream, the lease expires,
+the pass ends and the next one starts, and the clock ticks. It has no objects and
+no ledger: [`lifecycle.qnt`](lifecycle.qnt) has two concurrent attempts on one
+catalog in `lifecycle_two_archivers`.
 
 **sharedread.** State: callers (idle, missed the cache, waiting for an
 abandoned flight to drain, counted on a flight, leaving, returned), each
@@ -177,6 +189,11 @@ step. In short:
   each context event are steps. An `AfterFunc` callback that already started
   when `MustClose` stops it still runs, but its close finds no lease and
   changes nothing, so it is omitted.
+- **workers**: each critical section of the pass's lock is divided at each call of
+  the catalog and at the retention check. A commit whose reply is lost is in the
+  catalog before the next reload reads it; one that lands later is the commit of
+  another process. The code also takes the lock to start an attempt without a
+  reload, which the model does not require.
 - **s3budget**: each critical section of `b.mu`. A wake-up merges the select
   returning with the next loop iteration under `b.mu`. This is sound because the
   loop does not use which case woke it and every condition the select waits for
@@ -208,6 +225,10 @@ future edit of the model, not of the code.
 | admission | `UsedMatchesReservations`, `UsedWithinLimit` | The pool counts exactly the reservations held and never exceeds its limit. |
 | groups | `EverySeriesPublishedOnce` | A published window has every series, and each in one pack only. |
 | groups | `TreeDividesSeries`, `AttemptAccountsForEverySeries` | The groups divide the series after every split; the kept packs and the groups that are left have every series once. |
+| workers | `OneAttemptPerStream` | No stream has two attempts at a time, also across the end of a pass. |
+| workers | `FinishedWorkIsNotWasted` | The catalog refuses a publication only after another process changed it, or without the lease. |
+| workers | `PublishedWithinRetention` | A window is committed within the margin of a retention check that ran after the wait for the lock. |
+| workers | `NoStartAfterLeaseLoss` | No attempt starts after one found the lease lost. |
 | admission | `FinishedReleased` | A refused, failed or closed request holds no reservation. |
 | admission | `NoTruncatedSuccess` | Every response the client accepts as complete carries every block. |
 | admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
@@ -274,6 +295,7 @@ retirement order control. See the CI logs for the current state counts.
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `groups_impl` `Safety` | pass | no violation | not run | 10,971 distinct states, no violation |
+| `workers_impl` `Safety` | pass | no violation | not run | 17,272,823 distinct states, no violation |
 | `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
 | `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |
