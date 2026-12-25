@@ -28,8 +28,8 @@ type BuildStats struct {
 }
 
 // BuildPacks consumes one native export and emits bounded packs synchronously.
-// The callback must not retain payloads: the caller can stage each pack before
-// reading the next one. Emitted packs are not proof of successful completion;
+// Each pack has buffers of its own, which the callback can keep: the caller can
+// stage a pack before reading the next one. Emitted packs are not proof of successful completion;
 // no coverage may be published until the entire stream and independent oracle
 // have been verified. An empty export emits no packs.
 //

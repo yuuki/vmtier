@@ -173,9 +173,8 @@ is published by one transaction after every group is verified.
   the exported form. A series that the source exports outside its group fails the
   window.
 - The last pack of a group is usually not full. After its group is verified, the
-  archiver joins it with those of the next groups, within the limits of one pack,
-  if the metric names follow each other. A divided window therefore keeps up to two
-  packs in memory, and uploads some packs only after later groups are verified.
+  archiver joins it with those of the next groups, within the limits of one pack. It
+  uploads such a pack only after later groups are verified, or at the end.
 - The process keeps the groups of a stream for the next window and for a retry. It
   begins with the whole window again after a restart, so the first window
   repeats the exports that exceed a bound.
@@ -192,7 +191,9 @@ is published by one transaction after every group is verified.
   first divided into parts of about 10,000 series, where each replica counts, even if
   more would fit, so the first window of a stream with millions of series has more
   groups than the later ones. If a window reaches the 1,024 packs, the next attempt
-  starts with the merged groups, up to 90% of the bounds. This does not help a window
+  starts with the merged groups, up to 90% of the bounds. If it reaches the 4,096
+  exports, the next attempt starts with the groups that this one made, and does not
+  repeat the exports that were too large. This does not help a window
   that needs almost 1,024 packs or more: a pack holds at most 10,000 series, so that
   can start at about 8 million series. Such a window fails on every attempt.
   A stream with many groups usually needs a longer timeout.
@@ -230,11 +231,12 @@ depend on this.
 - [Window compaction](serve.md#window-compaction) skips two neighboring
   windows that together hold more than five million stored rows.
 
-The pipeline retains one pack under construction/upload/read-back and a bounded
+The pipeline retains one pack under construction/upload/read-back, for a divided
+window also a shared pack that waits and the last pack of the current group, and a bounded
 expected-sample map for one export. For a normalized window the map holds
 the samples; for the exported form it holds every physical row inside the window. Upload verification temporarily holds
-the returned object bytes alongside that pack; it does not accumulate prior pack
-payloads. Index metadata, upload references, decoded-block scratch, deduplication
+the returned object bytes alongside that pack. At most four payloads are in memory,
+about 270 MiB at the default limits, or two for a window that is not divided. Index metadata, upload references, decoded-block scratch, deduplication
 scratch, HTTP buffers, and allocator overhead also consume memory. These bounds
 are not a process RSS guarantee.
 

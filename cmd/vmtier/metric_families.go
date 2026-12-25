@@ -90,8 +90,8 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_archive_failed_windows_total":           {counter, "Window attempts that failed, by tenant, source and reason; verification means the data disagreed."},
 	"vmtier_archive_verifier_bytes":                 {gauge, "Estimated memory that the archive verifier retains now."},
 	"vmtier_archive_verifier_peak_bytes":            {gauge, "Largest estimated memory that the archive verifier retained."},
-	"vmtier_archive_pack_bytes":                     {gauge, "Estimated memory of the pack that the archiver builds and reads back now."},
-	"vmtier_archive_pack_peak_bytes":                {gauge, "Largest estimated memory of one pack build and read back."},
+	"vmtier_archive_pack_bytes":                     {gauge, "Estimated memory of the pack that the archiver uploads and reads back now, and of those that wait."},
+	"vmtier_archive_pack_peak_bytes":                {gauge, "Largest estimated memory of the packs that are uploaded or wait."},
 	"vmtier_archive_normalizer_bytes":               {gauge, "Estimated memory that the window normalizer retains now."},
 	"vmtier_archive_normalizer_peak_bytes":          {gauge, "Largest estimated memory that the window normalizer retained."},
 

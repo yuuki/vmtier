@@ -17,8 +17,8 @@ import (
 	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
-// stageVerifiedPacks holds one pack at a time and one bounded window-wide
-// expected-sample map. Objects staged before source completion remain invisible
+// stageVerifiedPacks holds one pack at a time, for a divided window also those that
+// wait in packJoiner, and one bounded expected-sample map for each export. Objects staged before source completion remain invisible
 // until the caller atomically publishes every reference and the coverage window.
 // Each pack's keys are recorded in the ledger before its upload, so that the
 // objects of an attempt that never publishes can be collected.
@@ -47,7 +47,8 @@ func stageVerifiedPacks(ctx context.Context, blobs objectstore.BlobStore, ledger
 	// attempt that is not kept stay unreferenced.
 	refs, staged := []catalog.PackRef{}, []catalog.PackRef(nil)
 	hooks := newPackLedgerHooks(ledger, tenant.String())
-	joiner := &packJoiner{limits: cfg.PackLimits, next: packSink{
+	defer cfg.Memory.setWaiting(0)
+	joiner := &packJoiner{limits: cfg.PackLimits, memory: cfg.Memory, next: packSink{
 		begin: func(bool) { staged = nil },
 		emit: func(idx *pack.Index, data []byte) error {
 			ref, err := uploadPack(ctx, blobs, hooks, cfg, idx, data)

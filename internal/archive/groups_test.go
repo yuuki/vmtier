@@ -22,6 +22,7 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/VictoriaMetrics/metricsql"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
@@ -775,6 +776,11 @@ func TestWindowWithTooManyExportsOrPacksFails(t *testing.T) {
 	var k keptSeries
 	if _, err := k.build(cfg); !errors.Is(err, errTooManyExports) || len(source.exports) != maxWindowExports {
 		t.Fatalf("%d exports: %v", len(source.exports), err)
+	}
+	// The groups are kept: the next attempt does not repeat the exports of
+	// groups that had to be split.
+	if n := len(cfg.Groups.get(hotStream).groups); n != len(many) {
+		t.Fatalf("the next attempt starts with %d groups", n)
 	}
 }
 
@@ -1609,6 +1615,14 @@ func TestPlanAfterAnAttempt(t *testing.T) {
 		w.done = []plannedGroup{{load: 0.001, known: true}}
 		w.mergeUnverified()
 		w.done = nil
+		// Another failure than one of this group says nothing about it.
+		other := *w
+		other.plan.groups = slices.Clone(w.plan.groups)
+		other.plan.refused = map[string]int{}
+		if plan := other.next(errors.New("upload"), false); len(plan.groups) == len(leaves) || plan.noGuess || len(plan.refused) != 0 {
+			t.Fatalf("%d of %d groups after a failed upload", len(plan.groups), len(leaves))
+		}
+		w.exporting = true
 		w.plan = w.next(errors.New("timeout"), false)
 		if len(w.plan.groups) != len(leaves) || !w.plan.noGuess {
 			t.Fatalf("%d of %d groups", len(w.plan.groups), len(leaves))
@@ -1649,7 +1663,13 @@ func TestGroupsSharePacks(t *testing.T) {
 		cfg := source.config(100000)
 		cfg.PackLimits.MaxSeries = 1 + rng.IntN(30)
 		var k keptSeries
-		joiner := &packJoiner{next: k.sink(), limits: cfg.PackLimits}
+		memory := &MemoryStats{}
+		next, keeps := k.sink(), 0
+		emitted, begin, emit, keepPacks := 0, next.begin, next.emit, next.keep
+		next.begin = func(whole bool) { emitted = 0; begin(whole) }
+		next.emit = func(idx *pack.Index, data []byte) error { emitted++; return emit(idx, data) }
+		next.keep = func() error { keeps += emitted; emitted = 0; return keepPacks() }
+		joiner := &packJoiner{next: next, limits: cfg.PackLimits, memory: memory}
 		last := 0
 		joined := joiner.sink()
 		keep := joined.keep
@@ -1669,7 +1689,10 @@ func TestGroupsSharePacks(t *testing.T) {
 			t.Fatal(err)
 		}
 		k.requireEachOnce(t, source.series)
-		if joiner.packs() != last || last > build.packs || build.series != len(source.series) {
+		if memory.Snapshot().PackBytes != 0 || memory.Snapshot().PackPeakBytes == 0 {
+			t.Fatalf("seed %d: %+v", seed, memory.Snapshot())
+		}
+		if keeps != last || joiner.packs() != last || last > build.packs || build.series != len(source.series) {
 			t.Fatalf("seed %d: %d packs of %d, %d series", seed, last, build.packs, build.series)
 		}
 		if last < build.packs {
@@ -1678,5 +1701,124 @@ func TestGroupsSharePacks(t *testing.T) {
 	}
 	if fewer < 30 {
 		t.Fatalf("packs were shared in %d windows", fewer)
+	}
+}
+
+type failingPut struct {
+	objectstore.BlobStore
+	n, at int
+}
+
+func (f *failingPut) Put(ctx context.Context, key string, data []byte) error {
+	if f.n++; f.n == f.at {
+		return errors.New("injected PUT failure")
+	}
+	return f.BlobStore.Put(ctx, key, data)
+}
+
+// A joined pack is uploaded after its groups were verified, by a later group or
+// at the end. No window is published without it.
+func TestFailedPutOfASharedPack(t *testing.T) {
+	const puts = 6 // Three packs with two objects each.
+	for at := 1; at <= puts+1; at++ {
+		source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 10}
+		source.refuse = func(path string, matching int) (int, string) {
+			if path == "query" && matching > 1 {
+				return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 1"
+			}
+			return 0, ""
+		}
+		cfg := baseConfig("http://source.invalid")
+		cfg.HTTPClient = &http.Client{Transport: source}
+		cfg.Window, cfg.CoverageStart, cfg.MaxSamples = time.Hour, groupStart, 20
+		cfg.PackLimits.MaxSeries, cfg.Groups = 2, &GroupHints{}
+		// The splits come first, so that only the packs of the window are left.
+		groups, err := (&seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}, Without: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"b"}, Without: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"c"}, Without: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"d"}}}}}).Groups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Groups.set(cfg.Tenants[0]+"\x00"+cfg.Sources[0].ID, planOf(groups...))
+		a, _ := newSQLiteArchiver(t, cfg)
+		failing := &failingPut{BlobStore: a.Store, at: at}
+		a.Store = failing
+		result, err := a.RunPass(context.Background(), time.UnixMilli(groupEnd).Add(cfg.Age))
+		published := result != nil && result.CommittedWindows == 1
+		if at > puts {
+			if !published || err != nil || failing.n != puts {
+				t.Fatalf("%d PUTs, published %v: %v", failing.n, published, err)
+			}
+		} else if published {
+			t.Errorf("%sPUT %d failed, but the window was published", groupsProperty, at)
+		}
+	}
+}
+
+// The limit of a window counts its packs, and not its groups.
+func TestMoreGroupsThanPacks(t *testing.T) {
+	source := &groupSource{series: letterNames(catalog.MaxPacksPerWindow + 100), samples: 1}
+	cfg := source.config(1)
+	var names []weighted
+	for _, labels := range source.series {
+		names = append(names, weighted{labels["__name__"], targetGroupSeries})
+	}
+	total := int64(len(names)) * targetGroupSeries
+	groups, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Groups.set(hotStream, planOf(groups...))
+	var k keptSeries
+	joiner := &packJoiner{next: k.sink(), limits: cfg.PackLimits}
+	build, err := buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, groupStart, groupEnd, joiner.sink())
+	if err != nil || joiner.finish() != nil {
+		t.Fatal(err)
+	}
+	if build.groups <= catalog.MaxPacksPerWindow || joiner.packs() != 1 {
+		t.Fatalf("%d groups in %d packs", build.groups, joiner.packs())
+	}
+	k.requireEachOnce(t, source.series)
+}
+
+// The report of a window that fails has the packs that were built until then.
+func TestPreflightOfAFailedDividedWindow(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d"), samples: 10}
+	source.wrongCount = func(matching int) bool { return matching == 2 && len(source.exports) == 3 }
+	cfg := baseConfig("http://source.invalid")
+	cfg.HTTPClient = &http.Client{Transport: source}
+	cfg.CoverageStart, cfg.StartMS, cfg.EndMS, cfg.MaxSamples = groupStart, groupStart, groupEnd, 20
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := Preflight(ctx, cfg, time.UnixMilli(groupEnd).Add(cfg.Age))
+	if err == nil || out.Verified || len(out.Packs) != 2 || out.Packs[0].Series != 2 || out.Packs[1].Series != 2 {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+// A pack that cannot be uploaded says nothing about the groups that are left.
+func TestFailedUploadDoesNotRefuseTheNextGroup(t *testing.T) {
+	groups, err := (&seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"},
+		With:    &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}},
+		Without: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"c"}}}).Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := windowGroups{plan: planOf(groups...)}
+	for i := range w.plan.groups {
+		w.plan.groups[i].load, w.plan.groups[i].known = 0.25, true
+	}
+	w.plan.groups = w.mergeKnown(w.plan.groups, 0.5)
+	if len(w.plan.groups) != 2 {
+		t.Fatalf("%d groups", len(w.plan.groups))
+	}
+	source := &groupSource{series: namedSeries("a", "b", "c", "d"), samples: 10}
+	cfg := source.config(100000)
+	cfg.Groups.set(hotStream, w.plan)
+	sink := (&keptSeries{}).sink()
+	sink.keep = func() error { return errors.New("upload") }
+	if _, err := buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, groupStart, groupEnd, sink); err == nil {
+		t.Fatal("no error")
+	}
+	if plan := cfg.Groups.get(hotStream); len(plan.refused) != 0 || plan.maxLoad != 0 || plan.noGuess {
+		t.Fatalf("%+v", plan)
 	}
 }
