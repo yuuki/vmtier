@@ -323,6 +323,7 @@
     { "spec": "groups.qnt", "main": "groups_merge_verified", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A group whose packs are verified is merged with one that is left" },
     { "spec": "groups.qnt", "main": "groups_impl", "property": "NeverPublishedJoined", "expect": "reachable" },
     { "spec": "groups.qnt", "main": "groups_join_unverified", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A pack of a verified group is joined with one of a group that is split later" },
-    { "spec": "groups.qnt", "main": "groups_join_keeps_part", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A joined pack is published with one of the packs that it was made from" }
+    { "spec": "groups.qnt", "main": "groups_join_keeps_part", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A joined pack is published with one of the packs that it was made from" },
+    { "spec": "groups.qnt", "main": "groups_publish_waiting", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "The window is published without a verified pack that was not uploaded" }
   ]
 }
