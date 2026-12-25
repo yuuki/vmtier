@@ -196,6 +196,14 @@
    "verdict": "rejected",
    "detail": "archPublish ok"
   },
+  "merge-verified-group": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "merge-other-node": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "group-raw-check-skipped": {
    "suite": "dst",
    "verdict": "no run kept"

@@ -89,6 +89,21 @@ func (g Group) Divide(n *Node) ([]Group, error) {
 	return groups, nil
 }
 
+// Merge returns the group of a node if a and b are the groups of its two sides.
+// It has exactly the series of both. It reports false for all other groups.
+func Merge(a, b Group) (Group, bool) {
+	n := len(a) - 1
+	if n < 0 || len(b) != len(a) || a[n].Negated == b[n].Negated {
+		return nil, false
+	}
+	for i := range a {
+		if a[i].Label != b[i].Label || (i < n && a[i].Negated != b[i].Negated) || !slices.Equal(a[i].Prefixes, b[i].Prefixes) {
+			return nil, false
+		}
+	}
+	return slices.Clone(a[:n]), true
+}
+
 func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
 	// Every node has a leaf below it, so this also bounds the depth.
 	if selectorBytes > MaxSelectorBytes {

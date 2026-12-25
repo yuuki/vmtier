@@ -483,6 +483,9 @@ type countSeries struct {
 	Value  []json.RawMessage `json:"value"`
 }
 
+// maxCountBytes bounds the response of one count query.
+const maxCountBytes = 16 << 20
+
 // queryCounts returns the per-series counts that a complete source reports for
 // mode over [start,end), keyed by encoded labels.
 func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64, mode string) (map[string]int, error) {
@@ -492,12 +495,12 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g serie
 	if e != nil {
 		return nil, e
 	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20+1))
+	b, e := io.ReadAll(io.LimitReader(resp.Body, maxCountBytes+1))
 	resp.Body.Close()
 	if e != nil {
 		return nil, e
 	}
-	if len(b) > 16<<20 {
+	if len(b) > maxCountBytes {
 		return nil, pack.TooLarge("verification response too large")
 	}
 	var v countResponse

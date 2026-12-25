@@ -59,6 +59,17 @@ theorem partition {Pred Series : Type} (sel : Condition Pred → Series → Bool
     simp only [Tree.groups, List.countP_append, countP_cons_map, iha, ihb, h p s]
     cases sel ⟨p, false⟩ s <;> simp
 
+/-- `seriesgroup.Merge`: a series is in the group of a node exactly if it is in one
+of the groups of its two sides, and never in both. Siblings can therefore take
+the place of their node and back, whatever the other groups are. -/
+theorem siblings_merge {Pred Series : Type} (sel : Condition Pred → Series → Bool)
+    (h : Complementary sel) (g : List (Condition Pred)) (p : Pred) (s : Series) :
+    [g ++ [⟨p, false⟩], g ++ [⟨p, true⟩]].countP (selects sel · s) =
+      [g].countP (selects sel · s) := by
+  simp only [selects, List.countP_cons, List.countP_nil, List.all_append, List.all_cons,
+    List.all_nil, Bool.and_true, h p s]
+  cases g.all (sel · s) <;> cases sel ⟨p, false⟩ s <;> simp
+
 /-- The predicate of the code: the value of `label` starts with one of the
 prefixes. A label that a series does not have is empty. -/
 structure Prefixes where

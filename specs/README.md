@@ -272,7 +272,7 @@ retirement order control. See the CI logs for the current state counts.
 | `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 19,944,289 distinct states, no violation |
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
-| `groups_impl` `Safety` | pass | no violation | not run | 1,380 distinct states, no violation |
+| `groups_impl` `Safety` | pass | no violation | not run | 3,234 distinct states, no violation |
 | `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
 | `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |

@@ -407,17 +407,19 @@ The mutants of the groups of series (`specs/groups.qnt`). A window of the simula
 of the kept traces has one series and is never split, so nothing is required of
 those suites. A fifth suite archives one window of five series from a source that
 refuses to verify more than one series at a time, and divided windows with a wrong
-value, a wrong count or a missing series.
+value, a wrong count or a missing series, and windows whose groups are merged.
 
 | Mutant | Defect | Model variant | Test of the groups |
 | --- | --- | --- | --- |
-| `publish-with-group-left` | `buildVerifiedPacks` ends after the second group and reports a complete window. | `groups_partial` | must name S-GROUP-2: does |
+| `publish-with-group-left` | `windowGroups.build` ends after the second group and reports a complete window. | `groups_partial` | must name S-GROUP-2: does |
 | `split-loses-part` | A split puts only its first part in the place of the group. | `groups_lose_part` | must name S-GROUP-2: does |
 | `split-keeps-packs` | The packs that a group uploaded before it was split are published with those of its parts. | `groups_keep_split_packs` | must name S-GROUP-2: does |
+| `merge-verified-group` | A group that is left is merged with the group that was verified last. | `groups_merge_verified` | must name S-GROUP-2: does |
+| `merge-other-node` | Two groups are merged although they are not the sides of one node. | none | must name S-GROUP-2: does |
 | `group-raw-check-skipped` | The raw comparison is left out for a group of a divided window. | none | must name S-GROUP-2: does |
 | `group-counts-skipped` | The sample counts are not compared for a group of a divided window. | none | must name S-GROUP-2: does |
 
-All 57 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 59 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

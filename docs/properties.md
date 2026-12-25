@@ -136,7 +136,7 @@ A live lease ends only by its owner's release or by its expiry, and a lease that
 For every decision tree, each series is in exactly one group. The selector of a group makes the pinned storage engine return exactly the series for which the group's own check is true.
 
 - Status: **checked**
-- Formal statement: `partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `matches_partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `missing_label_is_without` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Formal statement: `partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `matches_partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `siblings_merge` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `missing_label_is_without` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
 - Code: `Groups` (`internal/seriesgroup/seriesgroup.go`), `Matches` (`internal/seriesgroup/seriesgroup.go`), `Selector` (`internal/seriesgroup/seriesgroup.go`)
 - Checked by: `proof`, `unit-test`
 - Tests: `TestEverySeriesIsInExactlyOneGroup`, `TestInvalidTrees`, `TestStockIndexSelectsTheSeriesOfEachGroup`, `TestStockIndexDoesNotComplementEveryExpression`
@@ -145,16 +145,16 @@ For every decision tree, each series is in exactly one group. The selector of a 
 
 ### S-GROUP-2 EverySeriesPublishedOnce
 
-A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split or of an attempt that failed. Every series is in the packs of exactly one group.
+A window that is built from groups of series is published only with the verified packs of every group, and with no pack of a group that was split, of a group that was merged into another, or of an attempt that failed. Every series is in the packs of exactly one group.
 
 - Status: **checked**
 - Formal statement: `EverySeriesPublishedOnce` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `TreeDividesSeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `AttemptAccountsForEverySeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint)
-- Code: `buildVerifiedPacks` (`internal/archive/groups.go`), `splitTooLarge` (`internal/archive/groups.go`), `stageVerifiedPacks` (`internal/archive/pipeline.go`), `addSeries` (`internal/archive/pipeline.go`)
+- Code: `buildVerifiedPacks` (`internal/archive/groups.go`), `splitTooLarge` (`internal/archive/groups.go`), `mergeUnverified` (`internal/archive/groups.go`), `Merge` (`internal/seriesgroup/seriesgroup.go`), `stageVerifiedPacks` (`internal/archive/pipeline.go`), `addSeries` (`internal/archive/pipeline.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestArchiverPublishesEveryGroup`, `TestWindowIsBuiltFromGroupsOfSeries`, `TestPacksOfASplitGroupAreNotKept`, `TestSeriesOutsideItsGroupFailsTheWindow`, `TestEachGroupIsVerified`, `TestSplitOfMoreValuesThanTheSourceLists`, `TestFailedAttemptKeepsItsGroups`, `TestDivideRandomValues`
-- Code mutants that a suite must detect through it: `publish-with-group-left` (groups), `split-loses-part` (groups), `split-keeps-packs` (groups), `group-raw-check-skipped` (groups), `group-counts-skipped` (groups)
+- Tests: `TestArchiverPublishesEveryGroup`, `TestWindowIsBuiltFromGroupsOfSeries`, `TestPacksOfASplitGroupAreNotKept`, `TestSeriesOutsideItsGroupFailsTheWindow`, `TestEachGroupIsVerified`, `TestSmallGroupsAreMerged`, `TestMergeUndoesANode`, `TestSplitOfMoreValuesThanTheSourceLists`, `TestFailedAttemptKeepsItsGroups`, `TestDivideRandomValues`, `TestMergedGroupThatFailsIsTakenApart`, `TestMergedGroupDoesNotFallBack`, `TestRandomWindowsHaveEverySeriesOnce`
+- Code mutants that a suite must detect through it: `publish-with-group-left` (groups), `split-loses-part` (groups), `split-keeps-packs` (groups), `merge-verified-group` (groups), `merge-other-node` (groups), `group-raw-check-skipped` (groups), `group-counts-skipped` (groups)
 - Assumes: A-VM-2
-- Note: The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step.
+- Note: The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step. It has no loads either: it merges and splits any groups that are not verified, so it covers every choice of the code, and a merged group that is taken apart is a series of splits.
 
 ### S-ARCH-1 NormalizedWindowExact
 

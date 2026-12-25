@@ -312,12 +312,14 @@
       "note": "It needs about fifty calls that succeed and two sources that cannot be read, so its trace is sampled with 80 steps and not 60. The sampling reaches it about once in some thousand executions; the seed is one that does" },
     { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverCompactionWrappedAfterError", "expect": "reachable", "backends": ["trace"] },
     { "spec": "lifecycle.qnt", "main": "lifecycle_compact_resume", "property": "NeverSearchTimedOutWithCandidate", "expect": "reachable", "backends": ["trace"] },
-    { "spec": "groups.qnt", "main": "groups_impl", "property": "Safety", "expect": "pass", "backends": ["simulate", "tlc"], "note": "A window built from groups of series, with splits, failures and retries" },
+    { "spec": "groups.qnt", "main": "groups_impl", "property": "Safety", "expect": "pass", "backends": ["simulate", "tlc"], "note": "A window built from groups of series, with splits, merges, failures and retries" },
     { "spec": "groups.qnt", "main": "groups_impl", "property": "NeverPublishedFromGroups", "expect": "reachable" },
     { "spec": "groups.qnt", "main": "groups_impl", "property": "NeverSplitAfterUpload", "expect": "reachable" },
+    { "spec": "groups.qnt", "main": "groups_impl", "property": "NeverPublishedAfterMerge", "expect": "reachable" },
     { "spec": "groups.qnt", "main": "groups_partial", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "The window is published while a group is left" },
     { "spec": "groups.qnt", "main": "groups_keep_split_packs", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "The packs of a group that was split are published with those of its parts" },
     { "spec": "groups.qnt", "main": "groups_lose_part", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A split loses one of its parts" },
-    { "spec": "groups.qnt", "main": "groups_keep_attempt", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A retry publishes the packs of the attempt before" }
+    { "spec": "groups.qnt", "main": "groups_keep_attempt", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A retry publishes the packs of the attempt before" },
+    { "spec": "groups.qnt", "main": "groups_merge_verified", "property": "EverySeriesPublishedOnce", "expect": "violation", "note": "A group whose packs are verified is merged with one that is left" }
   ]
 }

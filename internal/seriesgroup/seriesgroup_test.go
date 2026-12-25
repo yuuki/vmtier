@@ -206,3 +206,28 @@ func TestGroupsDoNotChangeWithTheTree(t *testing.T) {
 		t.Fatalf("the group changed from %s to %s", before, after)
 	}
 }
+
+// Only the two sides of one node are merged, and the result is their node.
+func TestMergeUndoesANode(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	for range 300 {
+		groups, err := randomTree(rng, 4).Groups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, a := range groups {
+			for j, b := range groups {
+				merged, ok := Merge(a, b)
+				siblings := i != j && len(a) == len(b) && len(a) > 0 && a[:len(a)-1].Selector() == b[:len(b)-1].Selector() && a[len(a)-1].Negated != b[len(b)-1].Negated
+				if siblings {
+					// Two nodes on one path can divide by the same prefixes.
+					c, d := a[len(a)-1], b[len(b)-1]
+					siblings = c.Label == d.Label && slices.Equal(c.Prefixes, d.Prefixes)
+				}
+				if ok != siblings || (ok && merged.Selector() != a[:len(a)-1].Selector()) {
+					t.Fatalf("merge of %s and %s: %v %v", a.Selector(), b.Selector(), merged, ok)
+				}
+			}
+		}
+	}
+}

@@ -174,12 +174,24 @@ is published by one transaction after every group is verified.
   its group fails the window.
 - The process keeps the groups of a stream for the next window and for a retry. It
   begins with the whole window again after a restart, so the first window
-  repeats the exports that exceed a bound. Groups are not merged again.
+  repeats the exports that exceed a bound.
+- Small groups that a split has made from one group are merged again, if together they
+  use at most 60% of every bound above: the verified ones for the next window, and those
+  that are left when the groups before them prove small. The archiver does not know the
+  limits of the source. If a merged group exceeds one, or fails for another reason, its
+  parts come back: at once after a size limit, and in the next attempt after another
+  error, such as a timeout. The groups that follow stay smaller, and larger ones
+  are tried again after 24 windows, then less and less often. Each such try can cost
+  some failed exports.
 - All groups of a window share `service.archive_timeout` (two minutes by default) and
-  the 1,024 packs, and a window has at most 1,024 groups. A much larger group is
+  the 1,024 packs, and an attempt makes at most 4,096 exports. A much larger group is
   first divided into parts of about 10,000 series, where each replica counts, even if
-  more would fit. So a window of several million series can reach 1,024 groups
-  before it reaches the other bounds, and usually needs a longer timeout before that.
+  more would fit, so the first window of a stream with millions of series has more
+  groups than the later ones. If a window reaches the 1,024 packs, the next attempt
+  starts with the merged groups, up to 90% of the bounds. This does not help a window
+  that needs almost 1,024 packs or more: a pack holds at most 10,000 series, so that
+  can start at about 8 million series. Such a window fails on every attempt.
+  A stream with many groups usually needs a longer timeout.
 - A failed attempt leaves the packs of its verified groups as orphans, and a retry
   exports and uploads every group again. The delay before the next attempt doubles
   with each failure of a divided window, from `service.archive_interval` up to one
