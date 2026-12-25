@@ -442,8 +442,9 @@ passes with several workers whose exports overlap.
 | `worker-checks-time-before-its-turn` | The retention check runs before the export only, and not after a finished window has waited for its publication. | `workers_check_before_wait` | must name S-WORK-2: does |
 | `worker-goes-on-without-lease` | The pass goes on with the other streams after a worker found the lease lost. | `workers_go_on_without_lease` | must name S-WORK-3: does |
 | `pass-ends-before-its-workers` | RunPass returns when the first of its workers has ended. | `workers_no_drain` | must name S-WORK-4: does |
+| `worker-hides-lease-loss` | A lease that is lost while a window is built counts as a failure of that stream only. | `workers_go_on_without_lease` | must name S-WORK-3: does |
 
-All 70 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 71 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
@@ -1160,7 +1161,7 @@ What did not change, and why:
 
 `specs/workers.qnt` states the rule "after an ambiguous commit, reload coverage
 first" as S-WORK-1. No trace of that model is replayed against the code: the tests of
-the workers and five mutants connect them. `specs/lifecycle.qnt` has a pass with one
+the workers and six mutants connect them. `specs/lifecycle.qnt` has a pass with one
 stream, and the TLA+ model allows an archiver to start another attempt with stale
 coverage, so neither of them, nor the simulations and the trace validation, can
 detect a missing reload.

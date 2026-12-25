@@ -55,7 +55,7 @@
     },
     "workers": {
       "package": "./internal/archive",
-      "run": "^(TestWorkersArchiveStreamsAtTheSameTime|TestLostReplyDoesNotWasteTheWorkOfOtherWorkers|TestWorkerChecksRetentionAfterItsTurn|TestLeaseLossStopsEveryWorker|TestCanceledPassWaitsForItsWorkers)$",
+      "run": "^(TestWorkersArchiveStreamsAtTheSameTime|TestLostReplyDoesNotWasteTheWorkOfOtherWorkers|TestWorkerChecksRetentionAfterItsTurn|TestLeaseLossStopsEveryWorker|TestLeaseLossWhileAWindowIsBuilt|TestCanceledPassWaitsForItsWorkers)$",
       "env": {},
       "when": "expected",
       "what": "passes with several workers whose exports overlap, with a lost reply, a slow publication, a lost lease and a cancellation; the simulations have one worker. It runs only on the mutants that expect a detection of it"
@@ -1191,8 +1191,8 @@
       "model": "workers_no_reload",
       "edits": [
         {
-          "find": "\t\treturn err\n\t}\n\tif p.reloadNeeded {\n",
-          "replace": "\t\treturn err\n\t}\n\tif false {\n"
+          "find": "\t\tif !p.reloadNeeded {\n\t\t\treturn nil\n\t\t}\n\t\terr := p.reload(ctx)\n",
+          "replace": "\t\tif true {\n\t\t\treturn nil\n\t\t}\n\t\terr := p.reload(ctx)\n"
         }
       ],
       "expect": {
@@ -1239,7 +1239,7 @@
       "model": "workers_go_on_without_lease",
       "edits": [
         {
-          "find": "if p.ended == nil && errors.Is(err, catalog.ErrLeaseLost) {",
+          "find": "if errors.Is(err, catalog.ErrLeaseLost) {",
           "replace": "if false {"
         },
         {
@@ -1273,6 +1273,22 @@
       ],
       "expect": {
         "workers": "S-WORK-4"
+      }
+    },
+    {
+      "id": "worker-hides-lease-loss",
+      "class": "an error is swallowed",
+      "description": "A lease that is lost while a window is built counts as a failure of that stream only.",
+      "file": "internal/archive/sqlite.go",
+      "model": "workers_go_on_without_lease",
+      "edits": [
+        {
+          "find": "\twindow, err := p.archiver.stageStream(windowCtx, cfg, next.source, next.stream, p.clock)\n",
+          "replace": "\twindow, err := p.archiver.stageStream(windowCtx, cfg, next.source, next.stream, p.clock)\n\tif err != nil {\n\t\terr = errors.New(err.Error())\n\t}\n"
+        }
+      ],
+      "expect": {
+        "workers": "S-WORK-3"
       }
     }
   ]

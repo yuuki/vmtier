@@ -175,12 +175,12 @@ A finished window is refused because of its generation only if another process c
 
 - Status: **checked**
 - Formal statement: `FinishedWorkIsNotWasted` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
-- Code: `publish` (`internal/archive/sqlite.go`), `publishStaged` (`internal/archive/sqlite.go`), `reload` (`internal/archive/sqlite.go`), `prepare` (`internal/archive/sqlite.go`)
+- Code: `publish` (`internal/archive/sqlite.go`), `reloadForPublication` (`internal/archive/sqlite.go`), `publishStaged` (`internal/archive/sqlite.go`), `reload` (`internal/archive/sqlite.go`), `prepare` (`internal/archive/sqlite.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestLostReplyDoesNotWasteTheWorkOfOtherWorkers`, `TestWorkersArchiveStreamsAtTheSameTime`, `TestWorkerDropsAWindowThatAnotherProcessPublished`, `TestLostPublicationReplyDoesNotFailHealthyStream`, `TestLostPublicationReplyReloadFailureStopsPass`, `TestWorkersWithRandomFaults`
+- Tests: `TestLostReplyDoesNotWasteTheWorkOfOtherWorkers`, `TestWorkersArchiveStreamsAtTheSameTime`, `TestWorkerDropsAWindowThatAnotherProcessPublished`, `TestFinishedWindowsSurviveAFailedReload`, `TestLostPublicationReplyDoesNotFailHealthyStream`, `TestLostPublicationReplyReloadFailureStopsPass`, `TestWorkersWithRandomFaults`
 - Code mutants that a suite must detect through it: `worker-publishes-without-reload` (workers), `workers-publish-together` (workers)
 - Assumes: A-CAT-1
-- Note: The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. The model covers two workers, three streams, two passes and one commit of another process.
+- Note: The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. Finished work can still be lost for other reasons, which this property does not count: the timeout of the window ends while it waits, the catalog cannot be read for 30 seconds, or the source no longer holds the window. The model covers two workers, three streams, two passes and one commit of another process.
 
 ### S-WORK-2 PublishedWithinRetention
 
@@ -203,8 +203,8 @@ After a worker found the lease lost, the pass starts no other attempt and cancel
 - Formal statement: `NoStartAfterLeaseLoss` in [`specs/workers.qnt`](../specs/workers.qnt) (quint)
 - Code: `run` (`internal/archive/sqlite.go`), `take` (`internal/archive/sqlite.go`), `recordFailure` (`internal/archive/sqlite.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestLeaseLossStopsEveryWorker`, `TestLeaseLossAmongManyFailures`
-- Code mutants that a suite must detect through it: `worker-goes-on-without-lease` (workers)
+- Tests: `TestLeaseLossStopsEveryWorker`, `TestLeaseLossWhileAWindowIsBuilt`, `TestLeaseLossAmongManyFailures`, `TestLeaseLossAfterTheEndOfAPass`
+- Code mutants that a suite must detect through it: `worker-goes-on-without-lease` (workers), `worker-hides-lease-loss` (workers)
 - Note: That no publication commits without the lease is S-LEASE-3. The model checks that no attempt starts; the cancellation of the others is tested only.
 
 ### S-WORK-4 OneAttemptPerStream

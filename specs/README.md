@@ -59,8 +59,9 @@ evictions. Every step of every actor can interleave with every other.
 coverage that the pass knows, the flag that asks for a reload, the publication lock,
 the catalog's generation, coverage and lease, a clock and the number of the pass.
 Steps: an attempt starts (with a reload if one is needed), its export and upload
-end or fail, the worker gets the lock, reads the catalog again, checks the time,
-publishes and gets a reply or none; another process commits, the lease expires,
+end or fail, the worker gets the lock, reads the catalog again or fails to, checks
+the coverage and the time, publishes and gets a reply or none; another process
+commits, and can move a stream, the lease expires,
 the pass ends and the next one starts, and the clock ticks. It has no objects and
 no ledger: [`lifecycle.qnt`](lifecycle.qnt) has two concurrent attempts on one
 catalog in `lifecycle_two_archivers`.
@@ -294,7 +295,7 @@ retirement order control. See the CI logs for the current state counts.
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `groups_impl` `Safety` | pass | no violation | not run | 10,971 distinct states, no violation |
-| `workers_impl` `Safety` | pass | no violation | not run | 5,345,300 distinct states, no violation |
+| `workers_impl` `Safety` | pass | no violation | not run | 17,272,823 distinct states, no violation |
 | `coldread_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | no violation up to 6 steps | 31,370,162 distinct states, no violation |
 | `coldread_impl_streams` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 2,310,660 distinct states, no violation |
 | `coldread_compact_impl` `Safety`, `PlanObjectsReadable` | pass | no violation | not run | 12,900,281 distinct states, no violation |

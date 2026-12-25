@@ -798,6 +798,7 @@
    ],
    "code": [
     "internal/archive/sqlite.go:publish",
+    "internal/archive/sqlite.go:reloadForPublication",
     "internal/archive/sqlite.go:publishStaged",
     "internal/archive/sqlite.go:reload",
     "internal/archive/sqlite.go:prepare"
@@ -811,6 +812,7 @@
     "internal/archive:TestLostReplyDoesNotWasteTheWorkOfOtherWorkers",
     "internal/archive:TestWorkersArchiveStreamsAtTheSameTime",
     "internal/archive:TestWorkerDropsAWindowThatAnotherProcessPublished",
+    "internal/archive:TestFinishedWindowsSurviveAFailedReload",
     "internal/archive:TestLostPublicationReplyDoesNotFailHealthyStream",
     "internal/archive:TestLostPublicationReplyReloadFailureStopsPass",
     "internal/archive:TestWorkersWithRandomFaults"
@@ -819,7 +821,7 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. The model covers two workers, three streams, two passes and one commit of another process."
+   "note": "The rule 'after an ambiguous commit, reload coverage first'. Breaking it loses no data, because the catalog refuses a stale generation (S-COV-1); it wastes exports and uploads. A transaction that commits only after the reload counts as a change by another process. Finished work can still be lost for other reasons, which this property does not count: the timeout of the window ends while it waits, the catalog cannot be read for 30 seconds, or the source no longer holds the window. The model covers two workers, three streams, two passes and one commit of another process."
   },
   {
    "id": "S-WORK-2",
@@ -876,7 +878,9 @@
    ],
    "tests": [
     "internal/archive:TestLeaseLossStopsEveryWorker",
-    "internal/archive:TestLeaseLossAmongManyFailures"
+    "internal/archive:TestLeaseLossWhileAWindowIsBuilt",
+    "internal/archive:TestLeaseLossAmongManyFailures",
+    "internal/archive:TestLeaseLossAfterTheEndOfAPass"
    ],
    "assumes": [],
    "status": "checked",
