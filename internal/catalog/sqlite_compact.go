@@ -96,8 +96,7 @@ func (s *SQLite) applyCompaction(ctx context.Context, tx *sql.Tx, existing []com
 		return err
 	}
 	for ordinal, ref := range pub.Packs {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO packs VALUES(?,?,?,?,?,?,?,?)`,
-			id, ordinal, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+		if _, err = tx.ExecContext(ctx, sqliteInsertPack, append([]any{id, ordinal}, ref.columns()...)...); err != nil {
 			return err
 		}
 	}

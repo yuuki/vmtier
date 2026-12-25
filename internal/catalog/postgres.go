@@ -13,7 +13,7 @@ import (
 	"github.com/yuuki/vmtier/internal/pack"
 )
 
-const PostgreSQLSchemaVersion = 6
+const PostgreSQLSchemaVersion = 7
 
 // Postgres stores catalog metadata in an explicitly initialized PostgreSQL
 // schema. It permits independent clients; publication is serialized by a row
@@ -77,6 +77,8 @@ CREATE TABLE %[1]s.packs (
  index_sha256 TEXT NOT NULL CHECK (octet_length(index_sha256) = 64),
  data_bytes BIGINT NOT NULL CHECK (data_bytes >= 0 AND data_bytes <= 67108864),
  index_bytes BIGINT NOT NULL CHECK (index_bytes > 0 AND index_bytes <= 16777216),
+ ` + postgresMinNameColumn + `,
+ ` + postgresMaxNameColumn + `,
  PRIMARY KEY (window_id, ordinal),
  CHECK (data_key <> index_key),
  FOREIGN KEY (data_key, window_id) REFERENCES %[1]s.object_keys(object_key, window_id),
@@ -122,6 +124,18 @@ const postgresObjectBytesUpgrade = `ALTER TABLE %[1]s.pending_objects ADD COLUMN
 // an earlier ledger; existing keys keep no upload ID. Adding a nullable column
 // without a default rewrites no rows.
 const postgresUploadIDUpgrade = `ALTER TABLE %[1]s.pending_objects ADD COLUMN ` + postgresUploadIDColumn + `;`
+
+// The columns of schema 7 hold the range of the metric names of a pack. NULL means
+// that it is not recorded, as for every pack before schema 7. They are bytes,
+// because TEXT refuses a zero byte and its order depends on the collation.
+const (
+	postgresMinNameColumn = `min_name BYTEA CONSTRAINT packs_min_name_check CHECK (octet_length(min_name) <= 256)`
+	postgresMaxNameColumn = `max_name BYTEA CONSTRAINT packs_max_name_check CHECK ((max_name IS NULL) = (min_name IS NULL) AND octet_length(max_name) <= 256 AND max_name >= min_name)`
+)
+
+// postgresNameRangeUpgrade adds the name ranges of schema 7; existing packs keep
+// none. Adding a nullable column without a default rewrites no rows.
+const postgresNameRangeUpgrade = `ALTER TABLE %[1]s.packs ADD COLUMN ` + postgresMinNameColumn + `, ADD COLUMN ` + postgresMaxNameColumn + `;`
 
 // postgresStreamTotalsUpgrade adds the stream totals of schema 4 to the
 // coverage of an older schema; the upgrade then fills them from the packs.
@@ -484,7 +498,7 @@ func (p *Postgres) writePublication(ctx context.Context, tx *sql.Tx, publication
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO `+p.table("packs")+` VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, windowID, ordinal, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+		if _, err := tx.ExecContext(ctx, p.insertPack(), append([]any{windowID, ordinal}, ref.columns()...)...); err != nil {
 			return err
 		}
 	}
@@ -550,6 +564,10 @@ const postgresWindowQuery = `SELECT w.id,c.source_id,w.start_ms,w.end_ms,w.gener
  WHERE c.tenant=$1 AND c.end_ms>$2 AND c.source_id=ANY($4)
  LIMIT $5`
 
+func (p *Postgres) insertPack() string {
+	return `INSERT INTO ` + p.table("packs") + ` (window_id,ordinal,` + packColumns + `) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
+}
+
 func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error) {
 	return plan.tx.QueryContext(ctx, fmt.Sprintf(postgresWindowQuery, p.table("coverage"), p.table("windows")), plan.sel.Tenant, selStart, upper, pq.Array(plan.sourceIDs()), plan.windowLimit())
 }
@@ -557,5 +575,5 @@ func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, selStart
 // selectPacks reads the pack references of the selected windows. It reads one row
 // more than they have, so that a surplus one is detected.
 func (p *Postgres) selectPacks(ctx context.Context, plan *planReader) (*sql.Rows, error) {
-	return plan.tx.QueryContext(ctx, `SELECT window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM `+p.table("packs")+` WHERE window_id=ANY($1) ORDER BY window_id,ordinal LIMIT $2`, pq.Array(plan.windowIDs()), plan.packCount+1)
+	return plan.tx.QueryContext(ctx, `SELECT window_id,ordinal,`+packColumns+` FROM `+p.table("packs")+` WHERE window_id=ANY($1) ORDER BY window_id,ordinal LIMIT $2`, pq.Array(plan.windowIDs()), plan.packCount+1)
 }

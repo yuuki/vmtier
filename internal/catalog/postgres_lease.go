@@ -162,6 +162,8 @@ func (p *Postgres) ReleaseLease(ctx context.Context, lease Lease) error {
 // catalog state and coverage locks.
 func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
 	switch version {
+	case 6:
+		// Only the name ranges below are missing.
 	case 5, 4, 3:
 		// Every ledger writer reads the catalog state before the ledger, so
 		// this lock, taken after the state lock, cannot deadlock with one.
@@ -199,6 +201,9 @@ func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cov
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresStreamTotalsUpgrade, p.schema)); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresNameRangeUpgrade, p.schema)); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, streamTotalsBackfillSQL(p.table("coverage"), p.table("windows"), p.table("packs")))
 	return err

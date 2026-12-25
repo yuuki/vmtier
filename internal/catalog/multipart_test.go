@@ -177,7 +177,7 @@ func TestSQLiteUpgradeSchema4To5MatchesFreshShape(t *testing.T) {
 	if err := s.RecordPendingObjects(ctx, "1:2", []PendingObject{{Key: "tenants/1:2/attempts/old/a.pack", Bytes: 100}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`ALTER TABLE pending_objects DROP COLUMN upload_id; UPDATE catalog_state SET schema_version=4`); err != nil {
+	if _, err := s.db.Exec(`ALTER TABLE pending_objects DROP COLUMN upload_id; ALTER TABLE packs DROP COLUMN max_name; ALTER TABLE packs DROP COLUMN min_name; UPDATE catalog_state SET schema_version=4`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

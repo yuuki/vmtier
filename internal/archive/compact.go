@@ -721,6 +721,12 @@ func appendDeduplicatedWindow(byKey, winByKey map[string]*compactSeriesAcc) erro
 	return nil
 }
 
+// indexAgrees compares the index of a committed pack with its window and its
+// reference in the catalog.
+func indexAgrees(idx *pack.Index, tenant pack.Tenant, w catalog.Window, ref catalog.PackRef) bool {
+	return idx.Tenant == tenant && idx.Start == w.Start && idx.End == w.End && idx.Size == ref.DataBytes && idx.SHA256 == ref.DataSHA256 && ref.Names.Agree(idx.Series)
+}
+
 func (c *Compactor) loadSourcePack(ctx context.Context, tenant pack.Tenant, w catalog.Window, ref catalog.PackRef, maxSamples int, physicalRows *int, winByKey map[string]*compactSeriesAcc) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -736,7 +742,7 @@ func (c *Compactor) loadSourcePack(ctx context.Context, tenant pack.Tenant, w ca
 	if err != nil {
 		return fmt.Errorf("parse source index %q: %w", ref.IndexKey, err)
 	}
-	if idx.Tenant != tenant || idx.Start != w.Start || idx.End != w.End || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
+	if !indexAgrees(idx, tenant, w, ref) {
 		return errors.New("source index disagrees with committed catalog descriptor")
 	}
 	packData, err := objectstore.GetAtMost(ctx, c.Store, ref.DataKey, ref.DataBytes)
@@ -835,7 +841,7 @@ func verifyReadBackPack(tenant pack.Tenant, start, end int64, ref catalog.PackRe
 	if err != nil {
 		return fmt.Errorf("verify compacted index: %w", err)
 	}
-	if idx.Tenant != tenant || idx.Start != start || idx.End != end || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
+	if idx.Tenant != tenant || idx.Start != start || idx.End != end || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 || !ref.Names.Agree(idx.Series) {
 		return errors.New("compacted index disagrees with committed span metadata")
 	}
 	return verifier.addPack(idx, packData)

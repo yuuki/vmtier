@@ -45,6 +45,12 @@ func publishHours(t testing.TB, f ledgerFixture, source string, from, to int64) 
 // compactHours replaces the windows [from,to) of source with one empty span.
 func compactHours(t *testing.T, f ledgerFixture, source string, from, to int64) {
 	t.Helper()
+	compactHoursTo(t, f, source, from, to, nil)
+}
+
+func compactHoursTo(t *testing.T, f ledgerFixture, source string, from, to int64, packs []PackRef) {
+	t.Helper()
+	recordPublication(t, f.repo, Publication{Tenant: "1:2", Packs: packs})
 	ctx := context.Background()
 	var compactor Compactor
 	switch repo := f.repo.(type) {
@@ -57,7 +63,7 @@ func compactHours(t *testing.T, f ledgerFixture, source string, from, to int64) 
 		}
 		compactor = repo.Fenced(lease).(Compactor)
 	}
-	c := Compaction{Tenant: "1:2", SourceID: source, Start: from * hourMS, End: to * hourMS}
+	c := Compaction{Tenant: "1:2", SourceID: source, Start: from * hourMS, End: to * hourMS, Packs: packs}
 	for hour := from; hour < to; hour++ {
 		digest, err := PublicationDigest(coverageContract(), hourPublication("1:2", source, hour, int(hour%2)))
 		if err != nil {

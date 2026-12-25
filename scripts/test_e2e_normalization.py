@@ -84,9 +84,12 @@ class IndexRowsTest(unittest.TestCase):
             second = {'start_ms': 100, 'end_ms': 200, 'series': [
                 {'labels': {'__name__': 'a'}, 'blocks': [{'rows': 1, 'min_timestamp': 199, 'max_timestamp': 199}]}]}
             (store / 'second.json').write_text(json.dumps(second))
-            refs = [{'index_key': 'index.json', 'data_bytes': 7, 'index_bytes': 9, 'window_id': 1},
-                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 1},
-                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 2}]
+            refs = [{'index_key': 'index.json', 'data_bytes': 7, 'index_bytes': 9, 'window_id': 1,
+                     'min_name': '\\x61', 'max_name': '\\x62'},
+                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 1,
+                     'min_name': '\\x61', 'max_name': '\\x61'},
+                    {'index_key': 'second.json', 'data_bytes': 1, 'index_bytes': 1, 'window_id': 2,
+                     'min_name': '\\x61', 'max_name': '\\x61'}]
             total = index_rows(store, refs)
         self.assertEqual(total, {'rows': 15, 'blocks': 6, 'series': 4, 'data_bytes': 9, 'index_bytes': 11,
                                  'blocks_outside_window': 2, 'overlapping_blocks': 2,

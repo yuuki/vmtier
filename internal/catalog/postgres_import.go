@@ -262,7 +262,7 @@ func (p *Postgres) insertImportWindow(ctx context.Context, tx *sql.Tx, window Wi
 		if _, err := tx.ExecContext(ctx, `INSERT INTO `+p.table("object_keys")+` (object_key,window_id) VALUES($1,$3),($2,$3)`, ref.DataKey, ref.IndexKey, id); err != nil {
 			return fmt.Errorf("import object key reservation: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO `+p.table("packs")+` (window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, id, ordinal, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+		if _, err := tx.ExecContext(ctx, p.insertPack(), append([]any{id, ordinal}, ref.columns()...)...); err != nil {
 			return err
 		}
 	}
@@ -284,7 +284,7 @@ func readImportWindow(ctx context.Context, tx *sql.Tx, row interface{ Scan(...an
 	}
 	window.Generation = uint64(generation)
 	window.Packs = []PackRef{}
-	packRows, err := tx.QueryContext(ctx, `SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM `+packsTable+` WHERE window_id=`+parameter+` ORDER BY ordinal LIMIT 1025`, id)
+	packRows, err := tx.QueryContext(ctx, `SELECT ordinal,`+packColumns+` FROM `+packsTable+` WHERE window_id=`+parameter+` ORDER BY ordinal LIMIT 1025`, id)
 	if err != nil {
 		return window, "", err
 	}
@@ -292,7 +292,7 @@ func readImportWindow(ctx context.Context, tx *sql.Tx, row interface{ Scan(...an
 	for packRows.Next() {
 		var ordinal int
 		var ref PackRef
-		if err := packRows.Scan(&ordinal, &ref.DataKey, &ref.IndexKey, &ref.DataSHA256, &ref.IndexSHA256, &ref.DataBytes, &ref.IndexBytes); err != nil {
+		if err := packRows.Scan(append([]any{&ordinal}, ref.targets()...)...); err != nil {
 			return window, "", err
 		}
 		if ordinal != len(window.Packs) || ordinal >= count {

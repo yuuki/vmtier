@@ -255,6 +255,23 @@ watch the growth of the shards.
   tenant. A storage node refuses to count more than `-search.maxTSDBStatusSeries` series of
   one part (10 million by default).
 
+## Packs that a query reads
+
+The catalog records the smallest and the largest metric name of each pack, and a query
+reads only the packs that can have one of its names.
+
+- This works if each alternative of the query lists its names, as `metric` or
+  `{__name__=~"a|b"}` (at most 100 alternatives) do. Any other query reads every pack of
+  the [shards](#sources-with-shards) that it needs.
+- It helps most if a window is divided into [groups of series](archive-packs.md), because
+  the packs of each group have few names. A pack that has series from everywhere is read by
+  most queries.
+- A query can still have at most 4,096 packs, now without those that are left out. The rows
+  of all packs count against its plan limit of 16 MiB, enough for about 24,000 packs.
+- `vmtier catalog upgrade` prepares an existing catalog. Packs that were published before
+  have no range, so every query reads them, until [compaction](#window-compaction) or a
+  backfill replaces them. So does a pack with a metric name above 256 bytes.
+
 ## Connect stock vmselect
 
 Configure the [stock vmselect Hot/Cold frontend](getting-started.md#connect-the-query-frontend) with

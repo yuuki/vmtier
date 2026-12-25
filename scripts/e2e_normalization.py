@@ -165,6 +165,8 @@ def index_rows(store, packs):
         total['data_bytes'] += ref['data_bytes']
         total['index_bytes'] += ref['index_bytes']
         total['series'] += len(index['series'])
+        names = [series['labels'].get('__name__', '').encode() for series in index['series']]
+        assert (ref['min_name'], ref['max_name']) == tuple('\\x' + name.hex() for name in (min(names), max(names))), ref
         for series in index['series']:
             key = (ref['window_id'], json.dumps(series['labels'], sort_keys=True))
             for block in series['blocks']:

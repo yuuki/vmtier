@@ -128,8 +128,7 @@ func (p *Postgres) applyCompaction(ctx context.Context, tx *sql.Tx, existing []c
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO `+p.table("packs")+` VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-			windowID, ordinal, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+		if _, err := tx.ExecContext(ctx, p.insertPack(), append([]any{windowID, ordinal}, ref.columns()...)...); err != nil {
 			return err
 		}
 	}

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	SQLiteSchemaVersion     = 5
+	SQLiteSchemaVersion     = 6
 	SQLiteFile              = "catalog.db"
 	MaxPacksPerWindow       = 1024
 	SQLiteMaxPacksPerWindow = MaxPacksPerWindow
@@ -173,6 +173,8 @@ type PackRef struct {
 	IndexSHA256 string `json:"index_sha256"`
 	DataBytes   int64  `json:"data_bytes"`
 	IndexBytes  int64  `json:"index_bytes"`
+	// Names is absent from the digest of a window whose packs do not record it.
+	Names NameRange `json:"names,omitzero"`
 }
 
 // Publication is one complete logical window for one configured stream. An
@@ -198,7 +200,9 @@ type Selection struct {
 	// Query has the known label values of each alternative of a query. The
 	// selection leaves out the shards that cannot have a series with them, and
 	// does not check that their windows are there; CoverageEnd includes them.
-	// Without a query all shards are selected.
+	// It also leaves out the packs whose recorded names exclude those of the
+	// query; MaxPacks bounds the others, and MaxPlanBytes all of them.
+	// Without a query all shards and packs are selected.
 	Query        []seriesgroup.Values
 	Start, End   int64
 	MaxWindows   int
@@ -259,6 +263,9 @@ func validatePublicationPacks(tenant string, packs []PackRef) error {
 		// reference a zero-byte data pack.
 		if !validHash(ref.DataSHA256) || !validHash(ref.IndexSHA256) || ref.DataBytes < 0 || ref.DataBytes > 64<<20 || ref.IndexBytes <= 0 || ref.IndexBytes > 16<<20 {
 			return fmt.Errorf("%w: invalid pack size or checksum", ErrInvalidPublication)
+		}
+		if !ref.Names.valid() {
+			return fmt.Errorf("%w: invalid metric names of a pack", ErrInvalidPublication)
 		}
 	}
 	return nil
@@ -409,7 +416,9 @@ type planReader struct {
 	// sources are those that the selection reads, in the contract's order.
 	sources   []Source
 	planBytes int64
-	packCount int
+	// packCount is the number of packs of the selected windows, and kept that of
+	// the packs that are not left out.
+	packCount, kept int
 	// selected is in the order of the contract's sources, and of the start in
 	// each source, once build has checked it.
 	selected []selectedWindow
@@ -458,12 +467,32 @@ func (p *planReader) build(
 		if verifyDigest && digest != v.digest {
 			return out, errors.New("stored publication digest differs")
 		}
+		if err := p.leaveOutPacks(&v.window); err != nil {
+			return out, err
+		}
 		out.Windows = append(out.Windows, v.window)
 	}
 	if p.planBytes > p.sel.MaxPlanBytes {
 		return out, querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
 	}
 	return out, nil
+}
+
+// leaveOutPacks removes the packs of a checked window that cannot have a series of
+// the query, and charges the others against the pack limit.
+func (p *planReader) leaveOutPacks(w *Window) error {
+	if names, known := queryNames(p.sel.Query); known {
+		w.Packs = slices.DeleteFunc(w.Packs, func(ref PackRef) bool { return !ref.Names.mayHold(names) })
+	}
+	p.kept += len(w.Packs)
+	if p.kept > p.sel.MaxPacks {
+		return errPackLimit()
+	}
+	return nil
+}
+
+func errPackLimit() error {
+	return querylimit.Errorf(querylimit.CatalogPlan, "query catalog pack limit exceeded")
 }
 
 // load reads the selected windows and then their pack references.
@@ -585,12 +614,19 @@ func (p *planReader) addWindow(v selectedWindow, generation int64) error {
 	return nil
 }
 
-// reservePacks charges the packs of a selected window against the pack limit.
+// packRowBytes is the least that a pack is charged against the plan byte limit.
+const packRowBytes = 256
+
+// reservePacks refuses, before the packs are read, those that exceed the byte limit
+// or, if no pack can be left out, the pack limit.
 func (p *planReader) reservePacks(count int) error {
-	if count > p.sel.MaxPacks-p.packCount {
-		return querylimit.Errorf(querylimit.CatalogPlan, "query catalog pack limit exceeded")
-	}
 	p.packCount += count
+	if _, known := queryNames(p.sel.Query); !known && p.packCount > p.sel.MaxPacks {
+		return errPackLimit()
+	}
+	if int64(p.packCount)*packRowBytes > p.sel.MaxPlanBytes-p.planBytes {
+		return querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
+	}
 	return nil
 }
 
@@ -608,14 +644,14 @@ func (p *planReader) readPacks(rows *sql.Rows) error {
 		var id int64
 		var ordinal int
 		var ref PackRef
-		if err := rows.Scan(&id, &ordinal, &ref.DataKey, &ref.IndexKey, &ref.DataSHA256, &ref.IndexSHA256, &ref.DataBytes, &ref.IndexBytes); err != nil {
+		if err := rows.Scan(append([]any{&id, &ordinal}, ref.targets()...)...); err != nil {
 			return err
 		}
 		v := byID[id]
 		if v == nil || ordinal != len(v.window.Packs) || ordinal >= v.count {
 			return errors.New("invalid stored pack order/count")
 		}
-		p.planBytes += 256 + int64(len(ref.DataKey)+len(ref.IndexKey)+len(ref.DataSHA256)+len(ref.IndexSHA256))
+		p.planBytes += packRowBytes + int64(len(ref.DataKey)+len(ref.IndexKey)+len(ref.DataSHA256)+len(ref.IndexSHA256)+len(ref.Names.Min)+len(ref.Names.Max))
 		if p.planBytes > p.sel.MaxPlanBytes {
 			return querylimit.Errorf(querylimit.CatalogPlan, "query catalog plan byte limit exceeded")
 		}

@@ -63,8 +63,10 @@ Releases after `v0.1.0-rc.3` pin VictoriaMetrics `v1.156.0-cluster`.
 `v0.1.0-rc.4` uses SQLite catalog schema 3 and PostgreSQL catalog schema 4,
 which record object sizes in the object ledger
 ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md)) and committed totals per
-stream ([ADR 0012](adr/0012-stream-totals.md)). `v0.1.0-rc.5` and later releases
-use SQLite catalog schema 5 and PostgreSQL catalog schema 6.
+stream ([ADR 0012](adr/0012-stream-totals.md)). `v0.1.0-rc.5` to
+`v0.1.0-rc.8` use SQLite catalog schema 5 and PostgreSQL catalog schema 6. Later
+releases use schemas 6 and 7, which record the range of the metric names of each pack
+([ADR 0039](adr/0039-archive-streams-with-millions-of-series.md)).
 `v0.1.0-rc.3` pinned `v1.155.0-cluster` and used SQLite schema 2 and PostgreSQL
 schema 3. A later release refuses the catalogs, backups, and packs that
 `v0.1.0-rc.3` or an earlier release created, and `catalog upgrade` cannot convert

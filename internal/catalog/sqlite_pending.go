@@ -350,6 +350,9 @@ func (s *SQLite) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cover
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, sqliteNameRangeUpgrade); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, streamTotalsBackfillSQL("coverage", "windows", "packs"))
 	return err
 }
