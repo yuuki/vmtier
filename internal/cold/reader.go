@@ -30,10 +30,12 @@ type Reader struct {
 	Tenants            map[string]bool
 	Sources            []string
 	SourceFingerprints map[string]string
-	CoverageStart      int64
-	DedupMS            int64
-	LatenessMS         int64
-	Age, Window        time.Duration
+	// ShardedSources declares which of the sources are shards (ADR 0039).
+	ShardedSources []catalog.ShardedSource
+	CoverageStart  int64
+	DedupMS        int64
+	LatenessMS     int64
+	Age, Window    time.Duration
 	// Allowance is how long after a window becomes eligible queries may still
 	// do without it (ADR 0039). Retention must exceed Age + Allowance + Window.
 	Allowance     time.Duration
@@ -100,6 +102,7 @@ func (r *Reader) expectedContract() (catalog.Contract, error) {
 		seen[source] = true
 		want.Sources = append(want.Sources, catalog.Source{ID: source, Fingerprint: r.SourceFingerprints[source]})
 	}
+	want.ShardedSources = r.ShardedSources
 	return want, nil
 }
 

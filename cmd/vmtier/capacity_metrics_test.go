@@ -27,9 +27,9 @@ import (
 )
 
 func TestWindowFailureMetricsAreBoundedAndResetOnRestart(t *testing.T) {
-	config := &config.Config{Tenants: []string{"1:2"}, Sources: []config.Source{{ID: "hot"}}}
+	config := &config.Config{Tenants: []string{"1:2"}}
 	var m windowFailureMetrics
-	m.init(config)
+	m.init(config.Tenants, []archive.Source{{ID: "hot"}})
 	var workers sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		workers.Add(1)
@@ -55,7 +55,7 @@ func TestWindowFailureMetricsAreBoundedAndResetOnRestart(t *testing.T) {
 			t.Fatalf("missing %s attempts: %s", reason, output.String())
 		}
 	}
-	m.init(config)
+	m.init(config.Tenants, []archive.Source{{ID: "hot"}})
 	output.Reset()
 	m.write(&output)
 	if strings.Count(output.String(), "} 0\n") != 4 {
@@ -101,7 +101,7 @@ func TestCapacityMetricsObserveAuthorityAndQueryRefusals(t *testing.T) {
 		t.Fatalf("fixture refusal: %v", err)
 	}
 	var stats serviceStats
-	stats.windowFailures.init(&c)
+	stats.windowFailures.init(c.Tenants, c.ArchiveSources())
 	stats.windowFailures.record("1:2", "hot", context.DeadlineExceeded)
 	mux := serveMux(context.Background(), &c, reader, api, store, &stats)
 	scrape := func() string {
@@ -169,7 +169,7 @@ func TestPostgresCapacityMetricsOmitOnlyLocalFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stats serviceStats
-	stats.windowFailures.init(&c)
+	stats.windowFailures.init(c.Tenants, c.ArchiveSources())
 	mux := serveMux(context.Background(), &c, reader, gateway.New(metricsLimitBackend{}, gateway.Limits{}), store, &stats)
 	scrape := func() string {
 		recorder := httptest.NewRecorder()

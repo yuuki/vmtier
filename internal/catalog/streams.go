@@ -8,7 +8,7 @@ import (
 
 // ContractCovers reports whether a stored contract serves a configuration:
 // the timing fields and deduplication are equal, and every configured tenant
-// and source, with its fingerprint, is in the stored contract. Streams added
+// and source, with its fingerprint and shards, is in the stored contract. Streams added
 // to a catalog later make its contract cover the earlier configuration, so a
 // process still running that configuration keeps serving and archiving the
 // streams it knows while the deployment rolls to the new one.
@@ -34,7 +34,7 @@ func ContractCovers(stored, configured Contract) bool {
 			return false
 		}
 	}
-	return true
+	return coversShards(stored, configured)
 }
 
 // StreamAdder adds tenants or sources to an initialized catalog.

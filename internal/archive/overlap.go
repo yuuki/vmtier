@@ -24,6 +24,9 @@ func (c Config) ReadOverlap(ctx context.Context, tenant, source string, start, e
 	if i < 0 || !slices.Contains(c.Tenants, tenant) {
 		return errors.New("unknown overlap tenant or source")
 	}
+	if len(c.Sources[i].Shard) > 0 {
+		return errShardedHistory
+	}
 	t, err := pack.ParseTenant(tenant)
 	if err != nil {
 		return err

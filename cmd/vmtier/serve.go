@@ -154,7 +154,7 @@ func runServe(parent context.Context, c *config.Config, rpcAddr, httpAddr string
 		return err
 	}
 	stats := newServiceStats()
-	stats.windowFailures.init(c)
+	stats.windowFailures.init(c.Tenants, c.ArchiveSources())
 	mux := serveMux(ctx, c, reader, api, blobs, stats)
 	// No endpoint reads a request body. The shared checks end with ctx; wait
 	// for them before the deferred catalog close releases the SQLite lock.

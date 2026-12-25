@@ -19,7 +19,8 @@ has no catalog HTTP API.
 
 Archive sources must be Hot-only stock vmselect endpoints covering all Hot shards.
 Keep tenant IDs, source IDs/URLs, and shard topology stable; tenants and sources
-can only be added, with [`catalog add-streams`](serve.md#add-tenants-or-sources). Enforce the lateness
+can only be added, with [`catalog add-streams`](serve.md#add-tenants-or-sources). The [shards](serve.md#sources-with-shards)
+of a source never change. Enforce the lateness
 bound on every ingestion path, measured until the sample is searchable in Hot
 ([time contract](design.md#data-and-time-contract), [bounded-lateness deployment](bounded-lateness.md)),
 before setting `lateness_enforced=true`. Block
@@ -277,6 +278,7 @@ The archiver checks each window with the selectors that exported it, so it canno
   - A metric name is not valid UTF-8. The archiver cannot store such a series.
 - An audit ends early if the source fails three times to answer a request. A list has only 5 seconds by default (`-search.maxLabelsAPIDuration` of `vmselect`).
 - It compares the series and not their samples: a stored series that lacks samples is not reported. The archiver verifies the samples of each series that it exports. A series that the source leaves out of its own lists too is found by neither.
+- A source with [shards](serve.md#sources-with-shards) is not supported yet.
 - It reads every index of the range, and sends its requests to the source one after another: at least one for each metric name, one for each value of a label that divides a large metric, and two sample counts for each list that has series outside the window. A large metric whose only useful label has a value for each series needs a request for each. Counts for a whole metric read its samples in the window. Audit a few windows first, above all windows shorter than a day, where most series of the day can be outside the window.
 
 Although the gateway rejects delete, write, and administration RPCs, a delete sent through the top-level vmselect can modify Hot before Cold returns an error. Block the read frontend's HTTP mutation APIs at the access-control layer too. Deleting a series only from Hot can make it reappear from Cold. Environments requiring deletion need tombstones or a safe archive rebuild; vmtier does not provide deletion management.

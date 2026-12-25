@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed, except for items 1 and 2, which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 3 and the first part of item 4 (shards in the configuration and the
+contract), which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -341,8 +342,15 @@ its own ID, coverage and publications.
 - The fields are left out for a source without shards, so that existing contracts
   and their comparison do not change. An older release rejects the unknown
   fields, so it cannot serve a sharded catalog as if it were complete.
-- A configuration must name all shards of a source or none. After the comparison,
-  the archiver and the readers use only the tree of the stored contract.
+- A configuration declares the tree at the source (`shards`), so it names all
+  shards or none. The IDs are derived: `hot.0003` is the fourth leaf of the source
+  `hot`. A base ID is not a stream. The archiver and the readers use the configured
+  tree only after it equals the tree of the stored contract.
+- A source with all its shards can be added to a catalog. The catalog refuses to add
+  a second source with the URL of a sharded one, because its series would be archived
+  twice. The series of a shard may be divided further, so its own selector is
+  limited to half of the bytes of a selector, 7,680. A contract with shards is
+  limited to 1 MiB, the size up to which both backends read it.
 - The tree cannot change later. A shard that grows gets more groups, **up to
   1,024 packs for each window**: about 750,000 series at the target's rate, 24
   hours and one pack for each three-quarter-full group, and more where groups share
@@ -351,10 +359,13 @@ its own ID, coverage and publications.
   largest shard, and the proposed tree must leave a reserve.
 - The coverage of a tenant is already the minimum over its sources, and a query
   over a required range that one source has not archived already fails.
-- The limit of 100 sources rises to 1,024. With 256 shards, a 24-hour window of
+- The limit of 100 sources rises to 1,024, and a contract has at most 10,000
+  tenant/source pairs, as before. With 256 shards, a 24-hour window of
   a shard has about 70 groups and takes about 7 minutes on one worker, so
   `service.archive_timeout` must be well above its default of 2 minutes
   (derived).
+- The audit refuses shards until it covers all shards of a source together: it
+  finds series through metric names, not through the selector of a shard.
 - History import refuses shards at first, because they share one URL, and manual
   backfill refuses a window above its present limits. Both stay limited until
   they work group by group. Compaction already skips spans of this size.

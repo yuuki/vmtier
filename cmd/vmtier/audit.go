@@ -48,8 +48,8 @@ func runAudit(ctx context.Context, c *config.Config, opt auditOptions, out io.Wr
 	if opt.tenant == "" && len(c.Tenants) == 1 {
 		opt.tenant = c.Tenants[0]
 	}
-	if opt.source == "" && len(c.Sources) == 1 {
-		opt.source = c.Sources[0].ID
+	if sources := c.ArchiveSources(); opt.source == "" && len(sources) == 1 {
+		opt.source = sources[0].ID
 	}
 	if opt.tenant == "" || opt.source == "" {
 		return errors.New("select one configured -tenant and -source for audit")

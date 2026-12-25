@@ -493,7 +493,7 @@ func TestIncompleteSourceSetAndSourceEndpointChange(t *testing.T) {
 	s, calls := sourceServer(t, cfg, "")
 	defer s.Close()
 	cfg.Sources[0].URL = s.URL
-	cfg.Sources = append(cfg.Sources, Source{"missing", "http://127.0.0.1:1"})
+	cfg.Sources = append(cfg.Sources, Source{ID: "missing", URL: "http://127.0.0.1:1"})
 	a, _ := newSQLiteArchiver(t, cfg)
 	ctx := context.Background()
 	r, e := a.RunPass(ctx, oneWindowNow)

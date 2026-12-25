@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,18 @@ import (
 type Source struct {
 	ID  string `json:"id"`
 	URL string `json:"url"`
+	// Shard has the conditions of the series that a shard of the URL has, and
+	// Fingerprint identifies it. Both are empty for a source without shards.
+	Shard       seriesgroup.Group `json:"-"`
+	Fingerprint string            `json:"-"`
+}
+
+// ContractFingerprint identifies the source in the contract of a catalog.
+func (s Source) ContractFingerprint() string {
+	if len(s.Shard) > 0 {
+		return s.Fingerprint
+	}
+	return pack.Sum([]byte(strings.TrimRight(s.URL, "/")))
 }
 
 // Normalization selects what the archiver stores of an exported window
@@ -46,8 +59,10 @@ const (
 )
 
 type Config struct {
-	Tenants                                        []string
-	Sources                                        []Source
+	Tenants []string
+	Sources []Source
+	// ShardedSources has the declarations whose shards are in Sources.
+	ShardedSources                                 []catalog.ShardedSource
 	StartMS, EndMS                                 int64
 	CoverageStart                                  int64
 	Age, Retention, Lateness, SafetyMargin, Window time.Duration
@@ -120,8 +135,8 @@ func (c Config) validateConfig() error {
 	if err := c.validateRange(); err != nil {
 		return err
 	}
-	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > 100 {
-		return errors.New("require 1..100 fixed tenants and source endpoints")
+	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > catalog.MaxSources {
+		return fmt.Errorf("require 1..100 fixed tenants and 1..%d source endpoints", catalog.MaxSources)
 	}
 	if err := c.validateTenants(); err != nil {
 		return err
@@ -185,7 +200,9 @@ func (c Config) validateTenants() error {
 
 func (c Config) validateSources() error {
 	seen := make(map[string]bool, len(c.Sources))
+	// Only the shards of one source share a URL.
 	urls := make(map[string]bool, len(c.Sources))
+	sharded := make(map[string]bool)
 	for _, s := range c.Sources {
 		if s.ID == "" || len(s.ID) > 128 || strings.ContainsAny(s.ID, "/\\\x00") || seen[s.ID] {
 			return errors.New("source IDs must be unique nonempty safe strings")
@@ -196,10 +213,13 @@ func (c Config) validateSources() error {
 			return errors.New("source URL must be HTTP(S) without credentials, query or fragment")
 		}
 		normalized := strings.TrimRight(s.URL, "/")
-		if urls[normalized] {
+		if urls[normalized] && (len(s.Shard) == 0 || !sharded[normalized]) {
 			return errors.New("duplicate source endpoint")
 		}
-		urls[normalized] = true
+		urls[normalized], sharded[normalized] = true, len(s.Shard) > 0
+		if len(s.Shard) > 0 && s.Fingerprint == "" {
+			return errors.New("a shard of a source requires its fingerprint")
+		}
 	}
 	return nil
 }
@@ -218,8 +238,9 @@ func archiveContract(c Config) catalog.Contract {
 		contract.Tenants = append(contract.Tenants, t.String())
 	}
 	for _, s := range c.Sources {
-		contract.Sources = append(contract.Sources, catalog.Source{ID: s.ID, Fingerprint: pack.Sum([]byte(strings.TrimRight(s.URL, "/")))})
+		contract.Sources = append(contract.Sources, catalog.Source{ID: s.ID, Fingerprint: s.ContractFingerprint()})
 	}
+	contract.ShardedSources = slices.Clone(c.ShardedSources)
 	sort.Strings(contract.Tenants)
 	sort.Slice(contract.Sources, func(i, j int) bool { return contract.Sources[i].ID < contract.Sources[j].ID })
 	return contract

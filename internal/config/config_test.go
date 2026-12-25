@@ -173,7 +173,7 @@ func TestInvalidConfig(t *testing.T) {
 		"retentionbuffer":             func(c *Config) { c.HotRetention = "5h" },
 		"alignment":                   func(c *Config) { c.CoverageStart++ },
 		"duplicate tenant":            func(c *Config) { c.Tenants = []string{"7", "7:0"} },
-		"duplicate sources":           func(c *Config) { c.Sources = append(c.Sources, Source{"other", "http://localhost:8481"}) },
+		"duplicate sources":           func(c *Config) { c.Sources = append(c.Sources, Source{ID: "other", URL: "http://localhost:8481"}) },
 		"userinfo":                    func(c *Config) { c.Sources[0].URL = "http://user:secret@localhost" },
 		"source path":                 func(c *Config) { c.Sources[0].ID = "../hot" },
 		"huge cache":                  func(c *Config) { c.CacheBytes = 1 << 40 },

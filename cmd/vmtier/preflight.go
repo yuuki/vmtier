@@ -50,18 +50,18 @@ func preflightStreamConfig(c *config.Config, opt preflightOptions) (archive.Conf
 	if opt.tenant == "" && len(c.Tenants) == 1 {
 		opt.tenant = c.Tenants[0]
 	}
-	if opt.source == "" && len(c.Sources) == 1 {
-		opt.source = c.Sources[0].ID
+	if sources := c.ArchiveSources(); opt.source == "" && len(sources) == 1 {
+		opt.source = sources[0].ID
 	}
-	cfg.Tenants, cfg.Sources = nil, nil
+	cfg.Tenants, cfg.Sources, cfg.ShardedSources = nil, nil, nil
 	for _, candidate := range c.Tenants {
 		if candidate == opt.tenant {
 			cfg.Tenants = []string{candidate}
 		}
 	}
-	for _, candidate := range c.Sources {
+	for _, candidate := range c.ArchiveSources() {
 		if candidate.ID == opt.source {
-			cfg.Sources = []archive.Source{{ID: candidate.ID, URL: candidate.URL}}
+			cfg.Sources = []archive.Source{candidate}
 		}
 	}
 	if len(cfg.Tenants) != 1 || len(cfg.Sources) != 1 {

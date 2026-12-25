@@ -281,10 +281,8 @@ func populateStatusMetadata(out *Status, expectedID string, version int, generat
 		return errors.New("invalid catalog identity or generation")
 	}
 	out.Generation, out.RetiredWindows = uint64(generation), uint64(retired)
-	if err := decodeStrictJSON(cb, &out.Contract); err != nil {
-		return err
-	}
-	if err := validateContract(out.Contract); err != nil {
+	var err error
+	if out.Contract, err = decodeContract(cb); err != nil {
 		return err
 	}
 	if err := decodeStrictJSON(bb, &out.Blob); err != nil {

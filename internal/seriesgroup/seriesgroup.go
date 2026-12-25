@@ -46,11 +46,14 @@ const graphiteLabel = "__graphite__"
 // has the series whose value starts with one of the prefixes, and Without has
 // all others, also those that do not have the label. A nil node is a leaf.
 // Groups checks a tree, and its groups do not change with the tree afterwards.
+//
+// The JSON form is part of configurations and catalog contracts.
 type Node struct {
-	Label string
+	Label string `json:"label"`
 	// Prefixes are in ascending order, and none starts with another.
-	Prefixes      []string
-	With, Without *Node
+	Prefixes []string `json:"prefixes"`
+	With     *Node    `json:"with,omitempty"`
+	Without  *Node    `json:"without,omitempty"`
 }
 
 // Condition is one predicate of a group.
