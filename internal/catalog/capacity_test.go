@@ -74,7 +74,7 @@ func testCommittedCapacity(t *testing.T, f ledgerFixture) {
 	}
 	check(Capacity{Windows: 3, Packs: 3, CommittedDataBytes: 30, CommittedIndexBytes: 60, Streams: streamCapacities(
 		StreamCapacity{Tenant: "1:2", SourceID: "a", Windows: 2, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40},
-		StreamCapacity{Tenant: "3:4", SourceID: "b", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20},
+		StreamCapacity{Tenant: "3:4", SourceID: "b", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20, LastWindowPacks: 1},
 	)})
 	// Cold retention removes the windows and their packs from the stream and
 	// the totals.
@@ -96,7 +96,7 @@ func TestPostgresCapacitySurvivesReconnectAndRejectsUnavailableAuthority(t *test
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	want := Capacity{Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40, Streams: []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40}}}
+	want := Capacity{Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40, Streams: []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40, LastWindowPacks: 2}}}
 	if got, err := reopened.Capacity(ctx); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("capacity after reconnect: %+v %v", got, err)
 	}
@@ -363,8 +363,8 @@ func driftFixturePublications() []Publication {
 
 // driftFixtureRemainder is the correct totals after hour 1 is retired.
 func driftFixtureRemainder() []StreamCapacity {
-	return []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20},
-		{Tenant: "3:4", SourceID: "a", Windows: 1, Packs: 3, CommittedDataBytes: 30, CommittedIndexBytes: 60}}
+	return []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20, LastWindowPacks: 1},
+		{Tenant: "3:4", SourceID: "a", Windows: 1, Packs: 3, CommittedDataBytes: 30, CommittedIndexBytes: 60, LastWindowPacks: 3}}
 }
 
 // The PostgreSQL import computes the destination's totals from the copied
@@ -385,7 +385,7 @@ func TestPostgresImportRecomputesStreamTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer destination.Close()
-	want := []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40}}
+	want := []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 2, CommittedDataBytes: 20, CommittedIndexBytes: 40, LastWindowPacks: 2}}
 	if got, err := destination.Capacity(ctx); err != nil || !reflect.DeepEqual(got.Streams, want) {
 		t.Fatalf("imported totals: %+v %v", got.Streams, err)
 	}

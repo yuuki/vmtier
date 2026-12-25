@@ -408,6 +408,12 @@ func TestPostgresSelectionBoundsAndSnapshots(t *testing.T) {
 
 func TestPostgresSnapshotAcrossPublicationBoundary(t *testing.T) {
 	ctx, _, db, reader := postgresTestStore(t, contract())
+	// A selection behind all coverage does not read the windows, so one window is
+	// there before.
+	first := sqlitePublication("1:2", "a", 100, 0)
+	if _, err := publishPostgresTest(ctx, reader, 0, first); err != nil {
+		t.Fatal(err)
+	}
 	writer, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -425,7 +431,7 @@ func TestPostgresSnapshotAcrossPublicationBoundary(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		plan, err := reader.Select(ctx, Selection{Tenant: "1:2", Start: 100, End: 200})
+		plan, err := reader.Select(ctx, Selection{Tenant: "1:2", Start: 100, End: 300})
 		done <- result{plan, err}
 	}()
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -456,29 +462,29 @@ func TestPostgresSnapshotAcrossPublicationBoundary(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	publication := sqlitePublication("1:2", "a", 100, 0)
+	publication := sqlitePublication("1:2", "a", 200, 0)
 	digest, err := validatePublication(contract(), publication)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.ExecContext(ctx, `INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES('1:2','a',100,200,1,0,$1)`, digest); err != nil {
+	if _, err := writer.ExecContext(ctx, `INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES('1:2','a',200,300,2,0,$1)`, digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.ExecContext(ctx, `UPDATE coverage SET end_ms=200 WHERE tenant='1:2' AND source_id='a'`); err != nil {
+	if _, err := writer.ExecContext(ctx, `UPDATE coverage SET end_ms=300 WHERE tenant='1:2' AND source_id='a'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.ExecContext(ctx, `UPDATE catalog_state SET generation=1`); err != nil {
+	if _, err := writer.ExecContext(ctx, `UPDATE catalog_state SET generation=2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	selected := <-done
-	if selected.err != nil || selected.plan.Generation != 0 || selected.plan.CoverageEnd != 100 || len(selected.plan.Windows) != 0 {
+	if selected.err != nil || selected.plan.Generation != 1 || selected.plan.CoverageEnd != 200 || len(selected.plan.Windows) != 1 {
 		t.Fatalf("selection mixed publication snapshots: %+v err=%v", selected.plan, selected.err)
 	}
-	latest, err := reader.Select(ctx, Selection{Tenant: "1:2", Start: 100, End: 200})
-	if err != nil || latest.Generation != 1 || latest.CoverageEnd != 200 || len(latest.Windows) != 1 || len(latest.Windows[0].Packs) != 0 {
+	latest, err := reader.Select(ctx, Selection{Tenant: "1:2", Start: 100, End: 300})
+	if err != nil || latest.Generation != 2 || latest.CoverageEnd != 300 || len(latest.Windows) != 2 || len(latest.Windows[1].Packs) != 0 {
 		t.Fatalf("later selection did not see committed empty window: %+v err=%v", latest, err)
 	}
 }

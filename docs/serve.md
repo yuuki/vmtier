@@ -183,12 +183,11 @@ archived as a source of its own, with its own windows and coverage:
 - Prefixes are not empty, sorted, and none starts another one in the same node. The
   conditions of one shard take at most 7,680 bytes as a selector.
 - A query selects at most 4,096 windows of all shards together: 64 shards with
-  24-hour windows reach that after 64 days. It also reads the catalog once for each
-  shard. That is about 7 ms for 256 shards on SQLite. On PostgreSQL it takes about
-  four network round trips for each shard, more than one second for 256 shards
-  if a round trip takes 1.3 ms. The metrics grow by about 12 time series for
-  each tenant and shard. Use as few shards as the packs of the
+  24-hour windows reach that after 64 days. The metrics grow by about 13 time series
+  for each tenant and shard. Use as few shards as the packs of the
   largest one allow, with a reserve for growth.
+- Watch `max by (tenant) (vmtier_stream_last_window_packs)`: a shard stops when a
+  window needs more than 1,024 packs, and only a new catalog can divide it.
 - An earlier release refuses a catalog with shards, and one with more than 100
   sources. Upgrade every process before you add them; afterwards a downgrade is
   not possible. `audit` and `history import`
@@ -626,7 +625,7 @@ object-I/O, and tenant coverage metrics and adds:
 | `vmtier_compaction_old_packs_total`, `vmtier_compaction_new_packs_total` | Source packs superseded and compacted packs committed |
 | `vmtier_compaction_last_success_timestamp_seconds`, `vmtier_compaction_window_seconds` | Last compaction pass without an error (zero before one) and configured `service.compaction_window` |
 | `vmtier_catalog_retired_windows`, `vmtier_stream_coverage_start_ms{tenant,source}` | Base windows retired over the catalog's lifetime, and each stream's retained start |
-| `vmtier_stream_committed_object_bytes{tenant,source,kind}`, `vmtier_stream_windows{tenant,source}`, `vmtier_stream_packs{tenant,source}` | Committed objects per stream, with the catalog totals in [capacity accounting](operations.md#service-capacity-and-failure-accounting); omitted when the catalog cannot be read |
+| `vmtier_stream_committed_object_bytes{tenant,source,kind}`, `vmtier_stream_windows{tenant,source}`, `vmtier_stream_packs{tenant,source}`, `vmtier_stream_last_window_packs{tenant,source}` | Committed objects per stream, with the catalog totals in [capacity accounting](operations.md#service-capacity-and-failure-accounting); omitted when the catalog cannot be read |
 
 Counters reset on process restart; persisted coverage does not. Keep these HTTP and
 RPC endpoints on a trusted network with suitable access controls/TLS termination.

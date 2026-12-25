@@ -3,9 +3,14 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
 var coverageFixtures = map[string]func(*testing.T, Contract) ledgerFixture{"sqlite": sqliteLedgerFixtureFor, "postgres": postgresLedgerFixtureFor}
@@ -204,6 +209,116 @@ func TestSelectAcceptsCompleteCoverage(t *testing.T) {
 			publishHours(t, f, "c", origin, origin+1)
 			requireSpans(t, f, "", 0, origin+9, fmt.Sprintf("a5-6 a6-7 c%d-%d", origin, origin+1))
 			requireSpans(t, f, "c", 0, origin, "")
+		})
+	}
+}
+
+// Every selection returns the windows of each source that overlap it, in the
+// order of the contract, with their packs. The names of the sources sort
+// differently in most collations of a database.
+func TestSelectionsOfManySources(t *testing.T) {
+	c := hourContract()
+	c.Sources = nil
+	for _, id := range []string{"B", "a", "a.0000", "a.0001", "a_1", "b", "Z"} {
+		c.Sources = append(c.Sources, Source{ID: id, Fingerprint: pack.Sum([]byte(id))})
+	}
+	c.Tenants = []string{"1:2", "3:4"}
+	order := canonicalContract(c).Sources
+	for backend, fixture := range coverageFixtures {
+		t.Run(backend, func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(7, 7))
+			f := fixture(t, c)
+			ends := map[string]int64{}
+			published := map[string]Publication{}
+			generation := uint64(0)
+			for range 60 {
+				tenant, source := c.Tenants[rng.IntN(2)], order[rng.IntN(len(order)-1)].ID // The last one stays empty.
+				ends[tenant+source]++
+				hour := ends[tenant+source]
+				p := hourPublication(tenant, source, hour, rng.IntN(3))
+				recordPublication(t, f.repo, p)
+				var err error
+				if generation, err = f.publish(generation, p); err != nil {
+					t.Fatal(err)
+				}
+				published[fmt.Sprint(tenant, source, " ", hour)] = p
+			}
+			for range 200 {
+				from := rng.Int64N(14)
+				sel := Selection{Tenant: c.Tenants[rng.IntN(2)], Start: from*hourMS + rng.Int64N(2)*1000, End: (from+1+rng.Int64N(6))*hourMS + rng.Int64N(2)}
+				if rng.IntN(4) == 0 {
+					sel.SourceID = order[rng.IntN(len(order))].ID
+				}
+				var want []Publication
+				packs := 0
+				for _, source := range order {
+					for hour := int64(1); hour <= ends[sel.Tenant+source.ID] && (sel.SourceID == "" || sel.SourceID == source.ID); hour++ {
+						if p := published[fmt.Sprint(sel.Tenant, source.ID, " ", hour)]; p.Start < sel.End && p.End > sel.Start {
+							want = append(want, p)
+							packs += len(p.Packs)
+						}
+					}
+				}
+				plan, err := f.repo.Select(t.Context(), sel)
+				if err != nil || len(plan.Windows) != len(want) {
+					t.Fatalf("%+v: %d windows, want %d: %v", sel, len(plan.Windows), len(want), err)
+				}
+				for i, p := range want {
+					if got := plan.Windows[i]; got.SourceID != p.SourceID || got.Start != p.Start || !slices.Equal(got.Packs, p.Packs) {
+						t.Fatalf("%+v: window %d is %+v, want %+v", sel, i, got, p)
+					}
+				}
+				// Each limit is exact over all sources together.
+				if len(want) > 1 {
+					sel.MaxWindows = len(want)
+					if _, err := f.repo.Select(t.Context(), sel); err != nil {
+						t.Fatal(err)
+					}
+					sel.MaxWindows--
+					if plan, err := f.repo.Select(t.Context(), sel); querylimit.Reason(err) != querylimit.CatalogPlan || len(plan.Windows) != 0 {
+						t.Fatalf("a window above the limit: %+v %v", plan, err)
+					}
+					sel.MaxWindows = 0
+				}
+				if packs > 1 {
+					sel.MaxPacks = packs - 1
+					if plan, err := f.repo.Select(t.Context(), sel); querylimit.Reason(err) != querylimit.CatalogPlan || len(plan.Windows) != 0 {
+						t.Fatalf("a pack above the limit: %+v %v", plan, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkSelectOfShards measures plans over a source with 256 shards.
+func BenchmarkSelectOfShards(b *testing.B) {
+	c := shardedContract(b, balancedTree(0, 256))
+	const hours = 8
+	c.CoverageStart, c.WindowMS, c.LatenessMS, c.AgeMS = hourMS, hourMS, 1, 2*hourMS
+	s, err := CreateSQLite(b.Context(), b.TempDir(), "bench", c, BlobLocator{Type: "s3", Bucket: "test"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	generation := uint64(0)
+	for _, source := range c.Sources {
+		for hour := int64(1); hour <= hours; hour++ {
+			p := hourPublication("1:2", source.ID, hour, 1)
+			recordPublication(b, s, p)
+			if generation, err = s.PublishWindow(b.Context(), generation, p); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	for name, start := range map[string]int64{"windows": hours, "behind-coverage": hours + 1} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				plan, err := s.Select(b.Context(), Selection{Tenant: "1:2", Start: start * hourMS, End: (start + 1) * hourMS})
+				if err != nil || (len(plan.Windows) > 0) != (start == hours) {
+					b.Fatal(len(plan.Windows), err)
+				}
+			}
 		})
 	}
 }

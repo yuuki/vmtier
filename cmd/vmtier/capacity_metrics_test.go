@@ -186,6 +186,7 @@ func TestPostgresCapacityMetricsOmitOnlyLocalFiles(t *testing.T) {
 		"vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"data\"} 0\n",
 		"vmtier_stream_committed_object_bytes{tenant=\"1:2\",source=\"hot\",kind=\"index\"} 0\n",
 		"vmtier_stream_windows{tenant=\"1:2\",source=\"hot\"} 0\n", "vmtier_stream_packs{tenant=\"1:2\",source=\"hot\"} 0\n",
+		"vmtier_stream_last_window_packs{tenant=\"1:2\",source=\"hot\"} 0\n",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("missing %q in %s", want, output)

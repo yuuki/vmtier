@@ -19,7 +19,7 @@ func (p *Postgres) Capacity(ctx context.Context) (Capacity, error) {
 	if err != nil {
 		return Capacity{}, err
 	}
-	totals, err := readStreamTotals(ctx, tx, p.table("coverage"))
+	totals, err := readStreamTotals(ctx, tx, p.table("coverage"), p.table("windows"))
 	if err != nil {
 		return Capacity{}, err
 	}
