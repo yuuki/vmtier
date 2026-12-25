@@ -527,54 +527,35 @@ func (p *Postgres) Select(ctx context.Context, sel Selection) (QueryPlan, error)
 		return out, err
 	}
 	plan := newPlanReader(tx, sel, state)
-	out, err = plan.build(ctx, p.selectWindows, p.loadPacks, true)
+	out, err = plan.build(ctx, p.selectWindows, p.selectPacks, true)
 	if err != nil {
 		return out, err
 	}
 	return out, tx.Commit()
 }
 
-// selectWindows adds the stored windows of one source that overlap
-// [selStart, upper+1) to the plan, with their publication digests. Because
-// spans are contiguous and non-overlapping, at most one span with
-// start_ms <= selStart can straddle selStart; one index seek finds its
-// start_ms without scanning earlier history.
-func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, sourceID string, selStart, upper int64) error {
-	lower := selStart
-	var prev int64
-	err := plan.tx.QueryRowContext(ctx, `SELECT start_ms FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms<=$3 ORDER BY start_ms DESC LIMIT 1`, plan.sel.Tenant, sourceID, selStart).Scan(&prev)
-	if err == nil {
-		lower = prev
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count,digest FROM `+p.table("windows")+` WHERE tenant=$1 AND source_id=$2 AND start_ms>=$3 AND start_ms<=$4 AND end_ms>$5 ORDER BY start_ms LIMIT $6`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		v := plan.newWindow(sourceID)
-		var generation int64
-		if err := rows.Scan(&v.id, &v.window.Start, &v.window.End, &generation, &v.count, &v.digest); err != nil {
-			return err
-		}
-		if !validHash(v.digest) {
-			return errors.New("invalid stored window")
-		}
-		if err := plan.addWindow(v, generation); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+// postgresWindowQuery is sqliteWindowQuery with the same arguments. It is one
+// statement, so that the number of round trips does not depend on the number of
+// shards. The planner can expect wrong numbers of rows, above all after streams
+// were added, and then read the whole history for each stream:
+//   - OFFSET 0 and the LIMIT in the lateral query, which the outer one makes
+//     redundant, keep it from other join orders.
+//   - A stream that starts after $2 has no earlier window to look for.
+//   - end_ms+0 keeps it from the index windows_end, which has all sources.
+const postgresWindowQuery = `SELECT w.id,c.source_id,w.start_ms,w.end_ms,w.generation,w.pack_count,w.digest
+ FROM %[1]s c
+ CROSS JOIN LATERAL (SELECT COALESCE(CASE WHEN c.start_ms<=$2 THEN (SELECT MAX(p.start_ms) FROM %[2]s p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=$2) END,$2) AS lower OFFSET 0) b
+ CROSS JOIN LATERAL (SELECT id,start_ms,end_ms,generation,pack_count,digest FROM %[2]s
+  WHERE tenant=c.tenant AND source_id=c.source_id AND start_ms>=b.lower AND start_ms<=$3 AND end_ms+0>$2 ORDER BY start_ms LIMIT $5) w
+ WHERE c.tenant=$1 AND c.end_ms>$2 AND ($4='' OR c.source_id=$4)
+ LIMIT $5`
+
+func (p *Postgres) selectWindows(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error) {
+	return plan.tx.QueryContext(ctx, fmt.Sprintf(postgresWindowQuery, p.table("coverage"), p.table("windows")), plan.sel.Tenant, selStart, upper, plan.sel.SourceID, plan.windowLimit())
 }
 
-// loadPacks reads the pack references of a selected window in ordinal order.
-func (p *Postgres) loadPacks(ctx context.Context, plan *planReader, v *selectedWindow) error {
-	rows, err := plan.tx.QueryContext(ctx, `SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM `+p.table("packs")+` WHERE window_id=$1 ORDER BY ordinal LIMIT $2`, v.id, v.count+1)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	return plan.readPacks(rows, v)
+// selectPacks reads the pack references of the selected windows. It reads one row
+// more than they have, so that a surplus one is detected.
+func (p *Postgres) selectPacks(ctx context.Context, plan *planReader) (*sql.Rows, error) {
+	return plan.tx.QueryContext(ctx, `SELECT window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM `+p.table("packs")+` WHERE window_id=ANY($1) ORDER BY window_id,ordinal LIMIT $2`, pq.Array(plan.windowIDs()), plan.packCount+1)
 }

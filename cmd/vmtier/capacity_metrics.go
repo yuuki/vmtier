@@ -144,8 +144,8 @@ func writeRepositoryCapacityMetrics(ctx context.Context, w io.Writer, repo catal
 	// Label values come only from the catalog's coverage rows, so the series
 	// are bounded by the contract's tenants and sources.
 	for _, s := range capacity.Streams {
-		fmt.Fprintf(w, "vmtier_stream_committed_object_bytes{tenant=%q,source=%q,kind=\"data\"} %d\nvmtier_stream_committed_object_bytes{tenant=%q,source=%q,kind=\"index\"} %d\nvmtier_stream_windows{tenant=%q,source=%q} %d\nvmtier_stream_packs{tenant=%q,source=%q} %d\n",
-			s.Tenant, s.SourceID, s.CommittedDataBytes, s.Tenant, s.SourceID, s.CommittedIndexBytes, s.Tenant, s.SourceID, s.Windows, s.Tenant, s.SourceID, s.Packs)
+		fmt.Fprintf(w, "vmtier_stream_committed_object_bytes{tenant=%q,source=%q,kind=\"data\"} %d\nvmtier_stream_committed_object_bytes{tenant=%q,source=%q,kind=\"index\"} %d\nvmtier_stream_windows{tenant=%q,source=%q} %d\nvmtier_stream_packs{tenant=%q,source=%q} %d\nvmtier_stream_last_window_packs{tenant=%q,source=%q} %d\n",
+			s.Tenant, s.SourceID, s.CommittedDataBytes, s.Tenant, s.SourceID, s.CommittedIndexBytes, s.Tenant, s.SourceID, s.Windows, s.Tenant, s.SourceID, s.Packs, s.Tenant, s.SourceID, s.LastWindowPacks)
 	}
 }
 

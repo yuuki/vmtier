@@ -28,12 +28,15 @@ type StreamCapacity struct {
 	Tenant, SourceID                        string
 	Windows, Packs                          int64
 	CommittedDataBytes, CommittedIndexBytes int64
+	// LastWindowPacks is the number of packs of the newest window, which can
+	// have at most MaxPacksPerWindow.
+	LastWindowPacks int64
 }
 
 // CapacityReader is implemented by the service backends. Each observation
 // reads the catalog in one read-only transaction that also checks its state:
-// one row per stream, never a scan of the windows or packs. It performs no
-// catalog write and no object-store operation.
+// one row and the newest window per stream, never a scan of the windows or
+// packs. It performs no catalog write and no object-store operation.
 type CapacityReader interface {
 	Capacity(ctx context.Context) (Capacity, error)
 }

@@ -402,7 +402,9 @@ type planReader struct {
 	state     Status
 	planBytes int64
 	packCount int
-	selected  []selectedWindow
+	// selected is in the order of the contract's sources, and of the start in
+	// each source, once build has checked it.
+	selected []selectedWindow
 }
 
 // selectedWindow is a stored window whose pack references are not loaded yet.
@@ -422,8 +424,8 @@ func newPlanReader(tx *sql.Tx, sel Selection, state Status) *planReader {
 // repository-supplied window and pack queries.
 func (p *planReader) build(
 	ctx context.Context,
-	selectWindows func(context.Context, *planReader, string, int64, int64) error,
-	loadPacks func(context.Context, *planReader, *selectedWindow) error,
+	selectWindows func(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error),
+	selectPacks func(ctx context.Context, plan *planReader) (*sql.Rows, error),
 	verifyDigest bool,
 ) (QueryPlan, error) {
 	out := QueryPlan{
@@ -437,27 +439,10 @@ func (p *planReader) build(
 	if p.sel.SourceID != "" && !contractHasStream(p.state.Contract, p.sel.Tenant, p.sel.SourceID) {
 		return out, errors.New("source is not configured")
 	}
-	if selStart, upper, ok := windowRange(p.sel, p.state.Contract); ok {
-		for _, source := range p.state.Contract.Sources {
-			if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
-				continue
-			}
-			first := len(p.selected)
-			if err := selectWindows(ctx, p, source.ID, selStart, upper); err != nil {
-				return out, err
-			}
-			if err := p.checkCoverage(source.ID, p.selected[first:]); err != nil {
-				return out, err
-			}
-		}
+	if err := p.load(ctx, selectWindows, selectPacks); err != nil {
+		return out, err
 	}
 	for _, v := range p.selected {
-		if err := p.reservePacks(v.count); err != nil {
-			return out, err
-		}
-		if err := loadPacks(ctx, p, &v); err != nil {
-			return out, err
-		}
 		digest, err := p.checkPacks(v)
 		if err != nil {
 			return out, err
@@ -473,14 +458,101 @@ func (p *planReader) build(
 	return out, nil
 }
 
-// windowLimit bounds a window query to one row more than the plan can still
-// hold, so that a plan over the window limit is detected.
-func (p *planReader) windowLimit() int { return p.sel.MaxWindows - len(p.selected) + 1 }
+// load reads the selected windows and then their pack references.
+func (p *planReader) load(
+	ctx context.Context,
+	selectWindows func(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error),
+	selectPacks func(ctx context.Context, plan *planReader) (*sql.Rows, error),
+) error {
+	selStart, upper, ok := windowRange(p.sel, p.state.Contract)
+	// Most queries need only samples that Hot still has.
+	if !ok || !p.anyCoverageAfter(selStart) {
+		return nil
+	}
+	rows, err := selectWindows(ctx, p, selStart, upper)
+	if err != nil {
+		return err
+	}
+	if err := p.readWindows(rows); err != nil {
+		return err
+	}
+	if err := p.checkSources(); err != nil || len(p.selected) == 0 {
+		return err
+	}
+	for _, v := range p.selected {
+		if err := p.reservePacks(v.count); err != nil {
+			return err
+		}
+	}
+	if rows, err = selectPacks(ctx, p); err != nil {
+		return err
+	}
+	return p.readPacks(rows)
+}
 
-func (p *planReader) newWindow(sourceID string) selectedWindow {
-	var v selectedWindow
-	v.window.Tenant, v.window.SourceID = p.sel.Tenant, sourceID
-	return v
+// windowLimit bounds a window query to one row more than the plan can hold, so
+// that a plan over the window limit is detected.
+func (p *planReader) windowLimit() int { return p.sel.MaxWindows + 1 }
+
+// anyCoverageAfter reports whether a selected stream has archived anything after
+// a time.
+func (p *planReader) anyCoverageAfter(ms int64) bool {
+	return slices.ContainsFunc(p.state.Coverage, func(c StreamCoverage) bool {
+		return c.Tenant == p.sel.Tenant && (p.sel.SourceID == "" || c.SourceID == p.sel.SourceID) && c.End > ms
+	})
+}
+
+// readWindows adds the rows of a window query, in any order, to the plan.
+func (p *planReader) readWindows(rows *sql.Rows) error {
+	defer rows.Close()
+	for rows.Next() {
+		var v selectedWindow
+		var generation int64
+		if err := rows.Scan(&v.id, &v.window.SourceID, &v.window.Start, &v.window.End, &generation, &v.count, &v.digest); err != nil {
+			return err
+		}
+		v.window.Tenant = p.sel.Tenant
+		if err := p.addWindow(v, generation); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// checkSources orders the selected windows and requires those of each source to
+// cover its part of the selection. The order is made here, because that of a
+// text column depends on the collation of the database.
+func (p *planReader) checkSources() error {
+	bySource := make(map[string][]selectedWindow, len(p.state.Contract.Sources))
+	for _, v := range p.selected {
+		bySource[v.window.SourceID] = append(bySource[v.window.SourceID], v)
+	}
+	ordered := make([]selectedWindow, 0, len(p.selected))
+	for _, source := range p.state.Contract.Sources {
+		if p.sel.SourceID != "" && source.ID != p.sel.SourceID {
+			continue
+		}
+		windows := bySource[source.ID]
+		slices.SortFunc(windows, func(a, b selectedWindow) int { return cmp.Compare(a.window.Start, b.window.Start) })
+		if err := p.checkCoverage(source.ID, windows); err != nil {
+			return err
+		}
+		ordered = append(ordered, windows...)
+	}
+	if len(ordered) != len(p.selected) {
+		return errors.New("stored window of an unknown source")
+	}
+	p.selected = ordered
+	return nil
+}
+
+// windowIDs returns the row IDs of the selected windows.
+func (p *planReader) windowIDs() []int64 {
+	ids := make([]int64, len(p.selected))
+	for i, v := range p.selected {
+		ids[i] = v.id
+	}
+	return ids
 }
 
 // addWindow validates a stored window or compacted span and adds it to the plan
@@ -508,17 +580,25 @@ func (p *planReader) reservePacks(count int) error {
 	return nil
 }
 
-// readPacks sets the pack references of v from rows, which must list them in
-// ordinal order, within the plan byte limit.
-func (p *planReader) readPacks(rows *sql.Rows, v *selectedWindow) error {
-	v.window.Packs = []PackRef{}
+// readPacks sets the pack references of the selected windows from rows, which
+// must list those of each window in ordinal order, within the plan byte limit.
+func (p *planReader) readPacks(rows *sql.Rows) error {
+	defer rows.Close()
+	byID := make(map[int64]*selectedWindow, len(p.selected))
+	for i := range p.selected {
+		v := &p.selected[i]
+		v.window.Packs = []PackRef{}
+		byID[v.id] = v
+	}
 	for rows.Next() {
+		var id int64
 		var ordinal int
 		var ref PackRef
-		if err := rows.Scan(&ordinal, &ref.DataKey, &ref.IndexKey, &ref.DataSHA256, &ref.IndexSHA256, &ref.DataBytes, &ref.IndexBytes); err != nil {
+		if err := rows.Scan(&id, &ordinal, &ref.DataKey, &ref.IndexKey, &ref.DataSHA256, &ref.IndexSHA256, &ref.DataBytes, &ref.IndexBytes); err != nil {
 			return err
 		}
-		if ordinal != len(v.window.Packs) || ordinal >= v.count {
+		v := byID[id]
+		if v == nil || ordinal != len(v.window.Packs) || ordinal >= v.count {
 			return errors.New("invalid stored pack order/count")
 		}
 		p.planBytes += 256 + int64(len(ref.DataKey)+len(ref.IndexKey)+len(ref.DataSHA256)+len(ref.IndexSHA256))

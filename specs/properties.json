@@ -958,7 +958,8 @@
    "code": [
     "internal/catalog/sqlite.go:Select",
     "internal/catalog/postgres.go:Select",
-    "internal/catalog/coverage.go:checkCoverage"
+    "internal/catalog/coverage.go:checkCoverage",
+    "internal/catalog/repository.go:checkSources"
    ],
    "methods": [
     "model-checking",
@@ -968,6 +969,7 @@
     "internal/catalog:TestSelectRefusesMissingWindows",
     "internal/catalog:TestSelectRefusesMissingWindowsOfOneStream",
     "internal/catalog:TestSelectAcceptsCompleteCoverage",
+    "internal/catalog:TestSelectionsOfManySources",
     "internal/cold:TestReaderRefusesMissingWindows",
     "cmd/vmtier:TestVerifyRefusesMissingWindow"
    ],

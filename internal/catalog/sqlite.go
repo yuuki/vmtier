@@ -557,51 +557,38 @@ func (s *SQLite) Select(ctx context.Context, sel Selection) (QueryPlan, error) {
 		return out, err
 	}
 	plan := newPlanReader(tx, sel, state)
-	out, err = plan.build(ctx, s.selectWindows, s.loadPacks, true)
+	out, err = plan.build(ctx, s.selectWindows, s.selectPacks, true)
 	if err != nil {
 		return out, err
 	}
 	return out, tx.Commit()
 }
 
-// selectWindows adds the stored windows of one source that overlap
-// [selStart, upper+1) to the plan, with their publication digests. Because
-// spans are contiguous and non-overlapping, at most one span with
-// start_ms <= selStart can straddle selStart; one index seek finds its
-// start_ms without scanning earlier history.
-func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, sourceID string, selStart, upper int64) error {
-	lower := selStart
-	var prev int64
-	err := plan.tx.QueryRowContext(ctx, `SELECT start_ms FROM windows WHERE tenant=? AND source_id=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 1`, plan.sel.Tenant, sourceID, selStart).Scan(&prev)
-	if err == nil {
-		lower = prev
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	rows, err := plan.tx.QueryContext(ctx, `SELECT id,start_ms,end_ms,generation,pack_count,digest FROM windows WHERE tenant=? AND source_id=? AND start_ms>=? AND start_ms<=? AND end_ms>? ORDER BY start_ms LIMIT ?`, plan.sel.Tenant, sourceID, lower, upper, selStart, plan.windowLimit())
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		v := plan.newWindow(sourceID)
-		var generation int64
-		if err := rows.Scan(&v.id, &v.window.Start, &v.window.End, &generation, &v.count, &v.digest); err != nil {
-			return err
-		}
-		if err := plan.addWindow(v, generation); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+// sqliteWindowQuery selects the stored windows of a tenant (?1) that overlap
+// [?2, ?3+1), of one source or, if ?4 is empty, of all, if the coverage of the source
+// reaches into the selection. Because the spans of a stream do not overlap, at
+// most one that starts at or before ?2 can reach into it; one index seek for each
+// stream finds its start without a scan of earlier history. SQLite keeps the order
+// of a CROSS JOIN: it reads the coverage and then seeks the windows of each stream.
+const sqliteWindowQuery = `SELECT w.id,w.source_id,w.start_ms,w.end_ms,w.generation,w.pack_count,w.digest
+ FROM coverage c CROSS JOIN windows w
+ WHERE c.tenant=?1 AND c.end_ms>?2 AND (?4='' OR c.source_id=?4)
+ AND w.tenant=c.tenant AND w.source_id=c.source_id AND w.start_ms<=?3 AND w.end_ms>?2
+ AND w.start_ms>=COALESCE((SELECT MAX(p.start_ms) FROM windows p WHERE p.tenant=c.tenant AND p.source_id=c.source_id AND p.start_ms<=?2),?2)
+ LIMIT ?5`
+
+func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, selStart, upper int64) (*sql.Rows, error) {
+	return plan.tx.QueryContext(ctx, sqliteWindowQuery, plan.sel.Tenant, selStart, upper, plan.sel.SourceID, plan.windowLimit())
 }
 
-// loadPacks reads the pack references of a selected window in ordinal order.
-func (s *SQLite) loadPacks(ctx context.Context, plan *planReader, v *selectedWindow) error {
-	rows, err := plan.tx.QueryContext(ctx, `SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id=? ORDER BY ordinal`, v.id)
+const sqlitePackQuery = `SELECT window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id IN (SELECT value FROM json_each(?1)) ORDER BY window_id,ordinal LIMIT ?2`
+
+// selectPacks reads the pack references of the selected windows. It reads one row
+// more than they have, so that a surplus one is detected.
+func (s *SQLite) selectPacks(ctx context.Context, plan *planReader) (*sql.Rows, error) {
+	ids, err := json.Marshal(plan.windowIDs())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer rows.Close()
-	return plan.readPacks(rows, v)
+	return plan.tx.QueryContext(ctx, sqlitePackQuery, string(ids), plan.packCount+1)
 }

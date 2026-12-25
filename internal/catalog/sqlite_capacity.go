@@ -24,7 +24,7 @@ func (s *SQLite) Capacity(ctx context.Context) (Capacity, error) {
 	if err != nil {
 		return Capacity{}, err
 	}
-	totals, err := readStreamTotals(ctx, tx, "coverage")
+	totals, err := readStreamTotals(ctx, tx, "coverage", "windows")
 	if err != nil {
 		return Capacity{}, err
 	}

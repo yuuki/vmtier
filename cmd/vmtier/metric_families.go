@@ -154,6 +154,7 @@ var metricFamilies = map[string]metricFamily{
 	"vmtier_stream_committed_object_bytes":       {gauge, "Byte lengths in committed pack descriptors, by tenant, source and kind."},
 	"vmtier_stream_windows":                      {gauge, "Committed windows, by tenant and source."},
 	"vmtier_stream_packs":                        {gauge, "Pack references, by tenant and source."},
+	"vmtier_stream_last_window_packs":            {gauge, "Pack references of the newest window, by tenant and source; a window has at most 1,024."},
 
 	// Garbage collection and Cold retention (orphan_gc.go).
 	"vmtier_orphan_gc_enabled":                        {gauge, "1 when garbage collection is configured, else 0."},

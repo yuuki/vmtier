@@ -188,15 +188,19 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	result["selection_limits"] = map[string]int{"max_windows": 24, "max_packs": 24, "max_plan_bytes": 32768}
 
 	// Check actual query planning, including both bounds and the tenant/source
-	// prefix. This statement mirrors Select; selection correctness above still
-	// runs through the production method rather than this diagnostic SQL.
+	// prefix, for the statements of Select.
+	explain := func(query string, args ...string) string {
+		for i, arg := range args {
+			query = strings.ReplaceAll(query, fmt.Sprintf("?%d", i+1), arg)
+		}
+		return `EXPLAIN QUERY PLAN ` + query
+	}
 	plans := map[string][]string{}
 	for name, query := range map[string]string{
-		"window_selection":          `EXPLAIN QUERY PLAN SELECT id,start_ms,end_ms,generation,pack_count FROM windows WHERE tenant='1:0' AND source_id='hot' AND start_ms>=1735689600000 AND start_ms<=1735772400000 AND end_ms>1735689600000 ORDER BY start_ms LIMIT 25`,
-		"window_selection_straddle": `EXPLAIN QUERY PLAN SELECT start_ms FROM windows WHERE tenant='1:0' AND source_id='hot' AND start_ms<=1735689600000 ORDER BY start_ms DESC LIMIT 1`,
-		"window_retirement":         `EXPLAIN QUERY PLAN SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=1735772400000 ORDER BY end_ms,start_ms,tenant,source_id LIMIT 25`,
-		"pack_selection":            `EXPLAIN QUERY PLAN SELECT ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id=1 ORDER BY ordinal`,
-		"capacity_streams":          `EXPLAIN QUERY PLAN ` + streamTotalsSQL + `coverage`,
+		"window_selection":  explain(sqliteWindowQuery, "'1:0'", "1735689600000", "1735772400000", "''", "25"),
+		"window_retirement": `EXPLAIN QUERY PLAN SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=1735772400000 ORDER BY end_ms,start_ms,tenant,source_id LIMIT 25`,
+		"pack_selection":    explain(sqlitePackQuery, "'[1,2]'", "25"),
+		"capacity_streams":  `EXPLAIN QUERY PLAN ` + streamTotalsSQL("coverage", "windows"),
 	} {
 		rows, err := s.db.QueryContext(ctx, query)
 		if err != nil {
@@ -216,17 +220,20 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if details := strings.Join(plans["window_selection"], " "); !strings.Contains(details, "SEARCH windows USING INDEX") || !strings.Contains(details, "tenant=? AND source_id=? AND start_ms>?") || strings.Contains(details, "TEMP B-TREE") {
-		t.Fatalf("window selection does not use bounded index search: %s", details)
-	}
-	if details := strings.Join(plans["window_selection_straddle"], " "); !strings.Contains(details, "SEARCH windows USING COVERING INDEX") || strings.Contains(details, "TEMP B-TREE") {
-		t.Fatalf("window straddle seek does not use covering index search: %s", details)
+	details := strings.Join(plans["window_selection"], " ")
+	for _, search := range []string{"SEARCH c USING PRIMARY KEY (tenant=?)", "SEARCH w USING INDEX", "(tenant=? AND source_id=? AND start_ms>? AND start_ms<?)", "SEARCH p USING COVERING INDEX"} {
+		if !strings.Contains(details, search) || strings.Contains(details, "SCAN") || strings.Contains(details, "TEMP B-TREE") {
+			t.Fatalf("window selection does not use a bounded index search for each source: %s", details)
+		}
 	}
 	if details := strings.Join(plans["window_retirement"], " "); !strings.Contains(details, "SEARCH windows USING COVERING INDEX windows_end") || strings.Contains(details, "TEMP B-TREE") {
 		t.Fatalf("window retirement does not use windows_end index: %s", details)
 	}
 	if details := strings.Join(plans["pack_selection"], " "); !strings.Contains(details, "SEARCH packs USING PRIMARY KEY") || strings.Contains(details, "TEMP B-TREE") {
 		t.Fatalf("pack selection does not use primary key: %s", details)
+	}
+	if details := strings.Join(plans["capacity_streams"], " "); !strings.Contains(details, "SEARCH w USING INDEX") || !strings.Contains(details, "(tenant=? AND source_id=?)") {
+		t.Fatalf("the newest window of a stream does not use an index search: %s", details)
 	}
 	result["query_plans"] = plans
 	var refusals []map[string]any

@@ -2,8 +2,8 @@
 
 ## Status
 
-Proposed, except for items 1 to 3 and the first part of item 4 (shards in the configuration and the
-contract), which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 3 and the first two parts of item 4 (shards in the configuration and the
+contract, and one selection query), which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -422,10 +422,12 @@ Without a change, a query reads the index of every pack in its range.
   narrows the check of [ADR 0037](0037-selection-requires-complete-coverage.md) to
   the shards that are read. Loading them would exceed the limit of 4,096 windows
   after 16 days with 256 shards.
-- The windows of all selected shards come from one bounded query, and a range
-  behind all coverage loads none. Today each source needs two statements: with 256
-  sources a selection took 23 ms instead of 0.3 ms on SQLite, for every query,
-  also for one that only Hot answers.
+- The windows of all selected shards come from one bounded query, their packs from
+  a second one, and a range behind all coverage loads none (implemented with item 4).
+  Before, each source needed two statements and each window one. With 256 shards a
+  selection of 257 windows takes 3 ms instead of 15 ms on SQLite, and 21 ms on
+  PostgreSQL with a delay of about 1 ms for each message. It sends 12 messages, whatever
+  the number of shards. A query that only Hot answers takes 0.5 ms instead of 10 ms on SQLite.
 
 - **Indexes of one query are read in parallel**, with a small bound below the
   requests in flight of the budget. Without this the latency of the store, not its

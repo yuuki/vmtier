@@ -59,3 +59,8 @@ run in normal service. `verify` skipped the range.
 - The check looks for missing ranges only. A row whose bounds changed without
   leaving a gap is the subject of the publication digest and of the comparison
   of each pack index with its window.
+- Since the windows of all sources come from one query ([ADR
+  0039](0039-archive-streams-with-millions-of-series.md)), a selection does not read
+  the rows of a stream whose coverage ends at or before its start, so it does not
+  report damage there. A plan above the window or pack limit is refused as such
+  before missing windows are looked for.

@@ -541,7 +541,7 @@ func testUpgradedLedger(t *testing.T, repo Repository, publish func(uint64, Publ
 func checkReleasedStreamTotals(t *testing.T, repo Repository) {
 	t.Helper()
 	got, err := repo.(CapacityReader).Capacity(context.Background())
-	want := []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20}}
+	want := []StreamCapacity{{Tenant: "1:2", SourceID: "a", Windows: 1, Packs: 1, CommittedDataBytes: 10, CommittedIndexBytes: 20, LastWindowPacks: 1}}
 	if err != nil || !reflect.DeepEqual(got.Streams, want) {
 		t.Fatalf("upgraded stream totals: %+v %v", got.Streams, err)
 	}
