@@ -156,6 +156,19 @@ A window that is built from groups of series is published only with the verified
 - Assumes: A-VM-2
 - Note: The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step. It has no loads either: it merges and splits any groups that are not verified, so it covers every choice of the code, and a merged group that is taken apart is a series of splits.
 
+### S-SHARD-1 EverySeriesInOneShard
+
+The shards of a source divide its series: each series is published only in the shard whose conditions it meets, also when the shard is divided into groups. The tree of a source with shards never changes in a catalog, and a process whose configuration has another tree, or only some shards of a source, is refused before it exports or answers a query.
+
+- Status: **checked**
+- Formal statement: `matches_partition` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Code: `Shards` (`internal/catalog/shards.go`), `validateContractShards` (`internal/catalog/shards.go`), `coversShards` (`internal/catalog/shards.go`), `ContractCovers` (`internal/catalog/streams.go`), `get` (`internal/archive/groups.go`), `expectedContract` (`internal/cold/reader.go`)
+- Checked by: `proof`, `mutation`, `unit-test`
+- Tests: `TestShardsPublishEverySeriesOnce`, `TestArchiverRefusesOtherShards`, `TestBackfillOfAShard`, `TestShardsAreTheLeavesOfTheTree`, `TestInvalidShards`, `TestContractWithShards`, `TestContractComparisonIncludesShards`, `TestSQLiteKeepsShards`, `TestSQLiteReaderRejectsChangedContractAndLocator`, `TestShardsOfASource`
+- Code mutants that a suite must detect through it: `shard-without-conditions` (shards), `shard-tree-not-compared` (shards)
+- Assumes: A-VM-2
+- Note: The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only.
+
 ### S-ARCH-1 NormalizedWindowExact
 
 The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window.

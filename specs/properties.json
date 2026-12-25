@@ -741,6 +741,49 @@
     "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step. It has no loads either: it merges and splits any groups that are not verified, so it covers every choice of the code, and a merged group that is taken apart is a series of splits."
   },
   {
+    "id": "S-SHARD-1",
+    "name": "EverySeriesInOneShard",
+    "class": "safety",
+    "statement": "The shards of a source divide its series: each series is published only in the shard whose conditions it meets, also when the shard is divided into groups. The tree of a source with shards never changes in a catalog, and a process whose configuration has another tree, or only some shards of a source, is refused before it exports or answers a query.",
+    "formal": [
+      {
+        "tool": "lean",
+        "spec": "spec/lean/VmtierGroups.lean",
+        "name": "matches_partition"
+      }
+    ],
+    "code": [
+      "internal/catalog/shards.go:Shards",
+      "internal/catalog/shards.go:validateContractShards",
+      "internal/catalog/shards.go:coversShards",
+      "internal/catalog/streams.go:ContractCovers",
+      "internal/archive/groups.go:get",
+      "internal/cold/reader.go:expectedContract"
+    ],
+    "methods": [
+      "proof",
+      "mutation",
+      "unit-test"
+    ],
+    "tests": [
+      "internal/archive:TestShardsPublishEverySeriesOnce",
+      "internal/archive:TestArchiverRefusesOtherShards",
+      "internal/archive:TestBackfillOfAShard",
+      "internal/catalog:TestShardsAreTheLeavesOfTheTree",
+      "internal/catalog:TestInvalidShards",
+      "internal/catalog:TestContractWithShards",
+      "internal/catalog:TestContractComparisonIncludesShards",
+      "internal/catalog:TestSQLiteKeepsShards",
+      "internal/cold:TestSQLiteReaderRejectsChangedContractAndLocator",
+      "internal/config:TestShardsOfASource"
+    ],
+    "assumes": [
+      "A-VM-2"
+    ],
+    "status": "checked",
+    "note": "The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only."
+  },
+  {
    "id": "S-ARCH-1",
    "name": "NormalizedWindowExact",
    "class": "safety",
