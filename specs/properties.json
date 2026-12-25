@@ -769,6 +769,7 @@
       "internal/archive:TestShardsPublishEverySeriesOnce",
       "internal/archive:TestArchiverRefusesOtherShards",
       "internal/archive:TestBackfillOfAShard",
+      "internal/archive:TestAuditFindsSeriesInAnotherShard",
       "internal/catalog:TestShardsAreTheLeavesOfTheTree",
       "internal/catalog:TestInvalidShards",
       "internal/catalog:TestContractWithShards",
