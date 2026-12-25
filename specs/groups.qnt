@@ -6,12 +6,14 @@
  *
  * ADR 0039, item 3: the groups of a window are exported and verified one after
  * the other. A group that exceeds a limit is split and its parts take its
- * place. The window is published only with the verified packs of every group.
+ * place. Small groups that are the parts of one node are merged again. The window
+ * is published only with the verified packs of every group.
  *
  * The tree is its set of leaves, and a leaf is its set of series. That the
  * leaves of a real tree divide the series, also after a split, is proved in
  * spec/lean/VmtierGroups.lean under the assumption A-VM-2. Here a split
- * takes any two nonempty parts.
+ * takes any two nonempty parts, and a merge any two groups: siblings_merge in the
+ * same file proves that the parts of a node together are the group of the node.
  *
  * A pack is the series that it holds; `id` tells packs of equal content apart.
  * An export emits packs before the group is verified, so a group can fail with
@@ -36,6 +38,8 @@ module groups {
   const SPLIT_KEEPS_BOTH: bool
   // A new attempt starts without the packs of the one before.
   const RETRY_DROPS_PACKS: bool
+  // A group is merged only while this attempt has not verified it.
+  const MERGE_NEEDS_UNVERIFIED: bool
 
   type Pack = { id: int, series: Set[int] }
 
@@ -50,6 +54,8 @@ module groups {
   var current: Set[int]
   var emitted: Set[Pack]
   var packs: int
+  // Two groups were merged.
+  var merged: bool
   // The packs of the committed window.
   var published: bool
   var window: Set[Pack]
@@ -66,6 +72,7 @@ module groups {
     current' = Set(),
     emitted' = Set(),
     packs' = 0,
+    merged' = false,
     published' = false,
     window' = Set(),
   }
@@ -75,7 +82,7 @@ module groups {
     not(published), not(building), todo.contains(g),
     building' = true, current' = g, emitted' = Set(),
     todo' = todo.exclude(Set(g)),
-    tree' = tree, kept' = kept, packs' = packs, keepWindow,
+    tree' = tree, kept' = kept, packs' = packs, merged' = merged, keepWindow,
   }
 
   // The export emits a pack with some series of the group.
@@ -84,7 +91,7 @@ module groups {
     part.size() > 0, part.subseteq(current.exclude(seriesOf(emitted))),
     packs' = packs + 1,
     emitted' = emitted.union(Set({ id: packs + 1, series: part })),
-    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, keepWindow,
+    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, merged' = merged, keepWindow,
   }
 
   // The checks against the source agree: the packs hold the whole group.
@@ -92,7 +99,7 @@ module groups {
     building, seriesOf(emitted) == current,
     kept' = kept.union(emitted),
     building' = false, current' = Set(), emitted' = Set(),
-    tree' = tree, todo' = todo, packs' = packs, keepWindow,
+    tree' = tree, todo' = todo, packs' = packs, merged' = merged, keepWindow,
   }
 
   // The group exceeds a limit, before or after it emitted packs.
@@ -106,7 +113,20 @@ module groups {
     },
     kept' = if (SPLIT_DROPS_PACKS) kept else kept.union(emitted),
     building' = false, current' = Set(), emitted' = Set(),
-    packs' = packs, keepWindow,
+    packs' = packs, merged' = merged, keepWindow,
+  }
+
+  // Two groups become one again: before their export, when the groups of this
+  // attempt prove smaller than expected, or for the next attempt or window. An
+  // attempt that has just begun has verified nothing.
+  action merge(a: Set[int], b: Set[int]): bool = all {
+    not(published), not(building), a != b,
+    tree.contains(a), tree.contains(b),
+    MERGE_NEEDS_UNVERIFIED implies (todo.contains(a) and todo.contains(b)),
+    tree' = tree.exclude(Set(a, b)).union(Set(a.union(b))),
+    todo' = todo.exclude(Set(a, b)).union(Set(a.union(b))),
+    merged' = true,
+    kept' = kept, building' = building, current' = current, emitted' = emitted, packs' = packs, keepWindow,
   }
 
   // The attempt ends with any other error or a crash; the next one starts with
@@ -117,7 +137,7 @@ module groups {
     all { tree' = leaves, todo' = leaves },
     kept' = if (RETRY_DROPS_PACKS) Set() else kept,
     building' = false, current' = Set(), emitted' = Set(),
-    packs' = packs, keepWindow,
+    packs' = packs, merged' = merged, keepWindow,
   }
 
   // The catalog transaction.
@@ -125,12 +145,12 @@ module groups {
     not(published), not(building),
     PUBLISH_NEEDS_ALL implies todo == Set(),
     published' = true, window' = kept,
-    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, emitted' = emitted, packs' = packs,
+    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, emitted' = emitted, packs' = packs, merged' = merged,
   }
 
   action done = all {
     published,
-    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, emitted' = emitted, packs' = packs, keepWindow,
+    tree' = tree, todo' = todo, kept' = kept, building' = building, current' = current, emitted' = emitted, packs' = packs, merged' = merged, keepWindow,
   }
 
   action step = any {
@@ -138,6 +158,7 @@ module groups {
     { nondet part = oneOf(SERIES.powerset()) emit(part) },
     verify,
     { nondet part = oneOf(SERIES.powerset()) split(part) },
+    { nondet a = oneOf(SERIES.powerset()) nondet b = oneOf(SERIES.powerset()) merge(a, b) },
     { nondet forget = oneOf(Set(false, true)) abandon(forget) },
     publish,
     done,
@@ -165,33 +186,40 @@ module groups {
   // Witnesses: the model reaches these states, so each is expected to fail.
   val NeverPublishedFromGroups = not(published and tree.size() == SERIES.size())
   val NeverSplitAfterUpload = not(published and packs > window.size() and tree.size() > 1)
+  val NeverPublishedAfterMerge = not(published and merged and tree.size() > 1)
 }
 
 module groups_impl {
   import groups(SERIES = 1.to(3), MAX_PACKS = 6,
-    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true).*
+    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true, MERGE_NEEDS_UNVERIFIED = true).*
 }
 
 // The window is published while a group is left.
 module groups_partial {
   import groups(SERIES = 1.to(3), MAX_PACKS = 6,
-    PUBLISH_NEEDS_ALL = false, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true).*
+    PUBLISH_NEEDS_ALL = false, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true, MERGE_NEEDS_UNVERIFIED = true).*
 }
 
 // The packs of a group that was too large are published with those of its parts.
 module groups_keep_split_packs {
   import groups(SERIES = 1.to(3), MAX_PACKS = 6,
-    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = false, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true).*
+    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = false, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true, MERGE_NEEDS_UNVERIFIED = true).*
 }
 
 // A split loses one of its parts.
 module groups_lose_part {
   import groups(SERIES = 1.to(3), MAX_PACKS = 6,
-    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = false, RETRY_DROPS_PACKS = true).*
+    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = false, RETRY_DROPS_PACKS = true, MERGE_NEEDS_UNVERIFIED = true).*
 }
 
 // A retry keeps the packs of the failed attempt.
 module groups_keep_attempt {
   import groups(SERIES = 1.to(3), MAX_PACKS = 6,
-    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = false).*
+    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = false, MERGE_NEEDS_UNVERIFIED = true).*
+}
+
+// A verified group is merged with one that is left, and exported again.
+module groups_merge_verified {
+  import groups(SERIES = 1.to(3), MAX_PACKS = 6,
+    PUBLISH_NEEDS_ALL = true, SPLIT_DROPS_PACKS = true, SPLIT_KEEPS_BOTH = true, RETRY_DROPS_PACKS = true, MERGE_NEEDS_UNVERIFIED = false).*
 }

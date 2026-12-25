@@ -209,6 +209,7 @@ Two consequences for the design:
 |---|---|
 | `partition` | For every tree and every series, exactly one group selects the series, if the source evaluates each predicate and its negation as complements. |
 | `matches_partition` | The predicates of the code are complements, so its own check puts each series into exactly one group. |
+| `siblings_merge` | The two sides of a node together select what the group of the node selects, so small groups can be merged into it. |
 | `missing_label_is_without` | With nonempty prefixes, a series without the label is on the side of the negation. |
 
 The premise of `partition` is a part of the assumption A-VM-2 about stock
