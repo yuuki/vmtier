@@ -196,6 +196,14 @@
    "verdict": "rejected",
    "detail": "archPublish ok"
   },
+  "group-raw-check-skipped": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "group-counts-skipped": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "publish-with-group-left": {
    "suite": "dst",
    "verdict": "no run kept"

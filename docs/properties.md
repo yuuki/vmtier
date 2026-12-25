@@ -151,10 +151,10 @@ A window that is built from groups of series is published only with the verified
 - Formal statement: `EverySeriesPublishedOnce` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `TreeDividesSeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint); `AttemptAccountsForEverySeries` in [`specs/groups.qnt`](../specs/groups.qnt) (quint)
 - Code: `buildVerifiedPacks` (`internal/archive/groups.go`), `splitTooLarge` (`internal/archive/groups.go`), `stageVerifiedPacks` (`internal/archive/pipeline.go`), `addSeries` (`internal/archive/pipeline.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestArchiverPublishesEveryGroup`, `TestWindowIsBuiltFromGroupsOfSeries`, `TestPacksOfASplitGroupAreNotKept`, `TestSeriesOutsideItsGroupFailsTheWindow`, `TestFailedAttemptKeepsItsGroups`, `TestDivideRandomValues`
-- Code mutants that a suite must detect through it: `publish-with-group-left` (groups), `split-loses-part` (groups), `split-keeps-packs` (groups)
+- Tests: `TestArchiverPublishesEveryGroup`, `TestWindowIsBuiltFromGroupsOfSeries`, `TestPacksOfASplitGroupAreNotKept`, `TestSeriesOutsideItsGroupFailsTheWindow`, `TestEachGroupIsVerified`, `TestSplitOfMoreValuesThanTheSourceLists`, `TestFailedAttemptKeepsItsGroups`, `TestDivideRandomValues`
+- Code mutants that a suite must detect through it: `publish-with-group-left` (groups), `split-loses-part` (groups), `split-keeps-packs` (groups), `group-raw-check-skipped` (groups), `group-counts-skipped` (groups)
 - Assumes: A-VM-2
-- Note: The model takes the split into two parts as given; S-GROUP-1 proves it for the trees of the code.
+- Note: The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step.
 
 ### S-ARCH-1 NormalizedWindowExact
 

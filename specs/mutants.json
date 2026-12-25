@@ -41,10 +41,10 @@
     },
     "groups": {
       "package": "./internal/archive",
-      "run": "^TestArchiverPublishesEveryGroup$",
+      "run": "^(TestArchiverPublishesEveryGroup|TestEachGroupIsVerified)$",
       "env": {},
       "when": "expected",
-      "what": "one window of five series that a source lets the archiver verify only one at a time; the simulations have one series for each window and never split. It runs only on the mutants that expect a detection of it"
+      "what": "one window of five series that a source lets the archiver verify only one at a time, and divided windows with a wrong value, a wrong count or a missing series; the simulations have one series for each window and never split. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -1004,6 +1004,36 @@
         {
           "find": "begin: func() { staged = nil },",
           "replace": "begin: func() {},"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "group-raw-check-skipped",
+      "class": "a verification step is left out",
+      "description": "The raw comparison is left out for a group of a divided window.",
+      "file": "internal/archive/archive.go",
+      "edits": [
+        {
+          "find": "\texpr := fmt.Sprintf(`{%s}[%dms]`, g.Selector(), end-start)\n",
+          "replace": "\tif len(g) > 0 {\n\t\treturn nil\n\t}\n\texpr := fmt.Sprintf(`{%s}[%dms]`, g.Selector(), end-start)\n"
+        }
+      ],
+      "expect": {
+        "groups": "S-GROUP-2"
+      }
+    },
+    {
+      "id": "group-counts-skipped",
+      "class": "a verification step is left out",
+      "description": "The sample counts are not compared for a group of a divided window.",
+      "file": "internal/archive/archive.go",
+      "edits": [
+        {
+          "find": "\t\tgot, err := queryCounts(ctx, c, s, t, g, start, end, mode)\n",
+          "replace": "\t\tif len(g) > 0 {\n\t\t\tbreak\n\t\t}\n\t\tgot, err := queryCounts(ctx, c, s, t, g, start, end, mode)\n"
         }
       ],
       "expect": {

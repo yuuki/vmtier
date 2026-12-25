@@ -709,6 +709,8 @@
       "internal/archive:TestWindowIsBuiltFromGroupsOfSeries",
       "internal/archive:TestPacksOfASplitGroupAreNotKept",
       "internal/archive:TestSeriesOutsideItsGroupFailsTheWindow",
+      "internal/archive:TestEachGroupIsVerified",
+      "internal/archive:TestSplitOfMoreValuesThanTheSourceLists",
       "internal/archive:TestFailedAttemptKeepsItsGroups",
       "internal/archive:TestDivideRandomValues"
     ],
@@ -716,7 +718,7 @@
       "A-VM-2"
     ],
     "status": "checked",
-    "note": "The model takes the split into two parts as given; S-GROUP-1 proves it for the trees of the code."
+    "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step."
   },
   {
    "id": "S-ARCH-1",
