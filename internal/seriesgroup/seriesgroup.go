@@ -74,9 +74,12 @@ type Group []Condition
 // A nil tree has one leaf, the empty group. It fails if a node is not valid, if
 // the tree has more than MaxGroups leaves, or if the selector of a leaf exceeds
 // MaxSelectorBytes.
-func (n *Node) Groups() ([]Group, error) {
+func (n *Node) Groups() ([]Group, error) { return n.GroupsWithin(MaxSelectorBytes) }
+
+// GroupsWithin is Groups with a smaller limit for the selector of a leaf.
+func (n *Node) GroupsWithin(maxSelectorBytes int) ([]Group, error) {
 	var groups []Group
-	if err := n.appendGroups(nil, len(Group(nil).Selector()), &groups); err != nil {
+	if err := n.appendGroups(nil, len(Group(nil).Selector()), min(maxSelectorBytes, MaxSelectorBytes), &groups); err != nil {
 		return nil, err
 	}
 	return groups, nil
@@ -86,7 +89,7 @@ func (n *Node) Groups() ([]Group, error) {
 // tree n: the leaves of n, each with the conditions of g. It fails like Groups.
 func (g Group) Divide(n *Node) ([]Group, error) {
 	var groups []Group
-	if err := n.appendGroups(slices.Clip(g), len(g.Selector()), &groups); err != nil {
+	if err := n.appendGroups(slices.Clip(g), len(g.Selector()), MaxSelectorBytes, &groups); err != nil {
 		return nil, err
 	}
 	return groups, nil
@@ -107,10 +110,10 @@ func Merge(a, b Group) (Group, bool) {
 	return slices.Clone(a[:n]), true
 }
 
-func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
+func (n *Node) appendGroups(path Group, selectorBytes, maxBytes int, out *[]Group) error {
 	// Every node has a leaf below it, so this also bounds the depth.
-	if selectorBytes > MaxSelectorBytes {
-		return fmt.Errorf("the selector of a series group exceeds %d bytes", MaxSelectorBytes)
+	if selectorBytes > maxBytes {
+		return fmt.Errorf("the selector of a series group exceeds %d bytes", maxBytes)
 	}
 	if n == nil {
 		if len(*out) == MaxGroups {
@@ -128,7 +131,7 @@ func (n *Node) appendGroups(path Group, selectorBytes int, out *[]Group) error {
 		negated bool
 	}{{n.With, false}, {n.Without, true}} {
 		c := Condition{Label: n.Label, Prefixes: prefixes, Negated: child.negated}
-		if err := child.node.appendGroups(append(path, c), selectorBytes+2*len(c.filter()), out); err != nil {
+		if err := child.node.appendGroups(append(path, c), selectorBytes+2*len(c.filter()), maxBytes, out); err != nil {
 			return err
 		}
 	}

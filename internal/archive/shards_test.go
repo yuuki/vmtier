@@ -55,6 +55,9 @@ func TestShardsPublishEverySeriesOnce(t *testing.T) {
 	if err != nil || len(plan.Windows) != 4 || plan.CoverageEnd != groupEnd {
 		t.Fatalf("%+v: %v", plan, err)
 	}
+	if status, err := a.Catalog.Status(ctx); err != nil || !catalog.EqualContract(status.Contract, archiveContract(cfg)) || len(status.Contract.ShardedSources) != 1 {
+		t.Fatalf("the contract does not declare the shards: %+v %v", status.Contract, err)
+	}
 	shards := map[string]seriesgroup.Group{}
 	for _, s := range cfg.Sources {
 		shards[s.ID] = s.Shard
@@ -95,7 +98,11 @@ func TestArchiverRefusesOtherShards(t *testing.T) {
 	a, _ := newSQLiteArchiver(t, cfg)
 	whole := cfg
 	whole.Sources, whole.ShardedSources = []Source{{ID: "hot", URL: "http://source.invalid"}}, nil
+	some, undeclared := cfg, cfg
+	some.Sources = cfg.Sources[:1]
+	undeclared.Sources, undeclared.ShardedSources = cfg.Sources[:1], nil
 	for name, other := range map[string]Config{
+		"some of the shards": some, "an undeclared shard": undeclared,
 		"another tree":   shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"b"}}),
 		"without shards": whole,
 	} {
@@ -119,6 +126,9 @@ func TestCommandsThatRefuseShards(t *testing.T) {
 	if err := cfg.ReadOverlap(context.Background(), cfg.Tenants[0], "hot.0000", groupStart, groupEnd, nil); !errors.Is(err, errShardedHistory) {
 		t.Errorf("overlap: %v", err)
 	}
+	if err := checkHistoryContract(archiveContract(cfg), cfg, cfg); !errors.Is(err, errShardedHistory) {
+		t.Errorf("import: %v", err)
+	}
 }
 
 // A backfill of a shard adds the series of that shard alone.
@@ -135,6 +145,68 @@ func TestBackfillOfAShard(t *testing.T) {
 	b := &Backfiller{Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: cfg.Tenants[0], SourceID: "hot.0001", Start: groupStart, End: groupEnd, now: func() time.Time { return now }}
 	if result, err := b.Run(ctx); err != nil || result.AddedSeries != 2 {
 		t.Fatalf("%s%+v: %v", shardProperty, result, err)
+	}
+}
+
+// hangingSource does not answer the requests to one host.
+type hangingSource struct {
+	*groupSource
+	hangs    map[string]bool
+	requests map[string]int
+}
+
+func (s *hangingSource) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.requests[r.URL.Host]++
+	if s.hangs[r.URL.Host] {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	return s.groupSource.RoundTrip(r)
+}
+
+// Shards that wait for one source delay the other sources by a few timeouts, not
+// by one for each shard, and each of them has its turn.
+func TestStalledShardsDoNotDelayOtherSources(t *testing.T) {
+	series := &groupSource{series: namedSeries("a", "b", "c", "d", "e", "f", "g", "h"), samples: 10}
+	source := &hangingSource{series, map[string]bool{"source.invalid": true}, map[string]int{}}
+	var tree *seriesgroup.Node
+	for _, name := range []string{"g", "f", "e", "d", "c", "b", "a"} {
+		tree = &seriesgroup.Node{Label: "__name__", Prefixes: []string{name}, Without: tree}
+	}
+	cfg := shardedConfig(t, series, tree)
+	cfg.HTTPClient = &http.Client{Transport: source}
+	cfg.Sources = append(cfg.Sources, Source{ID: "zz", URL: "http://healthy.invalid"})
+	a, _ := newSQLiteArchiver(t, cfg)
+	a.WindowTimeout, a.RetryInterval = 50*time.Millisecond, time.Millisecond
+	tried := map[string]int{}
+	a.OnWindowFailure = func(_, source string, _ error) { tried[source]++ }
+	now := time.UnixMilli(groupEnd).Add(cfg.Age)
+	for pass := 1; pass <= 3; pass++ {
+		result, err := a.RunPass(t.Context(), now.Add(time.Duration(pass)*time.Second))
+		if err == nil || result.CommittedWindows != map[int]int{1: 1}[pass] {
+			t.Fatalf("pass %d: %+v %v", pass, result, err)
+		}
+		if n := source.requests["source.invalid"]; n != pass*maxStalls {
+			t.Fatalf("pass %d: %d requests to the hanging source", pass, n)
+		}
+	}
+	if len(tried) != 8 {
+		t.Fatalf("the stalled shards did not take turns: %v", tried)
+	}
+	source.hangs = nil
+	if result, err := a.RunPass(t.Context(), now.Add(time.Minute)); err != nil || result.CommittedWindows != 8 {
+		t.Fatalf("after the recovery: %+v %v", result, err)
+	}
+}
+
+func TestErrorOfAPassWithManyFailures(t *testing.T) {
+	var failures []error
+	for i := range 1000 {
+		failures = append(failures, fmt.Errorf("stream %d", i))
+	}
+	err := joinFailures(append(failures, catalog.ErrLeaseLost))
+	if !errors.Is(err, catalog.ErrLeaseLost) || !strings.Contains(err.Error(), "990 more streams failed") || strings.Count(err.Error(), "\n") != 11 {
+		t.Fatal(err)
 	}
 }
 

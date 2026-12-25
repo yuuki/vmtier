@@ -547,6 +547,25 @@ func (c *Config) expandSources() error {
 // ArchiveSources returns the sources of the catalog: a shard is one of its own.
 func (c *Config) ArchiveSources() []archive.Source { return slices.Clone(c.archiveSources) }
 
+// SelectSource returns the source that a -source flag selects. Without the flag
+// it is the only source, or empty.
+func (c *Config) SelectSource(id string) (string, error) {
+	if id == "" && len(c.archiveSources) == 1 {
+		return c.archiveSources[0].ID, nil
+	}
+	for _, s := range c.shardedSources {
+		if s.ID != id {
+			continue
+		}
+		shards, err := s.Shards()
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("source %s has the shards %s to %s; select one of them", id, shards[0].ID, shards[len(shards)-1].ID)
+	}
+	return id, nil
+}
+
 // isHTTPBaseURL reports whether u is an HTTP(S) URL with a host and without
 // credentials, query or fragment.
 func isHTTPBaseURL(u *url.URL) bool {

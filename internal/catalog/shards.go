@@ -47,7 +47,7 @@ func (s ShardedSource) Shards() ([]Shard, error) {
 	if !validID(s.ID) || !validHash(s.URLFingerprint) {
 		return nil, errors.New("invalid ID or URL fingerprint of a sharded source")
 	}
-	groups, err := s.Tree.Groups()
+	groups, err := s.Tree.GroupsWithin(maxShardSelectorBytes)
 	if err != nil {
 		return nil, fmt.Errorf("shards of source %s: %w", s.ID, err)
 	}
@@ -61,14 +61,12 @@ func (s ShardedSource) Shards() ([]Shard, error) {
 	sum := pack.Sum(tree)
 	shards := make([]Shard, len(groups))
 	for i, group := range groups {
-		if n := len(group.Selector()); n > maxShardSelectorBytes {
-			return nil, fmt.Errorf("the selector of shard %d of source %s has %d bytes; the limit is %d", i, s.ID, n, maxShardSelectorBytes)
-		}
-		id := fmt.Sprintf("%s.%04d", s.ID, i)
-		shards[i] = Shard{Source{ID: id, Fingerprint: pack.Sum(fmt.Appendf(nil, "shard %d of %d of %s", i, len(groups), sum))}, group}
+		shards[i] = Shard{Source{ID: s.shardID(i), Fingerprint: pack.Sum(fmt.Appendf(nil, "shard %d of %d of %s", i, len(groups), sum))}, group}
 	}
 	return shards, nil
 }
+
+func (s ShardedSource) shardID(i int) string { return fmt.Sprintf("%s.%04d", s.ID, i) }
 
 // validateContractShards requires that the sources of a contract include
 // exactly the shards of each sharded source, and that no source has the series
@@ -140,12 +138,32 @@ func cloneContract(c Contract) Contract {
 }
 
 // coversShards reports whether every sharded source of configured is in stored
-// with the same tree.
+// with the same tree, and whether configured has all shards of a source or none.
+// It is part of every query, so it does not derive the shards again.
 func coversShards(stored, configured Contract) bool {
+	ids := make(map[string]bool, len(configured.Sources))
+	for _, s := range configured.Sources {
+		ids[s.ID] = true
+	}
 	for _, want := range configured.ShardedSources {
 		if !slices.ContainsFunc(stored.ShardedSources, func(s ShardedSource) bool { return reflect.DeepEqual(s, want) }) {
 			return false
 		}
 	}
+	for _, s := range stored.ShardedSources {
+		declared := slices.ContainsFunc(configured.ShardedSources, func(c ShardedSource) bool { return c.ID == s.ID })
+		for i := range leaves(s.Tree) {
+			if ids[s.shardID(i)] != declared {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+func leaves(n *seriesgroup.Node) int {
+	if n == nil {
+		return 1
+	}
+	return leaves(n.With) + leaves(n.Without)
 }

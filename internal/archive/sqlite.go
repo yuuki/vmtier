@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
+	"slices"
 	"sort"
 	"time"
 
@@ -35,6 +37,9 @@ type Archiver struct {
 	// needed several exports.
 	costlyFailures map[string]int
 	groups         GroupHints
+	// stalled has the time of the last timeout of each shard since its last
+	// success. The next pass begins with the other shards.
+	stalled map[string]time.Time
 }
 
 // RunPass archives at most one oldest eligible window per tenant/source. A failed
@@ -69,19 +74,19 @@ func (a *Archiver) RunPass(ctx context.Context, now time.Time) (*Result, error) 
 		return out, nil
 	}
 	pass := a.newArchivePass(cfg, state.Generation, eligibleEnd, clock, out)
-	for _, stream := range oldestStreamsFirst(state.Coverage) {
+	for _, stream := range stalledStreamsLast(oldestStreamsFirst(state.Coverage), a.stalled) {
 		if err := ctx.Err(); err != nil {
-			return out, errors.Join(append(pass.failures, err)...)
+			return out, joinFailures(append(pass.failures, err))
 		}
 		stop, err := pass.runStream(ctx, stream)
 		if err != nil {
-			return out, errors.Join(append(pass.failures, err)...)
+			return out, joinFailures(append(pass.failures, err))
 		}
 		if stop {
 			break
 		}
 	}
-	return out, errors.Join(pass.failures...)
+	return out, joinFailures(pass.failures)
 }
 
 type archivePass struct {
@@ -98,7 +103,15 @@ type archivePass struct {
 	clock         func() time.Time
 	out           *Result
 	failures      []error
+	// stalls counts, for each URL, the shards that failed one after another
+	// because the source did not answer.
+	stalls map[string]int
 }
+
+// maxStalls is the number of shards of a source that may fail one after another
+// in a pass because it does not answer. The shards share a URL, so the others
+// would only delay the healthy sources, each by the whole timeout.
+const maxStalls = 3
 
 func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int64, clock func() time.Time, out *Result) *archivePass {
 	retryInterval := a.RetryInterval
@@ -110,7 +123,7 @@ func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int
 		windowTimeout = 2 * time.Minute
 	}
 	if a.retryAfter == nil {
-		a.retryAfter, a.costlyFailures = map[string]time.Time{}, map[string]int{}
+		a.retryAfter, a.costlyFailures, a.stalled = map[string]time.Time{}, map[string]int{}, map[string]time.Time{}
 	}
 	sources := make(map[string]Source, len(cfg.Sources))
 	for _, source := range cfg.Sources {
@@ -123,7 +136,7 @@ func (a *Archiver) newArchivePass(cfg Config, generation uint64, eligibleEnd int
 	return &archivePass{
 		archiver: a, cfg: cfg, retryInterval: retryInterval, windowTimeout: windowTimeout,
 		sources: sources, tenants: tenants, eligibleEnd: eligibleEnd,
-		generation: generation, clock: clock, out: out,
+		generation: generation, clock: clock, out: out, stalls: map[string]int{},
 	}
 }
 
@@ -152,7 +165,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 		return false, nil
 	}
 	key := stream.Tenant + "\x00" + stream.SourceID
-	if stream.End >= p.eligibleEnd || p.clock().Before(p.archiver.retryAfter[key]) {
+	if stream.End >= p.eligibleEnd || p.clock().Before(p.archiver.retryAfter[key]) || p.stalls[source.URL] >= maxStalls {
 		return false, nil
 	}
 	if p.reloadNeeded {
@@ -188,6 +201,8 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 		p.generation = next
 		delete(p.archiver.retryAfter, key)
 		delete(p.archiver.costlyFailures, key)
+		delete(p.archiver.stalled, key)
+		delete(p.stalls, source.URL)
 		p.out.CommittedWindows += result.CommittedWindows
 		p.out.Entries += result.Entries
 		p.out.Samples += result.Samples
@@ -200,6 +215,7 @@ func (p *archivePass) runStream(ctx context.Context, stream catalog.StreamCovera
 	}
 	if err != nil {
 		p.recordFailure(stream, key, start, end, result.exports, err)
+		p.recordStall(source, key, err)
 		p.reloadNeeded = true
 		return errors.Is(err, catalog.ErrLeaseLost), nil
 	}
@@ -235,6 +251,41 @@ func (p *archivePass) recordFailure(stream catalog.StreamCoverage, key string, s
 	p.archiver.retryAfter[key] = p.clock().Add(p.retryDelay(key, exports))
 	p.failures = append(p.failures, fmt.Errorf("archive tenant %s source %s window [%d,%d): %w", stream.Tenant, stream.SourceID, start, end, err))
 	slog.Error("archive stream failed", "tenant", stream.Tenant, "source", stream.SourceID, "start_ms", start, "end_ms", end, "error", err)
+}
+
+// recordStall counts a shard whose source did not answer in time or at all. A
+// source without shards is one stream for each tenant and is not limited.
+func (p *archivePass) recordStall(source Source, key string, err error) {
+	var network net.Error
+	if len(source.Shard) == 0 || !errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &network) {
+		return
+	}
+	p.archiver.stalled[key] = p.clock()
+	p.stalls[source.URL]++
+	if p.stalls[source.URL] == maxStalls {
+		slog.Warn("the source of several shards does not answer; its other shards wait for the next pass", "source", source.ID, "failed_shards", maxStalls)
+	}
+}
+
+// stalledStreamsLast moves the streams that stalled behind the others, the one
+// that was tried last to the end, so that shards which always time out do not
+// keep the others from their turn.
+func stalledStreamsLast(streams []catalog.StreamCoverage, stalled map[string]time.Time) []catalog.StreamCoverage {
+	slices.SortStableFunc(streams, func(a, b catalog.StreamCoverage) int {
+		return stalled[a.Tenant+"\x00"+a.SourceID].Compare(stalled[b.Tenant+"\x00"+b.SourceID])
+	})
+	return streams
+}
+
+// joinFailures joins the errors of a pass. Each failed stream has a log line of
+// its own, so that only the first ones and the last one, which can be the reason
+// for the end of the pass, are kept of many.
+func joinFailures(failures []error) error {
+	const kept = 10
+	if n := len(failures) - kept - 1; n > 0 {
+		failures = append(slices.Clone(failures[:kept]), fmt.Errorf("%d more streams failed", n), failures[len(failures)-1])
+	}
+	return errors.Join(failures...)
 }
 
 // passConfig validates the archiver and its configuration for one pass and

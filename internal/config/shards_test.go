@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
 const shardedHot = `{"id":"hot","url":"http://localhost:8481/","shards":{"label":"__name__","prefixes":["a","b"],"with":{"label":"host","prefixes":["x"]}}}`
@@ -40,9 +41,12 @@ func TestShardsOfASource(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	reader, err := c.RepositoryReader(nil, db)
+	reader, err := c.RepositoryReader(&objectstore.Local{}, db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := reader.CatalogStatus(t.Context()); err != nil {
+		t.Fatalf("the reader refuses its own catalog: %v", err)
 	}
 	archive := c.Archive(0, 0)
 	var ids []string
@@ -57,6 +61,14 @@ func TestShardsOfASource(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"other", "hot.0000", "hot.0001", "hot.0002"}) || len(archive.ShardedSources) != 1 || len(reader.ShardedSources) != 1 {
 		t.Fatalf("sources %v", ids)
+	}
+	for id, want := range map[string]string{"": "", "other": "other", "hot.0001": "hot.0001", "unknown": "unknown"} {
+		if got, err := c.SelectSource(id); err != nil || got != want {
+			t.Errorf("source %q: %q %v", id, got, err)
+		}
+	}
+	if _, err := c.SelectSource("hot"); err == nil || !strings.Contains(err.Error(), "hot.0000 to hot.0002") {
+		t.Errorf("a source with shards: %v", err)
 	}
 	for i, labels := range []map[string]string{{"__name__": "a", "host": "x1"}, {"__name__": "b"}, {"job": "nameless"}} {
 		for j, s := range archive.Sources[1:] {

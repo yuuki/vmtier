@@ -348,7 +348,7 @@ its own ID, coverage and publications.
   tree only after it equals the tree of the stored contract.
 - A source with all its shards can be added to a catalog. The catalog refuses to add
   a second source with the URL of a sharded one, because its series would be archived
-  twice. The series of a shard may be divided further, so its own selector is
+  twice. It compares fingerprints, so it does not notice another spelling of the URL. The series of a shard may be divided further, so its own selector is
   limited to half of the bytes of a selector, 7,680. A contract with shards is
   limited to 1 MiB, the size up to which both backends read it.
 - The tree cannot change later. A shard that grows gets more groups, **up to
@@ -364,6 +364,9 @@ its own ID, coverage and publications.
   a shard has about 70 groups and takes about 7 minutes on one worker, so
   `service.archive_timeout` must be well above its default of 2 minutes
   (derived).
+- The shards of a source share its failures. After three shards in a row that time
+  out, the archiver leaves the others for the next pass, which begins with them.
+  Otherwise a source that hangs would delay the healthy ones by one timeout for each shard.
 - The audit refuses shards until it covers all shards of a source together: it
   finds series through metric names, not through the selector of a shard.
 - History import refuses shards at first, because they share one URL, and manual

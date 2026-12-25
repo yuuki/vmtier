@@ -177,13 +177,21 @@ archived as a source of its own, with its own windows and coverage:
   prefix. A new source with its shards can be [added](#add-tenants-or-sources). A
   configuration with another tree is refused.
 - The coverage of a tenant is that of its slowest shard. One archiver works on
-  the shards one after another, so a pass over many shards takes long.
+  the shards one after another, so a pass over many shards takes long. If the
+  source does not answer for three shards in a row, its other shards wait for the
+  next pass, which begins with them.
 - Prefixes are not empty, sorted, and none starts another one in the same node. The
   conditions of one shard take at most 7,680 bytes as a selector.
 - A query selects at most 4,096 windows of all shards together: 64 shards with
-  24-hour windows reach that after 64 days. Use as few shards as the packs of the
+  24-hour windows reach that after 64 days. It also reads the catalog once for each
+  shard. That is about 7 ms for 256 shards on SQLite. On PostgreSQL it takes about
+  four network round trips for each shard, more than one second for 256 shards
+  if a round trip takes 1.3 ms. The metrics grow by about 12 time series for
+  each tenant and shard. Use as few shards as the packs of the
   largest one allow, with a reserve for growth.
-- An earlier release refuses a catalog with shards. `audit` and `history import`
+- An earlier release refuses a catalog with shards, and one with more than 100
+  sources. Upgrade every process before you add them; afterwards a downgrade is
+  not possible. `audit` and `history import`
   do not support shards yet.
 
 ## Connect stock vmselect

@@ -148,6 +148,8 @@ func TestContractComparisonIncludesShards(t *testing.T) {
 	other := shardedContract(t, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"}, With: &seriesgroup.Node{Label: "host", Prefixes: []string{"y"}}})
 	undeclared := shardedContract(t, testTree())
 	undeclared.ShardedSources = nil
+	part := shardedContract(t, testTree())
+	part.Sources = part.Sources[:len(part.Sources)-1]
 	for name, tc := range map[string]struct {
 		stored, configured Contract
 		equal, covers      bool
@@ -157,6 +159,8 @@ func TestContractComparisonIncludesShards(t *testing.T) {
 		"stored without shards": {contract(), stored, false, false},
 		"added source":          {stored, contract(), false, true},
 		"shards not declared":   {undeclared, stored, false, false},
+		"undeclared shards":     {stored, undeclared, false, false},
+		"some shards":           {stored, part, false, false},
 	} {
 		if EqualContract(tc.stored, tc.configured) != tc.equal || ContractCovers(tc.stored, tc.configured) != tc.covers {
 			t.Errorf("%s: equal %v, covers %v", name, EqualContract(tc.stored, tc.configured), ContractCovers(tc.stored, tc.configured))
