@@ -2,7 +2,6 @@ package archive
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -88,8 +87,8 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 	// Describe only the packs of the attempts that the service would publish,
 	// and those of an attempt that failed the window.
 	var staged preflightPacks
-	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, packSink{
-		begin: func() { staged = preflightPacks{} },
+	joiner := &packJoiner{limits: cfg.PackLimits, next: packSink{
+		begin: func(bool) { staged = preflightPacks{} },
 		emit: func(idx *pack.Index, data []byte) error {
 			return staged.observe(idx, data, cfg.PackLimits, cfg.IndexEncoding)
 		},
@@ -98,8 +97,16 @@ func Preflight(ctx context.Context, cfg Config, now time.Time) (out *PreflightRe
 			staged = preflightPacks{}
 			return nil
 		},
-	})
+	}}
+	build, buildErr := buildVerifiedPacks(ctx, cfg, cfg.Sources[0], tenant, cfg.StartMS, cfg.EndMS, joiner.sink())
+	if buildErr != nil && joiner.held != nil {
+		buildErr = errors.Join(buildErr, joiner.next.emit(joiner.held, joiner.heldData))
+	}
 	out.addPacks(staged)
+	if joinErr := joiner.finish(); buildErr == nil {
+		buildErr = joinErr
+	}
+	out.UniqueSeries = build.series
 	out.SeriesGroups = build.groups
 	stats, samples := build.stats, build.samples
 	out.NativeInputBytes, out.NativeRecords, out.PhysicalSamples = stats.NativeInputBytes, stats.Records, stats.PhysicalSamples
@@ -155,7 +162,6 @@ func preparePreflight(ctx context.Context, cfg *Config, out *PreflightResult, no
 // preflightPacks describes the packs of one attempt of a group of series.
 type preflightPacks struct {
 	packs      []PreflightPack
-	series     map[string]bool
 	queryBytes int64
 }
 
@@ -166,23 +172,16 @@ func (r *PreflightResult) addPacks(staged preflightPacks) {
 		r.DataBytes += p.DataBytes
 		r.IndexBytes += p.IndexBytes
 	}
-	// A series is in one group only.
-	r.UniqueSeries += len(staged.series)
 	r.FullWindowQueryBytes += staged.queryBytes
 }
 
 func (s *preflightPacks) observe(idx *pack.Index, data []byte, limits pack.Limits, encoding pack.IndexEncoding) error {
-	if s.series == nil {
-		s.series = map[string]bool{}
-	}
 	encoded, _, err := pack.EncodeIndex(idx, limits, encoding)
 	if err != nil {
 		return err
 	}
 	p := PreflightPack{DataBytes: int64(len(data)), IndexBytes: int64(len(encoded)), Series: len(idx.Series)}
 	for _, series := range idx.Series {
-		key, _ := json.Marshal(series.Labels)
-		s.series[string(key)] = true
 		p.Blocks += len(series.Blocks)
 		for _, block := range series.Blocks {
 			p.PhysicalSamples += block.Rows

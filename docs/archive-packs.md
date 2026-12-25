@@ -170,8 +170,12 @@ is published by one transaction after every group is verified.
   work is divided: every series is in exactly one group whatever they are. A wrong
   count costs time, or fails the window if it leaves no way to divide a group.
 - Each group has its own export, raw comparison and sample counts, its own fallback to
-  the exported form, and at least one pack. A series that the source exports outside
-  its group fails the window.
+  the exported form. A series that the source exports outside its group fails the
+  window.
+- The last pack of a group is usually not full. After its group is verified, the
+  archiver joins it with those of the next groups, within the limits of one pack,
+  if the metric names follow each other. A divided window therefore keeps up to two
+  packs in memory, and uploads some packs only after later groups are verified.
 - The process keeps the groups of a stream for the next window and for a retry. It
   begins with the whole window again after a restart, so the first window
   repeats the exports that exceed a bound.

@@ -275,18 +275,22 @@ comparison and count checks, with the limits above applied to the group.
   holds only verified groups, and never those of two shards. Neighbors in the tree
   are not enough: the second child of a node holds all other names, so its groups
   can lie on both sides of the first child, and the name range of a shared pack
-  would then cover names that it does not hold.
+  would then cover names that it does not hold. The archiver therefore compares
+  the metric names of the packs. Only the last pack of a group is joined: the
+  others are full, and are uploaded before their group is verified, as before. The
+  name range of a shared pack can thus include the full packs of its last groups.
 - At the pack limits the target has about 1,600 packs a day instead of 18,000, a
   tenth of the objects and of the requests. With one sample each minute the limit
   of 10,000 series comes first: about 1,300 instead of 5,500, a quarter.
 - The cost is that a query of a small metric reads the index entries of its
   neighbors, up to 1.7 MB for each pack, or 4.3 MB with the smaller blocks of
-  section 7. The target size is therefore a setting, and the qualification
-  chooses it from the requests and the index bytes of real queries.
-- A group that falls back to the exported form gets packs of its own, because its
-  blocks can hold rows outside the window. A shared pack stays in memory until its
-  last group is verified and it is read back, up to two copies of 64 MiB for each
-  worker.
+  section 7. The target size is first that of the pack limits. It becomes a
+  setting if the qualification finds from the requests and the index bytes of real
+  queries that another one is better.
+- A pack with rows outside the window, as the exported form of a group can have
+  them, is not shared. The shared pack and the last pack of the group that is being
+  built stay in memory, up to 64 MiB each for each worker. A window that is not
+  divided holds no pack back.
 
 The window is still published by one catalog transaction after every group is
 verified and every object is read back. The durability contract, the ledger and

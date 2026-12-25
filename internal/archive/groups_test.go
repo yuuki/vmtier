@@ -288,7 +288,7 @@ type keptSeries struct {
 func (k *keptSeries) sink() packSink {
 	k.kept = map[string]int{}
 	return packSink{
-		begin: func() { k.staged = map[string]int{} },
+		begin: func(bool) { k.staged = map[string]int{} },
 		emit: func(idx *pack.Index, _ []byte) error {
 			k.emitted++
 			for _, s := range idx.Series {
@@ -1037,6 +1037,17 @@ func TestDivideManyNames(t *testing.T) {
 // uploaded before it was split. A failure names the property for `make
 // test-mutation`.
 func TestArchiverPublishesEveryGroup(t *testing.T) {
+	for name, tc := range map[string]struct{ maxSeries, packs int }{
+		"a pack for each group": {1, 5},
+		"shared packs":          {2, 3},
+		"one shared pack":       {10000, 1},
+	} {
+		t.Run(name, func(t *testing.T) { testArchiverPublishesEveryGroup(t, tc.maxSeries, tc.packs) })
+	}
+}
+
+func testArchiverPublishesEveryGroup(t *testing.T, maxSeries, packs int) {
+	t.Helper()
 	source := &groupSource{series: namedSeries("a", "b", "c", "d", "e"), samples: 10}
 	source.refuse = func(path string, matching int) (int, string) {
 		if path == "query" && matching > 1 {
@@ -1047,6 +1058,7 @@ func TestArchiverPublishesEveryGroup(t *testing.T) {
 	cfg := baseConfig("http://source.invalid")
 	cfg.HTTPClient = &http.Client{Transport: source}
 	cfg.Window, cfg.CoverageStart, cfg.MaxSamples = time.Hour, groupStart, 20
+	cfg.PackLimits.MaxSeries = maxSeries
 	now := time.UnixMilli(groupEnd).Add(cfg.Age)
 	a, _ := newSQLiteArchiver(t, cfg)
 	result, err := a.RunPass(context.Background(), now)
@@ -1054,7 +1066,7 @@ func TestArchiverPublishesEveryGroup(t *testing.T) {
 		t.Fatalf("%s%+v %v", groupsProperty, result, err)
 	}
 	plan, err := a.Catalog.Select(context.Background(), catalog.Selection{Tenant: cfg.Tenants[0], Start: groupStart, End: groupEnd})
-	if err != nil || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 5 {
+	if err != nil || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != packs {
 		t.Fatalf("%s%+v %v", groupsProperty, plan, err)
 	}
 	seen := map[string]int{}
@@ -1202,7 +1214,7 @@ func TestPreflightOfADividedWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	out, err := Preflight(ctx, cfg, time.UnixMilli(groupEnd).Add(cfg.Age))
-	if err != nil || !out.Verified || out.SeriesGroups != 2 || len(out.Packs) != 2 || out.UniqueSeries != 4 || out.VerifiedSamples != 40 || out.PhysicalSamples != 40 {
+	if err != nil || !out.Verified || out.SeriesGroups != 2 || len(out.Packs) != 1 || out.UniqueSeries != 4 || out.VerifiedSamples != 40 || out.PhysicalSamples != 40 {
 		t.Fatalf("%+v %v", out, err)
 	}
 	// The raw response of the largest group counts, and not their sum.
@@ -1613,4 +1625,58 @@ func TestPlanAfterAnAttempt(t *testing.T) {
 			t.Error("no guess after a complete build")
 		}
 	})
+}
+
+// Small packs of the groups share a pack in the order of the metric names. The
+// joined packs have every series of a complete window once, whatever fails and
+// is split, and the count of the packs is that of the window.
+func TestGroupsSharePacks(t *testing.T) {
+	fewer := 0
+	for seed := range uint64(60) {
+		rng := rand.New(rand.NewPCG(seed, 78))
+		source := &groupSource{series: letterNames(20 + rng.IntN(100)), samples: 2, replicas: 1}
+		if rng.IntN(3) == 0 {
+			odd := fmt.Sprintf("_%d", rng.IntN(10))
+			source.scales = func(labels map[string]string) bool { return strings.HasSuffix(labels["__name__"], odd) }
+		}
+		limit := 1 + rng.IntN(20)
+		source.refuse = func(path string, matching int) (int, string) {
+			if path == "query" && matching > limit {
+				return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 1"
+			}
+			return 0, ""
+		}
+		cfg := source.config(100000)
+		cfg.PackLimits.MaxSeries = 1 + rng.IntN(30)
+		var k keptSeries
+		joiner := &packJoiner{next: k.sink(), limits: cfg.PackLimits}
+		last := 0
+		joined := joiner.sink()
+		keep := joined.keep
+		joined.keep = func() error {
+			err := keep()
+			if n := joiner.packs(); n < last {
+				t.Fatalf("%d packs after %d", n, last)
+			}
+			last = joiner.packs()
+			return err
+		}
+		build, err := buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, groupStart, groupEnd, joined)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := joiner.finish(); err != nil {
+			t.Fatal(err)
+		}
+		k.requireEachOnce(t, source.series)
+		if joiner.packs() != last || last > build.packs || build.series != len(source.series) {
+			t.Fatalf("seed %d: %d packs of %d, %d series", seed, last, build.packs, build.series)
+		}
+		if last < build.packs {
+			fewer++
+		}
+	}
+	if fewer < 30 {
+		t.Fatalf("packs were shared in %d windows", fewer)
+	}
 }

@@ -87,7 +87,7 @@ func buildFrom(cfg Config, start, end int64, blocks []nativeBlock) (packs, expor
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{"Content-Type": {"VictoriaMetrics/native"}}}, nil
 	})}
 	_, err = buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, start, end, packSink{
-		begin: func() {},
+		begin: func(bool) {},
 		emit:  func(*pack.Index, []byte) error { packs++; return nil },
 		keep:  func() error { return nil },
 	})
