@@ -17,6 +17,7 @@ The configuration names the catalog: every command except
 | `serve -config FILE` | SQLite or PostgreSQL: scheduler, read RPC, health and metrics | [SQLite](serve.md), [PostgreSQL](postgres-catalog.md) |
 | `compact -config FILE` | SQLite (offline) or PostgreSQL (fenced lease): compact aligned published windows into wider spans | [Compaction](serve.md#window-compaction) |
 | `backfill -config FILE -start MS -end MS` | SQLite (offline) or PostgreSQL (fenced lease): add samples written to Hot after publication to published windows; optional `-tenant T -source S -dry-run` | [Manual backfill](operations.md#manual-backfill) |
+| `audit -config FILE -start MS -end MS` | SQLite (offline) or PostgreSQL (online), read-only: compare the series of published windows with those that Hot lists; optional `-tenant T -source S` | [Audit](operations.md#audit-the-series-of-published-windows) |
 | `history-overlap -config FILE -plan FILE -generation ID -tenant T -source S -start MS -end MS -closed (-save FILE \| -compare FILE)` | Compare adjacent restores or the final restore and live Hot before import | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md#compare-before-confirming-the-plan) |
 | `import-history -config FILE -plan FILE -generation ID [-check]` | Offline import into a new SQLite or PostgreSQL catalog | [Procedure](adr/0030-bootstrap-from-vmstorage-backups.md) |
 | `preflight -config FILE -start MS -end MS` | SQLite/PostgreSQL candidate policy: verify one source window without publication | [Preflight](preflight.md) |
@@ -37,7 +38,7 @@ them. `status` is cheap; `verify` reads every referenced object and fails when a
 window is missing inside the committed coverage.
 
 Stop `serve` before opening its SQLite directory with any maintenance command.
-PostgreSQL `status`, `plan` and `verify` can run online, with a reserved share of
+PostgreSQL `status`, `plan`, `audit` and `verify` can run online, with a reserved share of
 the aggregate S3 budget for verification; backups use PostgreSQL native tooling.
 `preflight` does not open a catalog.
 

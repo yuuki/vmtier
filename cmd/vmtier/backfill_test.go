@@ -52,6 +52,22 @@ func backfillSource(t *testing.T, ts int64) *httptest.Server {
 			w.Write(body)
 			return
 		}
+		// The audit reads the index statistics, and lists names and series.
+		if strings.HasSuffix(r.URL.Path, "/status/tsdb") {
+			w.Write([]byte(`{"status":"success","data":{"totalSeries":1,"labelValueCountByLabelName":[{"name":"__name__","value":1}]}}`))
+			return
+		}
+		if labels := strings.HasSuffix(r.URL.Path, "/values"); labels || strings.HasSuffix(r.URL.Path, "/series") {
+			list := []any{}
+			switch {
+			case labels:
+				list = append(list, "x")
+			case q.Get("match[]") == `{__name__="x"}`:
+				list = append(list, map[string]string{"__name__": "x", "job": "a"})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "success", "isPartial": false, "data": list})
+			return
+		}
 		end := seconds("time")
 		matrix := strings.HasPrefix(q.Get("query"), "{")
 		kind, result := "vector", []any{}

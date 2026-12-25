@@ -489,7 +489,14 @@ const maxCountBytes = 16 << 20
 // queryCounts returns the per-series counts that a complete source reports for
 // mode over [start,end), keyed by encoded labels.
 func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g seriesgroup.Group, start, end int64, mode string) (map[string]int, error) {
-	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, g.Selector(), end-start)
+	return queryCountsOf(ctx, c, s, t, g.Selector(), start, end, mode)
+}
+
+var errDuplicateSeries = errors.New("duplicate verification series")
+
+// queryCountsOf is queryCounts for the series of a selector.
+func queryCountsOf(ctx context.Context, c Config, s Source, t pack.Tenant, selector string, start, end int64, mode string) (map[string]int, error) {
+	expr := fmt.Sprintf(`%s({%s}[%dms]) keep_metric_names`, mode, selector, end-start)
 	q := url.Values{"query": {expr}, "time": {seconds(end - 1)}, "deny_partial_response": {"1"}, "nocache": {"1"}}
 	resp, e := request(ctx, c, endpoint(s, t, "query", q))
 	if e != nil {
@@ -518,7 +525,7 @@ func queryCounts(ctx context.Context, c Config, s Source, t pack.Tenant, g serie
 		}
 		key, _ := json.Marshal(oracleLabels(r.Metric))
 		if _, ok := got[string(key)]; ok {
-			return nil, errors.New("duplicate verification series")
+			return nil, errDuplicateSeries
 		}
 		got[string(key)] = n
 	}
