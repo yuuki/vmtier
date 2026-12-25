@@ -128,18 +128,8 @@ func splitGroupByDay(ctx context.Context, cfg Config, source Source, tenant pack
 	if err != nil {
 		return nil, fmt.Errorf("series counts of the source: %w", err)
 	}
-	node, err := divideCounted(ctx, cfg, source, tenant, group, day, counts, targetGroupSeries)
-	if err != nil {
-		return nil, err
-	}
-	return group.Divide(node)
-}
-
-// divideCounted returns a tree that divides a group with these counts into parts
-// of about target series.
-func divideCounted(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, day time.Time, counts *indexCounts, target int64) (*seriesgroup.Node, error) {
-	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries, counts.TotalSeries, target); node != nil {
-		return node, nil
+	if node := divide(seriesgroup.NameLabel, counts.SeriesByName, counts.TotalSeries, counts.TotalSeries, targetGroupSeries); node != nil {
+		return group.Divide(node)
 	}
 	// More values divide a metric more evenly. A label with one value divides
 	// it only if some series do not have the label.
@@ -159,8 +149,8 @@ func divideCounted(ctx context.Context, cfg Config, source Source, tenant pack.T
 		if err != nil {
 			return nil, fmt.Errorf("series counts of the source by label: %w", err)
 		}
-		if node := divide(label.Name, values.SeriesByValue, values.withLabel(label.Name), values.TotalSeries, target); node != nil {
-			return node, nil
+		if node := divide(label.Name, values.SeriesByValue, values.withLabel(label.Name), values.TotalSeries, targetGroupSeries); node != nil {
+			return group.Divide(node)
 		}
 	}
 	return nil, errNoSplit

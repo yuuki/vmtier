@@ -367,13 +367,19 @@ its own ID, coverage and publications.
   out, the archiver leaves the others for the next pass, which begins with them.
   Otherwise a source that hangs would delay the healthy ones by one timeout for each shard.
 - The audit covers all shards of a source together: it finds series through metric
-  names, not through the selector of a shard. Their windows must have the same
-  bounds. It also reports series that are in a shard whose conditions they do not meet.
+  names, not through the selector of a shard. Compaction skips
+  the windows of a large shard and merges those of a small one, so the audit goes by the
+  shortest windows. A series of a longer window counts as published in the ranges that
+  one of its blocks touches. It also reports series that are in a shard whose conditions they do not meet.
 - `vmtier shards` proposes the tree. It divides the series by the index statistics
   of one day like the archiver divides a window, but down to 250,000
   series, a third of what the packs of a window hold without sharing. The
-  statistics list only the 1,000 largest names or values, so each part is counted again,
-  and divided further if it is too large. One tree serves all tenants, so the tenant
+  statistics list only the 1,000 largest names or values, and of equal ones the first in
+  their order. The archiver takes them for a sample, which costs it only time. A tree is
+  permanent, so here the names that are left out come from the list of all values, with
+  equal shares of the other series. Each part is counted again,
+  and divided further if it is too large. A single metric is divided by the label with the
+  fewest values that are small enough, because they change less. One tree serves all tenants, so the tenant
   with the most series in a part decides. The result is a proposal: the command writes no
   configuration, and measures a tree that an operator changed.
 - The command also sends a query with the longest selector of the archiver,

@@ -211,26 +211,39 @@ watch the growth of the shards.
   the default leaves room to grow to three times the size. This is an estimate for one
   window a day and a sample about every 19 seconds. Run
   [preflight](preflight.md) for the largest proposed shards before `catalog init`.
-- `-replication-factor` is `-replicationFactor` of `vminsert`. The source adds up the
-  series of all storage nodes, so with the default of 1 a replicated cluster seems to
-  have several times its series, and gets more shards than it needs.
-- `-date` is the UTC day to measure, yesterday by default. Choose a complete and busy
-  one. A window longer than a day has more series than the day if series come and go.
+- `-replication-factor` is how many storage nodes hold each series: `-replicationFactor`
+  of `vminsert`, times the number of groups if it writes to several groups of storage
+  nodes. The source adds up the series of all nodes, so with the default of 1 a
+  replicated cluster seems to have several times its series, and gets more shards than
+  it needs.
+- **Run it while all storage nodes are up.** A `vmselect` with `-replicationFactor`
+  above 1 answers without an error when a node is missing, or a slow one with
+  `-search.skipSlowReplicas`, and the counts are then too low. A `vmselect` without these
+  flags reports the missing node. The command fails if the shards do not add up to the
+  source, which shows a node that was missing for only a part of the run. Compare the
+  number of series in `tenants` with the number that you expect.
+- `-date` is the UTC day to measure, yesterday by default. Choose a busy one. A window longer than a day has more series than the day if series come and go.
 - The shards apply to all configured tenants, so the report shows for each shard the
   tenant that has the most series in it (`shards`), and the series of each tenant
   (`tenants`).
-- The command divides by metric name first, and a single large metric by the label with
-  the most values. Read the tree before you use it: prefixes of values that
-  change, such as the names of pods, can divide the series of a later month less
-  evenly. The proposal has more shards than the least possible number, by about half
-  in a test with metrics of very different sizes.
-- A source that needs no shards gets no `tree`. Series without a metric name are not
-  counted.
+- The command divides by metric name first. For a single large metric it takes the label
+  with the fewest values that can make parts of the wanted size. **Read the tree before
+  you use it.** Prefixes of values that change, such as the names of pods, can divide the
+  series of a later month less evenly. Values that grow with time, such as
+  numbers of jobs or timestamps, are worse: all new series go to one shard. Replace such
+  a label by hand.
+- The statistics count only the 1,000 largest names or values. For more, the command
+  takes the list of the source and assumes that the others are equally large, and counts
+  each part again. It does not use a label with 100,000 values or more
+  (`-search.maxTagValues`). In tests the proposal had 1.3 to 1.6 times the least
+  possible number of shards.
+- A source that needs no shards gets no `tree`. After an error the report has the shards
+  that were measured, and the tree as far as it was divided.
 - The command first sends a query with the longest selector that the archiver uses. It
   fails if the source refuses it: `-search.maxQueryLen` of `vmselect` must be 16 KiB, the
   default, or more. Each shard is counted by at least one request for each
-  tenant, and the source refuses to count more than `-search.maxTSDBStatusSeries` series of a
-  shard (10 million by default).
+  tenant. A storage node refuses to count more than `-search.maxTSDBStatusSeries` series of
+  one part (10 million by default).
 
 ## Connect stock vmselect
 

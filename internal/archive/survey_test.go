@@ -18,7 +18,7 @@ func shardSurvey(source *groupSource, maxSeries int64) (*ShardSurvey, time.Time)
 	day := time.UnixMilli(groupStart).UTC().Truncate(24 * time.Hour)
 	cfg := source.config(1000)
 	cfg.Tenants, cfg.Retention = []string{"1:2"}, 72*time.Hour
-	return &ShardSurvey{Config: cfg, SourceID: "hot", URL: "http://source.invalid", Day: day, MaxSeries: maxSeries, Replicas: 1}, day.Add(24 * time.Hour)
+	return &ShardSurvey{Config: cfg, SourceID: "hot", URL: "http://source.invalid", Day: day, MaxSeries: maxSeries, Replicas: 1, retryDelay: time.Microsecond}, day.Add(24 * time.Hour)
 }
 
 // checkShards compares the report with the series that each shard selects.
@@ -31,7 +31,7 @@ func checkShards(t *testing.T, report *ShardReport, series []map[string]string, 
 	for i, group := range groups {
 		n := 0
 		for _, labels := range series {
-			if labels["__name__"] != "" && group.Matches(labels) {
+			if group.Matches(labels) {
 				n++
 			}
 		}
@@ -63,11 +63,7 @@ func TestProposedShardsAreSmallEnough(t *testing.T) {
 		t.Fatalf("%+v: %v", report, err)
 	}
 	checkShards(t, report, source.series, 1)
-	least := len(source.series)/3000 + 1
-	t.Logf("%d series, %d shards, %d at least", len(source.series), len(report.Shards), least)
-	if len(report.Shards) > 3*least {
-		t.Errorf("%d shards for %d series", len(report.Shards), len(source.series))
-	}
+	checkFewShards(t, report, len(source.series))
 
 	// The proposed tree is a configured one, and is measured without a change.
 	configured, _ := shardSurvey(source, 3000)
@@ -149,7 +145,7 @@ func TestShardSurveyFailures(t *testing.T) {
 		"no statistics":            {&groupSource{series: namedSeries("a"), refuse: refuse("status/tsdb", "down")}, nil, "tenant 1:2"},
 		"values that no tree has":  {&groupSource{series: same}, nil, "cannot be divided"},
 		"a day before retention":   {&groupSource{series: namedSeries("a")}, func(s *ShardSurvey) { s.Day = s.Day.AddDate(0, 0, -3) }, "does not have the whole day"},
-		"a day of the future":      {&groupSource{series: namedSeries("a")}, func(s *ShardSurvey) { s.Day = s.Day.AddDate(0, 0, 2) }, "does not have the whole day"},
+		"a day that is not over":   {&groupSource{series: namedSeries("a")}, func(s *ShardSurvey) { s.Day = s.Day.AddDate(0, 0, 1) }, "does not have the whole day"},
 		"no size":                  {&groupSource{series: namedSeries("a")}, func(s *ShardSurvey) { s.MaxSeries = 0 }, "must be positive"},
 		"a tree that is not valid": {&groupSource{series: namedSeries("a")}, func(s *ShardSurvey) { s.Tree = &seriesgroup.Node{Label: "a"} }, "needs a prefix"},
 	} {
@@ -157,12 +153,125 @@ func TestShardSurveyFailures(t *testing.T) {
 		if tc.change != nil {
 			tc.change(survey)
 		}
-		if report, err := survey.Run(context.Background(), now); err == nil || !strings.Contains(err.Error(), tc.want) || report.Error == "" || report.Tree != nil {
+		if report, err := survey.Run(context.Background(), now); err == nil || !strings.Contains(err.Error(), tc.want) || report.Error == "" {
 			t.Errorf("%s: %+v: %v", name, report, err)
 		}
 	}
 	survey, now := shardSurvey(&groupSource{series: namedSeries("a", "b")}, 2)
 	if report, err := survey.Run(context.Background(), now); err != nil || !report.Proposed || report.Tree != nil || len(report.Shards) != 0 {
 		t.Errorf("a source that needs no shards: %+v: %v", report, err)
+	}
+}
+
+func checkFewShards(t *testing.T, report *ShardReport, series int) {
+	t.Helper()
+	least := (series + int(report.MaxSeries) - 1) / int(report.MaxSeries)
+	t.Logf("%d series, %d shards, %d at least", series, len(report.Shards), least)
+	if len(report.Shards) > 2*least+1 {
+		t.Errorf("%d shards for %d series, although %d can be enough", len(report.Shards), series, least)
+	}
+}
+
+// The source counts only 1,000 values: of many with the same number of series
+// the first ones in their order.
+func TestProposedShardsOfManyEqualValues(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3, 4))
+	id := func(int) string { return fmt.Sprintf("%016x", rnd.Uint64()) }
+	pod := func(i int) string { return fmt.Sprintf("app-%c%c-%05x", 'a'+i%23, 'a'+i%7, rnd.Uint32()>>12) }
+	number := func(i int) string { return fmt.Sprint(i) }
+	for name, tc := range map[string]struct {
+		label         string
+		value         func(int) string
+		values, each  int
+		maxSeriesList bool
+	}{
+		"identifiers":                      {"id", id, 20000, 1, false},
+		"numbers":                          {"id", number, 20000, 1, false},
+		"pods":                             {"pod", pod, 4000, 5, false},
+		"names":                            {"__name__", pod, 20000, 1, false},
+		"identifiers of too many series":   {"id", id, 20000, 1, true},
+		"names without a list for a group": {"__name__", pod, 20000, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{}
+			for i := range tc.values {
+				value := tc.value(i)
+				for n := range tc.each {
+					labels := map[string]string{"__name__": "big", "n": fmt.Sprint(n)}
+					labels[tc.label] = value
+					source.series = append(source.series, labels)
+				}
+			}
+			source.refuse = func(path string, matching int) (int, string) {
+				if tc.maxSeriesList && strings.HasPrefix(path, "label/") && matching < len(source.series) && matching > 1000 {
+					return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 1000"
+				}
+				return 0, ""
+			}
+			survey, now := shardSurvey(source, 2000)
+			report, err := survey.Run(context.Background(), now)
+			if err != nil {
+				t.Fatalf("%+v: %v", report, err)
+			}
+			checkShards(t, report, source.series, 1)
+			checkFewShards(t, report, len(source.series))
+		})
+	}
+}
+
+// A label with few values is preferred, if they are small enough.
+func TestProposedShardsPreferStableLabels(t *testing.T) {
+	source := &groupSource{}
+	for i := range 8000 {
+		source.series = append(source.series, map[string]string{"__name__": "big", "id": fmt.Sprintf("%08x", i*7919), "cpu": fmt.Sprint(i % 64), "mode": fmt.Sprint(i % 8), "job": []string{"a", "b"}[min(i%10, 1)]})
+	}
+	survey, now := shardSurvey(source, 1000)
+	report, err := survey.Run(context.Background(), now)
+	if err != nil {
+		t.Fatalf("%+v: %v", report, err)
+	}
+	checkShards(t, report, source.series, 1)
+	checkFewShards(t, report, len(source.series))
+	groups, _ := report.Tree.Groups()
+	for _, group := range groups {
+		for _, c := range group {
+			if c.Label != "cpu" {
+				t.Fatalf("divided by %s: %+v", c.Label, group)
+			}
+		}
+	}
+}
+
+// A replica that is not reachable leaves series out without an error.
+func TestShardSurveyNoticesUnstableCounts(t *testing.T) {
+	source := &groupSource{series: namedSeries("a", "b", "c", "d")}
+	survey, now := shardSurvey(source, 2)
+	source.refuse = func(path string, matching int) (int, string) {
+		if path == "status/tsdb" && matching < 4 {
+			source.onDay = func(_ string, labels map[string]string) bool { return labels["__name__"] != "a" }
+		}
+		return 0, ""
+	}
+	if report, err := survey.Run(context.Background(), now); !errors.Is(err, ErrUnstableCounts) || len(report.Shards) != 2 {
+		t.Fatalf("%+v: %v", report, err)
+	}
+}
+
+// The limits of a configuration end the survey early, and the report has the
+// shards until then.
+func TestShardSurveyStopsAtTheLimits(t *testing.T) {
+	source := &groupSource{}
+	for i := range 200 {
+		source.series = append(source.series, map[string]string{"__name__": fmt.Sprintf("m%03d", i)})
+	}
+	survey, now := shardSurvey(source, 1)
+	survey.Config.Tenants = nil
+	for i := range 100 {
+		survey.Config.Tenants = append(survey.Config.Tenants, fmt.Sprintf("1:%d", i))
+	}
+	survey.Config.Sources = []Source{{ID: "hot", URL: survey.URL}, {ID: "other", URL: "http://other.invalid"}}
+	report, err := survey.Run(context.Background(), now)
+	if err == nil || !strings.Contains(err.Error(), "more than 99 shards") || len(report.Shards) != 99 || report.Tree == nil {
+		t.Fatalf("%d shards: %v", len(report.Shards), err)
 	}
 }

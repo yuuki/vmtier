@@ -17,9 +17,9 @@ const (
 	MaxSources = 1024
 	// MaxStreams bounds the pairs of a tenant and a source of a contract.
 	MaxStreams = 10_000
-	// maxShardSelectorBytes leaves room for the conditions that divide the
+	// MaxShardSelectorBytes leaves room for the conditions that divide the
 	// series of a shard into groups.
-	maxShardSelectorBytes = seriesgroup.MaxSelectorBytes / 2
+	MaxShardSelectorBytes = seriesgroup.MaxSelectorBytes / 2
 	// maxContractBytes is the size up to which both backends read a contract.
 	maxContractBytes = 1 << 20
 )
@@ -47,7 +47,7 @@ func (s ShardedSource) Shards() ([]Shard, error) {
 	if !validID(s.ID) || !validHash(s.URLFingerprint) {
 		return nil, errors.New("invalid ID or URL fingerprint of a sharded source")
 	}
-	groups, err := s.Tree.GroupsWithin(maxShardSelectorBytes)
+	groups, err := s.Tree.GroupsWithin(MaxShardSelectorBytes)
 	if err != nil {
 		return nil, fmt.Errorf("shards of source %s: %w", s.ID, err)
 	}
@@ -61,12 +61,13 @@ func (s ShardedSource) Shards() ([]Shard, error) {
 	sum := pack.Sum(tree)
 	shards := make([]Shard, len(groups))
 	for i, group := range groups {
-		shards[i] = Shard{Source{ID: s.shardID(i), Fingerprint: pack.Sum(fmt.Appendf(nil, "shard %d of %d of %s", i, len(groups), sum))}, group}
+		shards[i] = Shard{Source{ID: ShardID(s.ID, i), Fingerprint: pack.Sum(fmt.Appendf(nil, "shard %d of %d of %s", i, len(groups), sum))}, group}
 	}
 	return shards, nil
 }
 
-func (s ShardedSource) shardID(i int) string { return fmt.Sprintf("%s.%04d", s.ID, i) }
+// ShardID returns the ID of one shard of a source.
+func ShardID(source string, i int) string { return fmt.Sprintf("%s.%04d", source, i) }
 
 // validateContractShards requires that the sources of a contract include
 // exactly the shards of each sharded source, and that no source has the series
@@ -153,7 +154,7 @@ func coversShards(stored, configured Contract) bool {
 	for _, s := range stored.ShardedSources {
 		declared := slices.ContainsFunc(configured.ShardedSources, func(c ShardedSource) bool { return c.ID == s.ID })
 		for i := range leaves(s.Tree) {
-			if ids[s.shardID(i)] != declared {
+			if ids[ShardID(s.ID, i)] != declared {
 				return false
 			}
 		}

@@ -281,12 +281,10 @@ func (s *groupSource) answer(function string, series []map[string]string) []byte
 // among equal ones.
 func indexStatistics(series []map[string]string, focus string) []byte {
 	names, values, withLabel, byLabel := map[string]int{}, map[string]int{}, map[string]int{}, map[string]map[string]bool{}
-	total := 0
+	// The source counts series without a name under the empty one.
+	total := len(series)
 	for _, labels := range series {
-		if labels["__name__"] != "" {
-			names[labels["__name__"]]++
-			total++
-		}
+		names[labels["__name__"]]++
 		if labels[focus] != "" {
 			values[labels[focus]]++
 		}
@@ -301,7 +299,7 @@ func indexStatistics(series []map[string]string, focus string) []byte {
 		}
 	}
 	// The empty name counts as a value.
-	if total < len(series) {
+	if names[""] > 0 {
 		if byLabel["__name__"] == nil {
 			byLabel["__name__"] = map[string]bool{}
 		}

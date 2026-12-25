@@ -92,8 +92,11 @@ type AuditWindow struct {
 
 // MissingSeries is one series that a published window does not have.
 type MissingSeries struct {
-	Labels  map[string]string `json:"labels"`
-	Samples int               `json:"samples"`
+	Labels map[string]string `json:"labels"`
+	// Shard is the shard whose conditions the series meets, of a source with
+	// shards. A backfill takes its ID.
+	Shard   string `json:"shard,omitempty"`
+	Samples int    `json:"samples"`
 }
 
 // Auditor compares the series of published windows with those that the source
@@ -195,11 +198,11 @@ func (a *Auditor) prepare(ctx context.Context) (windowAudit, error) {
 		return audit, err
 	}
 	for start := a.Start; start < a.End; {
-		windows, err := a.windows(ctx, audit, start)
+		_, end, err := a.windows(ctx, audit, start)
 		if err != nil {
 			return audit, err
 		}
-		start = windows[0].End
+		start = end
 	}
 	return audit, nil
 }
@@ -229,22 +232,22 @@ func auditStreams(cfg Config, id string) ([]Source, error) {
 // backfill or a compaction can replace it meanwhile, and then the audit of it
 // starts again.
 func (a *Auditor) auditWindow(ctx context.Context, audit windowAudit, start int64) (AuditWindow, error) {
-	windows, err := a.windows(ctx, audit, start)
+	windows, end, err := a.windows(ctx, audit, start)
 	if err != nil {
 		return AuditWindow{}, err
 	}
 	for attempt := 1; ; attempt++ {
-		run, w := audit, windows[0]
-		run.start, run.end = w.Start, w.End
-		if err = audit.cfg.validateTime(w.Start, w.End, a.Now()); err != nil {
-			return AuditWindow{StartMS: w.Start, EndMS: w.End}, err
+		run := audit
+		run.start, run.end = start, end
+		if err = audit.cfg.validateTime(start, end, a.Now()); err != nil {
+			return AuditWindow{StartMS: start, EndMS: end}, err
 		}
 		runErr := run.run(ctx, windows)
 		// The source must have had the whole window until now.
-		if err = audit.cfg.validateTime(w.Start, w.End, a.Now()); err != nil || ctx.Err() != nil {
+		if err = audit.cfg.validateTime(start, end, a.Now()); err != nil || ctx.Err() != nil {
 			return run.report, errors.Join(runErr, err)
 		}
-		after, err := a.windows(ctx, audit, start)
+		after, afterEnd, err := a.windows(ctx, audit, start)
 		if err != nil {
 			return run.report, errors.Join(runErr, err)
 		}
@@ -254,32 +257,35 @@ func (a *Auditor) auditWindow(ctx context.Context, audit windowAudit, start int6
 		if attempt == auditAttempts {
 			return run.report, errors.Join(runErr, errors.New("the window was replaced during each attempt to audit it"))
 		}
-		windows = after
+		windows, end = after, afterEnd
 	}
 }
 
 func sameWindow(a, b catalog.Window) bool {
-	return a.End == b.End && slices.EqualFunc(a.Packs, b.Packs, func(a, b catalog.PackRef) bool { return a.IndexKey == b.IndexKey })
+	return a.Start == b.Start && a.End == b.End && slices.EqualFunc(a.Packs, b.Packs, func(a, b catalog.PackRef) bool { return a.IndexKey == b.IndexKey })
 }
 
-// windows returns the published window that starts at start, of each stream. A
-// series is looked for in all of them, so they must end together.
-func (a *Auditor) windows(ctx context.Context, audit windowAudit, start int64) ([]catalog.Window, error) {
+// windows returns the published window of each stream that holds start, and the
+// end of the shortest of them. A compaction can merge the windows of one shard
+// and not those of another, so the audit goes from bound to bound, and a longer
+// window is part of several steps.
+func (a *Auditor) windows(ctx context.Context, audit windowAudit, start int64) ([]catalog.Window, int64, error) {
 	windows := make([]catalog.Window, len(audit.streams))
+	end, bound := int64(math.MaxInt64), start != a.Start
 	for i, stream := range audit.streams {
-		var err error
-		if windows[i], err = a.window(ctx, audit.tenant, stream.ID, start); err != nil {
-			return nil, fmt.Errorf("source %s: %w", stream.ID, err)
+		w, err := a.window(ctx, audit.tenant, stream.ID, start)
+		if err != nil {
+			return nil, 0, fmt.Errorf("source %s: %w", stream.ID, err)
 		}
-		if end := windows[0].End; windows[i].End != end {
-			return nil, fmt.Errorf("the windows at %d of the shards %s and %s end at %d and %d; compact all shards to the same bounds before the audit",
-				start, audit.streams[0].ID, stream.ID, end, windows[i].End)
-		}
+		windows[i], end, bound = w, min(end, w.End), bound || w.Start == start
 	}
-	return windows, nil
+	if !bound || end > a.End {
+		return nil, 0, fmt.Errorf("the range [%d,%d) must have the bounds of published windows, which a compaction can change; one is [%d,%d)", a.Start, a.End, windows[0].Start, end)
+	}
+	return windows, end, nil
 }
 
-// window returns the published window of a stream that starts at start.
+// window returns the published window of a stream that holds start.
 func (a *Auditor) window(ctx context.Context, tenant pack.Tenant, sourceID string, start int64) (catalog.Window, error) {
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -287,14 +293,10 @@ func (a *Auditor) window(ctx context.Context, tenant pack.Tenant, sourceID strin
 	if err != nil {
 		return catalog.Window{}, err
 	}
-	if len(plan.Windows) != 1 {
+	if len(plan.Windows) != 1 || start < plan.Windows[0].Start || start >= plan.Windows[0].End {
 		return catalog.Window{}, fmt.Errorf("no window is published at %d", start)
 	}
-	w := plan.Windows[0]
-	if w.Start != start || w.End > a.End {
-		return catalog.Window{}, fmt.Errorf("the range [%d,%d) must have the bounds of published windows, which a compaction can change; one is [%d,%d)", a.Start, a.End, w.Start, w.End)
-	}
-	return w, nil
+	return plan.Windows[0], nil
 }
 
 // seriesID identifies a series by its labels.
@@ -322,7 +324,9 @@ type windowAudit struct {
 	start, end int64
 
 	// published has the series of the indexes, with the position of their
-	// metric in names, or listedSeries once the source listed them.
+	// metric in names, or listedSeries once the source listed them. Series of a
+	// window that is longer than the audited range have listedSeries at once:
+	// the source need not list them for this range.
 	published map[seriesID]int32
 	names     []string
 	// problems has the metrics that were not compared completely.
@@ -403,9 +407,11 @@ func (w *windowAudit) checkAllListed() {
 }
 
 // readIndexes collects the series of the window of one stream, and their names
-// with the positions in w.names.
+// with the positions in w.names. The window can be longer than the audited range,
+// and then only the series with a block in the range count.
 func (w *windowAudit) readIndexes(ctx context.Context, stream Source, window catalog.Window, names map[string]int32) error {
 	misplaced := 0
+	longer := window.Start != w.start || window.End != w.end
 	for _, ref := range window.Packs {
 		data, err := objectstore.GetAtMost(ctx, w.store, ref.IndexKey, ref.IndexBytes)
 		if err != nil {
@@ -419,10 +425,19 @@ func (w *windowAudit) readIndexes(ctx context.Context, stream Source, window cat
 		if err != nil {
 			return fmt.Errorf("index %s: %w", ref.IndexKey, err)
 		}
-		if idx.Tenant != w.tenant || idx.Start != w.start || idx.End != w.end || idx.SHA256 != ref.DataSHA256 {
+		if idx.Tenant != w.tenant || idx.Start != window.Start || idx.End != window.End || idx.SHA256 != ref.DataSHA256 {
 			return fmt.Errorf("index %s disagrees with the catalog", ref.IndexKey)
 		}
 		for _, s := range idx.Series {
+			if !stream.Shard.Matches(s.Labels) {
+				misplaced++
+			}
+			if longer {
+				if slices.ContainsFunc(s.Blocks, func(b pack.BlockRef) bool { return b.MinTimestamp < w.end && b.MaxTimestamp >= w.start }) {
+					w.published[seriesIDOf(s.Labels)] = listedSeries
+				}
+				continue
+			}
 			name := s.Labels[seriesgroup.NameLabel]
 			i, ok := names[name]
 			if !ok {
@@ -430,9 +445,6 @@ func (w *windowAudit) readIndexes(ctx context.Context, stream Source, window cat
 				names[name], w.names = i, append(w.names, name)
 			}
 			w.published[seriesIDOf(s.Labels)] = i
-			if !stream.Shard.Matches(s.Labels) {
-				misplaced++
-			}
 		}
 	}
 	if misplaced > 0 {
@@ -537,10 +549,12 @@ func (w *windowAudit) divide(ctx context.Context, filters []labelFilter) error {
 // the source lists by default, if the parts are equal. A label with a value for
 // each series would need a request for each.
 func divisors(counts *indexCounts, filters []labelFilter) []weighted {
+	// The source refuses a selector of absent labels for the number of series that
+	// it looks at, so there any value makes a part that it can list.
+	absent := !slices.ContainsFunc(filters, func(f labelFilter) bool { return f.value != "" })
 	labels := slices.DeleteFunc(slices.Clone(counts.ValuesByLabel), func(l weighted) bool {
-		// One value divides the series if some do not have the label. The
-		// total leaves out series without a metric name.
-		same := l.Count < 2 && counts.TotalSeries > 0 && counts.withLabel(l.Name) >= counts.TotalSeries
+		// One value divides the series if some do not have the label.
+		same := !absent && l.Count < 2 && counts.TotalSeries > 0 && counts.withLabel(l.Name) >= counts.TotalSeries
 		return l.Count < 1 || same || l.Count >= auditListLimit ||
 			!seriesgroup.CanDivideBy(l.Name) ||
 			slices.ContainsFunc(filters, func(f labelFilter) bool { return f.label == l.Name })
@@ -761,9 +775,19 @@ func (w *windowAudit) settle(series []map[string]string, counts map[seriesID]int
 		w.report.Missing++
 		if len(w.report.Examples) < maxAuditExamples {
 			maps.DeleteFunc(labels, func(_, value string) bool { return value == "" })
-			w.report.Examples = append(w.report.Examples, MissingSeries{Labels: labels, Samples: samples})
+			w.report.Examples = append(w.report.Examples, MissingSeries{Labels: labels, Shard: w.shardOf(labels), Samples: samples})
 		}
 	}
+}
+
+// shardOf returns the ID of the shard of a series, or nothing without shards.
+func (w *windowAudit) shardOf(labels map[string]string) string {
+	for _, stream := range w.streams {
+		if len(stream.Shard) > 0 && stream.Shard.Matches(labels) {
+			return stream.ID
+		}
+	}
+	return ""
 }
 
 // seriesFilters selects a series of filters, and possibly others: it leaves out

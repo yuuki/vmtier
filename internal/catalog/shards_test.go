@@ -72,7 +72,7 @@ func TestShardsAreTheLeavesOfTheTree(t *testing.T) {
 }
 
 func TestInvalidShards(t *testing.T) {
-	long := &seriesgroup.Node{Label: "__name__", Prefixes: []string{strings.Repeat("p", maxShardSelectorBytes)}}
+	long := &seriesgroup.Node{Label: "__name__", Prefixes: []string{strings.Repeat("p", MaxShardSelectorBytes)}}
 	var many *seriesgroup.Node
 	for i := range MaxSources {
 		many = &seriesgroup.Node{Label: fmt.Sprint("l", i%7), Prefixes: []string{"a"}, With: many, Without: nil}
