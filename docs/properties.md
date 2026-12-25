@@ -279,7 +279,7 @@ A successful query returned the verified content of every window in its plan and
 
 ### S-READ-2 PlanComplete
 
-A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out. When the catalog lacks such a window, the selection is an error.
+A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out, and every pack of these windows except those that S-READ-6 leaves out. When the catalog lacks such a window, the selection is an error.
 
 - Status: **checked**
 - Formal statement: `PlanComplete` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
@@ -323,6 +323,19 @@ While a query may still read, every object of its plan that no outside fault tou
 - Tests: `TestRetirementTraceCatalogClockJump`, `TestRetiredKeysAgeFromAfterTheCommit`
 - Assumes: A-CLOCK-1, A-CAT-1
 - Note: The race of garbage collection against readers. The simulation does not run readers yet (roadmap).
+
+### S-READ-6 LeftOutPackHasNoMatch
+
+A pack that a query does not read has no series that the query matches. The query leaves it out only because the recorded range of the metric names of the pack excludes every name that the alternatives of the query list. The publication digest covers the range, a pack without one is always read, and a query leaves out packs only after it checked the number of packs and the digest of their window.
+
+- Status: **checked**
+- Formal statement: `namesOf_bounds` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `left_out_pack_holds_no_match` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Code: `NamesOf` (`internal/catalog/names.go`), `mayHold` (`internal/catalog/names.go`), `queryNames` (`internal/catalog/names.go`), `leaveOutPacks` (`internal/catalog/repository.go`), `KnownValues` (`internal/gateway/matcher.go`), `uploadPackReadBack` (`internal/archive/pipeline.go`)
+- Checked by: `proof`, `mutation`, `unit-test`
+- Tests: `TestNamesOf`, `TestQueryNames`, `TestSelectLeavesOutPacks`, `TestNamesSurviveCopiesAndCompaction`, `TestUpgradeAddsNameRanges`, `TestKnownValues`, `FuzzMatcher`, `TestQueriesReadTheirPacks`
+- Code mutants that a suite must detect through it: `names-of-first-series` (names), `names-end-excluded` (names), `names-of-known-alternatives` (names)
+- Assumes: A-CAT-1
+- Note: The proof covers the range and the decision, for a model that was written by hand after the Go code and any total order of the names. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested.
 
 ### S-SHARE-1 SharedReadsIsolated
 

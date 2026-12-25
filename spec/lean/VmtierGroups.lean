@@ -250,4 +250,81 @@ example :
     (t.mayHold first).length = 1 ∧ (t.mayHold second).length = 1 ∧
       ¬ (t.mayHold first).any (selects matches_ · fun _ => ['b']) := by decide
 
+/-! ## Packs that a query can leave out (ADR 0039, item 6) -/
+
+/-- `catalog.NamesOf`: the smallest and the largest name of the series of a pack. -/
+def namesOf {Name : Type} (le : Name → Name → Bool) : List Name → Option (Name × Name)
+  | [] => none
+  | n :: rest => match namesOf le rest with
+    | none => some (n, n)
+    | some (lo, hi) => some (if le n lo then n else lo, if le hi n then n else hi)
+
+/-- `NameRange.mayHold`: a range that is not recorded can have every name. -/
+def rangeMayHold {Name : Type} (le : Name → Name → Bool) (range : Option (Name × Name))
+    (known : List Name) : Bool :=
+  match range with
+  | none => true
+  | some (lo, hi) => known.any fun n => le lo n && le n hi
+
+/-- The order of the names, that of their bytes, is total and transitive. -/
+structure Order {Name : Type} (le : Name → Name → Bool) : Prop where
+  total : ∀ a b, le a b = true ∨ le b a = true
+  trans : ∀ a b c, le a b = true → le b c = true → le a c = true
+
+theorem namesOf_bounds {Name : Type} {le : Name → Name → Bool} (o : Order le) :
+    ∀ (names : List Name) (lo hi : Name), namesOf le names = some (lo, hi) →
+      ∀ n ∈ names, le lo n = true ∧ le n hi = true
+  | [], _, _, h, _, _ => by simp [namesOf] at h
+  | x :: rest, lo, hi, h, n, hn => by
+    have refl : ∀ a, le a a = true := fun a => (o.total a a).elim id id
+    unfold namesOf at h
+    cases hr : namesOf le rest with
+    | none =>
+      have : rest = [] := by
+        cases rest with
+        | nil => rfl
+        | cons y ys =>
+          unfold namesOf at hr
+          split at hr <;> simp at hr
+      subst this
+      simp only [hr, Option.some.injEq, Prod.mk.injEq] at h
+      simp only [List.mem_singleton] at hn
+      obtain ⟨rfl, rfl⟩ := h
+      subst hn
+      exact ⟨refl _, refl _⟩
+    | some r =>
+      obtain ⟨l, u⟩ := r
+      simp only [hr, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have ih := namesOf_bounds o rest l u hr
+      rcases List.mem_cons.mp hn with rfl | hn
+      · constructor
+        · split
+          · exact refl _
+          · rename_i h'; exact (o.total n l).resolve_left h'
+        · split
+          · exact refl _
+          · rename_i h'; exact (o.total u n).resolve_left h'
+      · have ⟨hl, hu⟩ := ih n hn
+        constructor
+        · split
+          · rename_i h'; exact o.trans _ _ _ h' hl
+          · exact hl
+        · split
+          · rename_i h'; exact o.trans _ _ _ hu h'
+          · exact hu
+
+/-- A pack that is left out has no series with one of the known names. -/
+theorem left_out_pack_holds_no_match {Name : Type} {le : Name → Name → Bool} (o : Order le)
+    (names known : List Name) (out : rangeMayHold le (namesOf le names) known = false) :
+    ∀ n ∈ names, n ∉ known := by
+  intro n hn hk
+  cases h : namesOf le names with
+  | none => simp [h, rangeMayHold] at out
+  | some r =>
+    obtain ⟨lo, hi⟩ := r
+    have ⟨hl, hu⟩ := namesOf_bounds o names lo hi h n hn
+    simp only [h, rangeMayHold, List.any_eq_false] at out
+    exact out n hk (by simp [hl, hu])
+
 end VmtierGroups

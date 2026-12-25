@@ -214,6 +214,7 @@ and that a query leaves out only groups without a series that it matches (item 6
 | `missing_label_is_without` | With nonempty prefixes, a series without the label is on the side of the negation. |
 | `mayHold_keeps` | If a series has the known label values of an alternative of a query, exactly one group that is not left out selects it. |
 | `mayHold_subset` | Only groups of the tree remain. |
+| `namesOf_bounds`, `left_out_pack_holds_no_match` | The recorded range of a pack contains the names of its series, so a pack that a query leaves out has no series with one of the names of the query. |
 | `left_out_holds_no_match` | A group that every alternative of a query leaves out has no series with the known values of any of them. |
 
 The premise of `partition` is a part of the assumption A-VM-2 about stock
