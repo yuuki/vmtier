@@ -93,7 +93,10 @@ garbage collection has since deleted; see
 
 `catalog add-streams -config FILE` adds tenants or sources online. A process still
 configured without them keeps serving, archiving and reporting readiness for the
-streams it knows, because the stored contract covers its configuration. Roll every
+streams it knows, because the stored contract covers its configuration. This does
+not hold for a release that does not support [shards](serve.md#sources-with-shards):
+it refuses the catalog as soon as a source with shards, or more than 100 sources,
+are added. Upgrade every replica first. Roll every
 replica to the new configuration promptly: only a replica configured with a new
 stream archives it, so the new stream falls behind until such a replica holds the
 archiver lease. See [adding tenants or sources](serve.md#add-tenants-or-sources).

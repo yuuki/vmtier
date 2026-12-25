@@ -13,6 +13,7 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 func TestSQLiteReaderMultiplePacksEmptyWindowsAndTenantIsolation(t *testing.T) {
@@ -149,6 +150,15 @@ func TestSQLiteReaderRejectsChangedContractAndLocator(t *testing.T) {
 		"source set": func(r *Reader) {
 			r.Sources = []string{"other"}
 			r.SourceFingerprints = map[string]string{"other": fp}
+		},
+		"shards": func(r *Reader) {
+			sharded := catalog.ShardedSource{ID: "hot", URLFingerprint: fp, Tree: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"x"}}}
+			shards, _ := sharded.Shards()
+			r.Sources, r.SourceFingerprints, r.ShardedSources = nil, map[string]string{}, []catalog.ShardedSource{sharded}
+			for _, s := range shards {
+				r.Sources = append(r.Sources, s.ID)
+				r.SourceFingerprints[s.ID] = s.Fingerprint
+			}
 		},
 		"start":  func(r *Reader) { r.CoverageStart = 100 },
 		"dedup":  func(r *Reader) { r.DedupMS = 2 },

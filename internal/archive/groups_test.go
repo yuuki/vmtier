@@ -814,7 +814,7 @@ func TestWindowWithTooManyExportsOrPacksFails(t *testing.T) {
 			if tc.kept > 0 && len(k.kept) != tc.kept {
 				t.Fatalf("kept %d series", len(k.kept))
 			}
-			if again := cfg.Groups.get(hotStream).groups; len(again) != 1 || len(again[0].Group) != 0 {
+			if again := cfg.Groups.get(hotStream, Source{}).groups; len(again) != 1 || len(again[0].Group) != 0 {
 				t.Fatalf("the next attempt starts with %d groups", len(again))
 			}
 		})
@@ -833,7 +833,7 @@ func TestWindowWithTooManyExportsOrPacksFails(t *testing.T) {
 	}
 	// The groups are kept: the next attempt does not repeat the exports of
 	// groups that had to be split.
-	if n := len(cfg.Groups.get(hotStream).groups); n != len(many) {
+	if n := len(cfg.Groups.get(hotStream, Source{}).groups); n != len(many) {
 		t.Fatalf("the next attempt starts with %d groups", n)
 	}
 }
@@ -976,7 +976,7 @@ func TestPackLimitMergesSmallGroups(t *testing.T) {
 	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) {
 		t.Fatal(err)
 	}
-	if n := len(cfg.Groups.get(hotStream).groups); n >= len(groups)-catalog.MaxPacksPerWindow/2 || n < len(groups)-catalog.MaxPacksPerWindow {
+	if n := len(cfg.Groups.get(hotStream, Source{}).groups); n >= len(groups)-catalog.MaxPacksPerWindow/2 || n < len(groups)-catalog.MaxPacksPerWindow {
 		t.Fatalf("%d of %d groups are left for the next attempt", n, len(groups))
 	}
 	attempts := 1
@@ -1560,7 +1560,7 @@ func TestRandomWindowsHaveEverySeriesOnce(t *testing.T) {
 				complete++
 				k.requireEachOnce(t, source.series)
 			}
-			plan := cfg.Groups.get(hotStream)
+			plan := cfg.Groups.get(hotStream, Source{})
 			var tree []seriesgroup.Group
 			for _, g := range plan.groups {
 				group := g.Group
@@ -1872,7 +1872,7 @@ func TestFailedUploadDoesNotRefuseTheNextGroup(t *testing.T) {
 	if _, err := buildVerifiedPacks(context.Background(), cfg, Source{ID: "hot", URL: "http://source.invalid"}, pack.Tenant{}, groupStart, groupEnd, sink); err == nil {
 		t.Fatal("no error")
 	}
-	if plan := cfg.Groups.get(hotStream); len(plan.refused) != 0 || plan.maxLoad != 0 || plan.noGuess {
+	if plan := cfg.Groups.get(hotStream, Source{}); len(plan.refused) != 0 || plan.maxLoad != 0 || plan.noGuess {
 		t.Fatalf("%+v", plan)
 	}
 }

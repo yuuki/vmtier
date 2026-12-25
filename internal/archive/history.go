@@ -18,6 +18,10 @@ type HistoryWindow struct {
 	Start  int64  `json:"start_ms"`
 }
 
+// errShardedHistory refuses the import of restored history for a source with
+// shards (ADR 0039): the shards share one restored URL.
+var errShardedHistory = errors.New("history import does not support a source with shards")
+
 // ValidateHistoryRange checks static constraints and age. Restoration
 // retention applies to pending windows only, since a committed prefix can
 // expire between invocations.
@@ -48,8 +52,8 @@ func (a *Archiver) ImportGeneration(ctx context.Context, restored Config, empty 
 	if err != nil {
 		return err
 	}
-	if !catalog.EqualContract(state.Contract, archiveContract(live)) {
-		return errors.New("history catalog contract mismatch")
+	if err := checkHistoryContract(state.Contract, live, restored); err != nil {
+		return err
 	}
 	sources := map[string]Source{}
 	for _, source := range restored.Sources {
@@ -88,6 +92,16 @@ func (a *Archiver) ImportGeneration(ctx context.Context, restored Config, empty 
 			st.End += w
 			slog.Info("history window committed", "tenant", st.Tenant, "source", st.SourceID, "end_ms", st.End, "samples", result.Samples, "generation", next)
 		}
+	}
+	return nil
+}
+
+func checkHistoryContract(stored catalog.Contract, live, restored Config) error {
+	if !catalog.EqualContract(stored, archiveContract(live)) {
+		return errors.New("history catalog contract mismatch")
+	}
+	if len(live.ShardedSources) > 0 || len(restored.ShardedSources) > 0 {
+		return errShardedHistory
 	}
 	return nil
 }

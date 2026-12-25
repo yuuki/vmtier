@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -66,8 +68,14 @@ type Catalog struct {
 type Source struct {
 	ID  string `json:"id"`
 	URL string `json:"url"`
+	// Shards optionally divides the series of the source into fixed shards
+	// (ADR 0039). Each leaf of the tree is a source of its own in the catalog.
+	Shards *seriesgroup.Node `json:"shards,omitempty"`
 }
 type Config struct {
+	// archiveSources and shardedSources are derived from Sources.
+	archiveSources                                      []archive.Source
+	shardedSources                                      []catalog.ShardedSource
 	archiveTimeout                                      time.Duration
 	Store                                               Store             `json:"store"`
 	Catalog                                             Catalog           `json:"catalog"`
@@ -148,8 +156,8 @@ func (c *Config) Validate() error {
 	if err := c.validatePolicy(); err != nil {
 		return err
 	}
-	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > 100 {
-		return errors.New("require 1..100 tenants and sources")
+	if len(c.Tenants) == 0 || len(c.Tenants) > 100 || len(c.Sources) == 0 || len(c.Sources) > catalog.MaxSources {
+		return fmt.Errorf("require 1..100 tenants and 1..%d sources", catalog.MaxSources)
 	}
 	if err := c.normalizeTenants(); err != nil {
 		return err
@@ -501,7 +509,61 @@ func (c *Config) normalizeSources() error {
 		urls[s.URL] = true
 		c.Sources[i] = s
 	}
+	return c.expandSources()
+}
+
+// expandSources replaces each source with shards by its shards.
+func (c *Config) expandSources() error {
+	c.archiveSources, c.shardedSources = nil, nil
+	seen := map[string]bool{}
+	for _, s := range c.Sources {
+		sources := []archive.Source{{ID: s.ID, URL: s.URL}}
+		if s.Shards != nil {
+			sharded := catalog.ShardedSource{ID: s.ID, URLFingerprint: pack.Sum([]byte(s.URL)), Tree: s.Shards}
+			shards, err := sharded.Shards()
+			if err != nil {
+				return err
+			}
+			c.shardedSources = append(c.shardedSources, sharded)
+			sources = nil
+			for _, shard := range shards {
+				sources = append(sources, archive.Source{ID: shard.ID, URL: s.URL, Shard: shard.Group, Fingerprint: shard.Fingerprint})
+			}
+		}
+		for _, source := range sources {
+			if len(source.ID) > 128 || seen[source.ID] {
+				return fmt.Errorf("source ID %q is too long or is also the ID of a shard", source.ID)
+			}
+			seen[source.ID] = true
+		}
+		c.archiveSources = append(c.archiveSources, sources...)
+	}
+	if len(c.archiveSources) > catalog.MaxSources || len(c.archiveSources)*len(c.Tenants) > catalog.MaxStreams {
+		return fmt.Errorf("the configuration has %d sources and shards for %d tenants; the limits are %d of them and %d streams", len(c.archiveSources), len(c.Tenants), catalog.MaxSources, catalog.MaxStreams)
+	}
 	return nil
+}
+
+// ArchiveSources returns the sources of the catalog: a shard is one of its own.
+func (c *Config) ArchiveSources() []archive.Source { return slices.Clone(c.archiveSources) }
+
+// SelectSource returns the source that a -source flag selects. Without the flag
+// it is the only source, or empty.
+func (c *Config) SelectSource(id string) (string, error) {
+	if id == "" && len(c.archiveSources) == 1 {
+		return c.archiveSources[0].ID, nil
+	}
+	for _, s := range c.shardedSources {
+		if s.ID != id {
+			continue
+		}
+		shards, err := s.Shards()
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("source %s has the shards %s to %s; select one of them", id, shards[0].ID, shards[len(shards)-1].ID)
+	}
+	return id, nil
 }
 
 // isHTTPBaseURL reports whether u is an HTTP(S) URL with a host and without
@@ -581,13 +643,9 @@ func (c *Config) OpenBlobs() (objectstore.BlobStore, error) {
 	}
 }
 func (c *Config) Archive(start, end int64) archive.Config {
-	sources := make([]archive.Source, len(c.Sources))
-	for i, s := range c.Sources {
-		sources[i] = archive.Source{ID: s.ID, URL: s.URL}
-	}
 	normalization, _ := archiveNormalization(c.ArchiveNormalization)
 	indexEncoding, _ := archiveIndexEncoding(c.ArchiveIndexEncoding)
-	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: sources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization, IndexEncoding: indexEncoding}
+	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: c.ArchiveSources(), ShardedSources: c.shardedSources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization, IndexEncoding: indexEncoding}
 }
 
 // archiveIndexEncoding maps the archive_index_encoding key to the encoding of
@@ -653,9 +711,10 @@ func (c *Config) PostgresDSN() (string, error) {
 
 func (c *Config) ArchiveContract() catalog.Contract {
 	out := catalog.Contract{CoverageStart: c.CoverageStart, WindowMS: c.window.Milliseconds(), AgeMS: c.age.Milliseconds(), LatenessMS: c.lateness.Milliseconds(), DedupMS: 1, Tenants: append([]string(nil), c.Tenants...)}
-	for _, source := range c.Sources {
-		out.Sources = append(out.Sources, catalog.Source{ID: source.ID, Fingerprint: pack.Sum([]byte(source.URL))})
+	for _, source := range c.archiveSources {
+		out.Sources = append(out.Sources, catalog.Source{ID: source.ID, Fingerprint: source.ContractFingerprint()})
 	}
+	out.ShardedSources = slices.Clone(c.shardedSources)
 	return out
 }
 
@@ -672,10 +731,11 @@ func (c *Config) RepositoryReader(s objectstore.BlobStore, db catalog.Repository
 	for _, t := range c.Tenants {
 		r.Tenants[t] = true
 	}
-	for _, s := range c.Sources {
+	for _, s := range c.archiveSources {
 		r.Sources = append(r.Sources, s.ID)
-		r.SourceFingerprints[s.ID] = pack.Sum([]byte(s.URL))
+		r.SourceFingerprints[s.ID] = s.ContractFingerprint()
 	}
+	r.ShardedSources = slices.Clone(c.shardedSources)
 	return r, nil
 }
 

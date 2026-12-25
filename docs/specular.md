@@ -99,7 +99,7 @@ Where files go:
 make specular-model         # TLC over the derived module: 9 configurations
 make test-specular          # the derived module, 58 kept traces, 14 negative controls
 make test-specular-traces   # record SPECULAR_SEEDS seeds of the simulation and check them (Go, PostgreSQL)
-make test-specular-mutants  # the failing run of each of the 63 mutants (Go, PostgreSQL)
+make test-specular-mutants  # the failing run of each of the 65 mutants (Go, PostgreSQL)
 python3 scripts/specular.py check <trace.json|.ndjson>...   # any recorded run
 ```
 
@@ -244,7 +244,7 @@ object, a claimed key of a published window, coverage past the published
 windows, a generation that skips, a forgotten key that was never deleted, a
 lease token used twice, and a live lease taken by another archiver.
 
-`make test-specular-mutants` runs each of the 63 deliberate defects of the Go
+`make test-specular-mutants` runs each of the 65 deliberate defects of the Go
 code (`specs/mutants.json`) under the simulation suite that detects it, and
 checks the run that the suite kept as its failure.
 [`spec/specular/mutants.json`](../spec/specular/mutants.json) has the verdict
@@ -254,7 +254,7 @@ of every mutant.
 | --- | --- | --- |
 | `rejected` | 26 | The trace search cannot reproduce the failing run: detected |
 | `unprojected` | 2 | The run has no projection onto the model (`record-after-put`, `swallow-record-error`: an object or an attempt whose key the ledger never had): detected |
-| `no run kept` | 11 | The mutants of the groups of series: the simulation has one series for each window and passes; a test of its own detects them |
+| `no run kept` | 13 | The mutants of the groups of series and of the shards of a source: the simulation has one series for each window and no shards, and passes; tests of their own detect them |
 | `accepted` | 24 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
 
 For `collector-ignores-abort-error`, the failed abort leaves the upload

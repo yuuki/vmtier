@@ -423,7 +423,15 @@ value, a wrong count or a missing series, and windows whose groups are merged.
 | `group-raw-check-skipped` | The raw comparison is left out for a group of a divided window. | none | must name S-GROUP-2: does |
 | `group-counts-skipped` | The sample counts are not compared for a group of a divided window. | none | must name S-GROUP-2: does |
 
-All 63 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the shards of a source. A sixth suite archives one window of a source with
+four shards, and opens the catalog with another tree and without the shards.
+
+| Mutant | Defect | Model variant | Test of the shards |
+| --- | --- | --- | --- |
+| `shard-without-conditions` | The first group of a shard has every series of the source, not only those of the shard. | none | must name S-SHARD-1: does |
+| `shard-tree-not-compared` | Neither the comparison of two contracts nor the fingerprint of a shard covers the tree. Each of them alone refuses another tree. | none | must name S-SHARD-1: does |
+
+All 65 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

@@ -176,6 +176,9 @@ func (a *Auditor) prepare(ctx context.Context) (windowAudit, error) {
 	if i < 0 || !slices.Contains(cfg.Tenants, tenant.String()) {
 		return windowAudit{}, errors.New("audit requires a configured tenant and source")
 	}
+	if len(cfg.Sources[i].Shard) > 0 {
+		return windowAudit{}, errors.New("audit does not support a source with shards yet")
+	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = sourceClient()
 	}

@@ -89,7 +89,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `store.type` | `s3` or `local`. Local blobs require `store.path`, distinct from the catalog directory, and no S3 fields or request limits. |
 | `store.endpoint`, `store.region`, `store.bucket`, `store.prefix` | S3 location. Bucket is required. Omitted endpoint uses the AWS endpoint; omitted region is `us-east-1`; omitted prefix uses the bucket root. Custom endpoints are HTTP(S) origins without credentials, query, or path. The client uses path-style addressing. |
 | `tenants` | 1–100 unique account/project IDs, for example `"1:2"`. |
-| `sources` | 1–100 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries. Each URL is a Hot-only vmselect base URL covering all shards for that source. Requests go directly to it: vmtier follows no redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY` for sources. IDs use the catalog ID character rules. |
+| `sources` | 1–1,024 unique `{ "id": "hot", "url": "http://127.0.0.1:8481" }` entries, with at most 10,000 tenant/source pairs. A [source with shards](#sources-with-shards) counts once for each shard. Each URL is a Hot-only vmselect base URL covering all shards for that source. Requests go directly to it: vmtier follows no redirect and ignores `HTTP_PROXY`/`HTTPS_PROXY` for sources. IDs use the catalog ID character rules. The optional `shards` divides a source that is too large for one stream. |
 | `archive_age`, `lateness`, `hot_retention`, `safety_margin`, `window` | Required timing policy: `H > L >= 0`, positive safety margin and window, and `R > H + safety_margin + window`, plus `publication_allowance` if it is set. `safety_margin` must also exceed the longest query plus the clock difference between the Hot nodes and the gateways. Set retention to match the actual Hot deployment. |
 | `publication_allowance` | Optional duration, default `0s`: how long after a window becomes eligible queries and `/ready` may do without it, because Hot still answers for it. Requires `R > H + publication_allowance + safety_margin + window`. See [publication allowance](#publication-allowance). |
 | `coverage_start_ms` | Required positive epoch milliseconds, divisible by the window width in milliseconds. Choose the earliest complete window still available from Hot; history before it is outside the coverage guarantee. |
@@ -142,6 +142,57 @@ prints the added streams and the new status. A SQLite `serve` must then run with
 new configuration: it refuses a configuration that lacks any of the catalog's
 streams. Removing tenants or sources, or changing a source's URL, is not supported.
 See [ADR 0008](adr/0008-adding-streams.md).
+
+## Sources with shards
+
+One stream holds at most 1,024 packs for each window, and a failure repeats the
+whole window. For a source with millions of series, declare fixed shards
+([ADR 0039](adr/0039-archive-streams-with-millions-of-series.md)). Each shard is
+archived as a source of its own, with its own windows and coverage:
+
+```json
+{
+  "id": "hot",
+  "url": "http://127.0.0.1:8481",
+  "shards": {
+    "label": "__name__",
+    "prefixes": ["container_", "kube_"],
+    "with": { "label": "namespace", "prefixes": ["prod"] },
+    "without": { "label": "__name__", "prefixes": ["node_"] }
+  }
+}
+```
+
+- `shards` is a decision tree. A series whose value of `label` starts with one of
+  `prefixes` belongs to `with`, and every other series, also one without the label,
+  to `without`. An omitted branch is one shard. So each series belongs to exactly
+  one shard, also a metric that appears later.
+- The shards are numbered from 0 in the order of the tree, `with` before
+  `without`. The example has four: `hot.0000` (`container_` and `kube_` in
+  namespaces that start with `prod`), `hot.0001` (the other namespaces), `hot.0002`
+  (`node_`) and `hot.0003` (everything else). Metrics, `status` and the `-source`
+  flag of `preflight` and `backfill` use these IDs.
+- **Choose the tree before `catalog init`. It can never change**, and neither can a
+  source without shards become one with shards. That needs a new catalog and object
+  prefix. A new source with its shards can be [added](#add-tenants-or-sources). A
+  configuration with another tree is refused.
+- The coverage of a tenant is that of its slowest shard. One archiver works on
+  the shards one after another, so a pass over many shards takes long. If the
+  source does not answer for three shards in a row, its other shards wait for the
+  next pass, which begins with them.
+- Prefixes are not empty, sorted, and none starts another one in the same node. The
+  conditions of one shard take at most 7,680 bytes as a selector.
+- A query selects at most 4,096 windows of all shards together: 64 shards with
+  24-hour windows reach that after 64 days. It also reads the catalog once for each
+  shard. That is about 7 ms for 256 shards on SQLite. On PostgreSQL it takes about
+  four network round trips for each shard, more than one second for 256 shards
+  if a round trip takes 1.3 ms. The metrics grow by about 12 time series for
+  each tenant and shard. Use as few shards as the packs of the
+  largest one allow, with a reserve for growth.
+- An earlier release refuses a catalog with shards, and one with more than 100
+  sources. Upgrade every process before you add them; afterwards a downgrade is
+  not possible. `audit` and `history import`
+  do not support shards yet.
 
 ## Connect stock vmselect
 

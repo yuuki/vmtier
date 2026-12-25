@@ -194,6 +194,9 @@ func historyEndpoint(raw string) string {
 
 func (g historyGeneration) validate(c *config.Config, now time.Time) (archive.Config, map[archive.HistoryWindow]bool, error) {
 	cfg := c.Archive(g.Start, g.End)
+	if len(cfg.ShardedSources) > 0 {
+		return cfg, nil, errors.New("history import does not support a source with shards")
+	}
 	var err error
 	cfg.Retention, err = time.ParseDuration(g.Retention)
 	if err != nil || len(g.Sources) != len(c.Sources) {

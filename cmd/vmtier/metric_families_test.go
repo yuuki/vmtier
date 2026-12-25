@@ -236,7 +236,7 @@ func TestServiceMetricsAreAValidExposition(t *testing.T) {
 		t.Fatalf("fixture refusal: %v", err)
 	}
 	stats := newServiceStats()
-	stats.windowFailures.init(&c)
+	stats.windowFailures.init(c.Tenants, c.ArchiveSources())
 	stats.windowFailures.record("1:2", "hot", context.DeadlineExceeded)
 	stats.passDuration.Observe(1.5)
 	stats.observeWindow("1:2", "hot", 3*time.Second)

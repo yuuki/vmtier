@@ -14,7 +14,6 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/cold"
-	"github.com/yuuki/vmtier/internal/config"
 	"github.com/yuuki/vmtier/internal/gateway"
 )
 
@@ -31,12 +30,12 @@ type windowFailureMetrics struct {
 // mismatch is "verification" even when it ends in a timeout or cancellation.
 var windowFailureReasons = [...]string{"error", "timeout", "canceled", "verification"}
 
-func (m *windowFailureMetrics) init(c *config.Config) {
+func (m *windowFailureMetrics) init(tenants []string, sources []archive.Source) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.counts = make(map[streamMetricKey][len(windowFailureReasons)]uint64, len(c.Tenants)*len(c.Sources))
-	for _, tenant := range c.Tenants {
-		for _, source := range c.Sources {
+	m.counts = make(map[streamMetricKey][len(windowFailureReasons)]uint64, len(tenants)*len(sources))
+	for _, tenant := range tenants {
+		for _, source := range sources {
 			m.counts[streamMetricKey{tenant, source.ID}] = [len(windowFailureReasons)]uint64{}
 		}
 	}

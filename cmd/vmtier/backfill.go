@@ -54,8 +54,9 @@ func runBackfill(ctx context.Context, c *config.Config, opt backfillOptions, out
 	if opt.tenant == "" && len(c.Tenants) == 1 {
 		opt.tenant = c.Tenants[0]
 	}
-	if opt.source == "" && len(c.Sources) == 1 {
-		opt.source = c.Sources[0].ID
+	var err error
+	if opt.source, err = c.SelectSource(opt.source); err != nil {
+		return err
 	}
 	if opt.tenant == "" || opt.source == "" {
 		return errors.New("select one configured -tenant and -source for backfill")

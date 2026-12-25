@@ -186,8 +186,9 @@ func (g plannedGroup) leaves() []plannedGroup {
 	return g.parts
 }
 
-// get returns the plan of a stream: at first one group with every series.
-func (h *GroupHints) get(stream string) groupPlan {
+// get returns the plan of a stream: at first one group with every series of its
+// source, which is a shard or everything.
+func (h *GroupHints) get(stream string, source Source) groupPlan {
 	if h != nil {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -196,7 +197,7 @@ func (h *GroupHints) get(stream string) groupPlan {
 			return plan
 		}
 	}
-	return groupPlan{groups: []plannedGroup{{}}, refused: map[string]int{}}
+	return groupPlan{groups: []plannedGroup{{Group: source.Shard}}, refused: map[string]int{}}
 }
 
 // set replaces the plan of a stream. One without groups makes it start again
@@ -252,7 +253,7 @@ var errTooManyExports = fmt.Errorf("the window needs more than %d exports", maxW
 // groups have every series once.
 func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, sink packSink) (windowBuild, error) {
 	stream := tenant.String() + "\x00" + source.ID
-	w := windowGroups{plan: cfg.Groups.get(stream), maxGuess: maxMergedUnverified}
+	w := windowGroups{plan: cfg.Groups.get(stream, source), maxGuess: maxMergedUnverified}
 	total := windowBuild{normalized: cfg.Normalization != NormalizeOff}
 	err := w.build(ctx, cfg, source, tenant, start, end, sink, &total)
 	cfg.Groups.set(stream, w.next(err, ctx.Err() != nil))

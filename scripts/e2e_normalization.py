@@ -5,7 +5,8 @@ A Hot cluster and a reference cluster receive the same writes. Two vmtier
 services archive the same Hot windows, one in the normalized form (ADR 0021)
 and one with the exported blocks unchanged. A third one archives through a stock
 vmselect that refuses to select more than a few series, so that it exports each
-window in groups of series (ADR 0039). Every answer of stock vmselect over
+window in groups of series (ADR 0039), and a fourth one archives the fixed
+shards of that source. Every answer of stock vmselect over
 either archive is compared with the reference, which keeps all samples and has
 no Cold tier.
 
@@ -58,6 +59,13 @@ INTERVAL = 30000
 DENSE_INTERVAL = 250
 # The series that the source of the grouped archive lets one request select.
 GROUP_SERIES = 3
+# The fixed shards of the sharded archive: the leaves of this tree.
+SHARD_TREE = {
+    'label': '__name__', 'prefixes': ['c', 'd'],
+    'with': {'label': 'case', 'prefixes': ['s', 'v']},
+    'without': {'label': '__name__', 'prefixes': ['o', 't']},
+}
+SHARDS = 4
 # The tenant whose archived windows hold no samples.
 EMPTY_TENANT = '3:3'
 EXTRA_EXPRESSIONS = [
@@ -272,15 +280,19 @@ class _NormalizationRunner:
         self.report['checks'].append(
             'the storage nodes hold conflicting rows: the reference returns the greater number, and a number before a stale marker')
 
-    def archive(self, form, name=None, source_port=None):
+    def archive(self, form, name=None, source_port=None, shards=None):
         name = name or form
+        source = {'id': 'hot', 'url': f'http://127.0.0.1:{source_port or self.hot.select}'}
+        if shards:
+            source['shards'] = shards
+        streams = len(self.tenants) * (SHARDS if shards else 1)
         root = self.work / name
         store, catalog_dir = root / 'objects', root / 'catalog'
         root.mkdir()
         cfg = {
             'store': {'type': 'local', 'path': str(store)},
             'catalog': {'type': 'sqlite', 'path': str(catalog_dir), 'id': 'normalization-' + name},
-            'tenants': self.tenants, 'sources': [{'id': 'hot', 'url': f'http://127.0.0.1:{source_port or self.hot.select}'}],
+            'tenants': self.tenants, 'sources': [source],
             'archive_age': f'{self.age_ms}ms', 'hot_retention': '240h', 'lateness': '30m',
             'safety_margin': '30m', 'window': '1h', 'lateness_enforced': True,
             'coverage_start_ms': self.start, 'service': {'archive_interval': '100ms'},
@@ -298,7 +310,7 @@ class _NormalizationRunner:
             f'http://127.0.0.1:{http}/health')
         wait_ready(process, http, self.work)
         state = snapshot(catalog_dir / 'catalog.db')
-        windows = len(self.tenants) * (self.boundary - self.start) // HOUR
+        windows = streams * (self.boundary - self.start) // HOUR
         assert len(state['windows']) == windows, f'{form}: {len(state["windows"])} windows, want {windows}'
         assert all(row['end_ms'] == self.boundary for row in state['coverage']), state['coverage']
         assert_stream_totals(state['coverage'], state['windows'], state['packs'])
@@ -314,7 +326,7 @@ class _NormalizationRunner:
         assert counters['vmtier_archive_normalization_fallbacks_total'] == 0, counters
         # No pack belongs to the tenant whose windows are empty.
         empty = {window['id'] for window in state['windows'] if window['tenant'] == EMPTY_TENANT}
-        assert len(empty) == (self.boundary - self.start) // HOUR
+        assert len(empty) == streams // len(self.tenants) * (self.boundary - self.start) // HOUR
         assert not [ref for ref in state['packs'] if ref['window_id'] in empty], 'an empty window published a pack'
         self.services[name] = {'process': process, 'rpc': rpc, 'http': http, 'store': store, 'state': state}
         self.report['forms'][name] = {'windows': windows, 'packs': len(state['packs']), 'stored': stored,
@@ -426,6 +438,21 @@ class _NormalizationRunner:
         assert grouped['rows'] == whole['stored']['rows'], (grouped, whole['stored'])
         self.report['checks'].append(
             'a source that lets a request select few series is archived in groups, with the samples of the whole export')
+        self.check_shards(port)
+
+    def check_shards(self, port):
+        """Archive the fixed shards of the same limited source, each in groups."""
+        sharded, counters = self.archive('lossless', 'sharded', port, SHARD_TREE)
+        whole = self.report['forms']['lossless']
+        assert counters['vmtier_archive_samples_total'] == whole['counters']['vmtier_archive_samples_total'], counters
+        assert (sharded['rows'], sharded['series']) == (whole['stored']['rows'], whole['stored']['series']), (sharded, whole)
+        # Some shard has more series than one request may select.
+        assert counters['vmtier_archive_series_groups_total'] > self.report['forms']['sharded']['windows'], counters
+        state = self.services['sharded']['state']
+        filled = {window['source_id'] for window in state['windows'] for ref in state['packs'] if ref['window_id'] == window['id']}
+        assert filled == {f'hot.{i:04d}' for i in range(SHARDS)}, f'only {filled} have series'
+        self.report['checks'].append(
+            'the shards of a source hold together the series and samples of the whole export, and each has some')
 
     def check_cold_only(self):
         for form, service in self.services.items():

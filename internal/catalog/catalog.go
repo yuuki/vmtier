@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -31,6 +32,10 @@ type Contract struct {
 	DedupMS       int64    `json:"dedup_ms"`
 	Tenants       []string `json:"tenants"`
 	Sources       []Source `json:"sources"`
+	// ShardedSources tells which of the sources are shards. Without any it is
+	// left out, so that such a contract is the same as before there were shards.
+	// A release that does not know the field refuses the contract.
+	ShardedSources []ShardedSource `json:"sharded_sources,omitempty"`
 }
 
 func validID(id string) bool {
@@ -49,6 +54,8 @@ func canonicalContract(c Contract) Contract {
 	c.Sources = append([]Source(nil), c.Sources...)
 	sort.Strings(c.Tenants)
 	sort.Slice(c.Sources, func(i, j int) bool { return c.Sources[i].ID < c.Sources[j].ID })
+	c.ShardedSources = append([]ShardedSource(nil), c.ShardedSources...)
+	sort.Slice(c.ShardedSources, func(i, j int) bool { return c.ShardedSources[i].ID < c.ShardedSources[j].ID })
 	return c
 }
 func EqualContract(a, b Contract) bool {
@@ -60,13 +67,16 @@ func validateContract(c Contract) error {
 	if c.CoverageStart < 0 || c.WindowMS <= 0 || c.CoverageStart%c.WindowMS != 0 || c.DedupMS != 1 || c.LatenessMS < 0 || c.AgeMS <= c.LatenessMS {
 		return errors.New("invalid catalog time/dedup/age/lateness contract")
 	}
-	if len(c.Tenants) < 1 || len(c.Tenants) > 100 || len(c.Sources) < 1 || len(c.Sources) > 100 {
-		return errors.New("catalog requires 1..100 tenants and sources")
+	if len(c.Tenants) < 1 || len(c.Tenants) > 100 || len(c.Sources) < 1 || len(c.Sources) > MaxSources || len(c.Tenants)*len(c.Sources) > MaxStreams {
+		return fmt.Errorf("catalog requires 1..100 tenants, 1..%d sources and at most %d streams", MaxSources, MaxStreams)
 	}
 	if err := validateContractTenants(c.Tenants); err != nil {
 		return err
 	}
-	return validateContractSources(c.Sources)
+	if err := validateContractSources(c.Sources); err != nil {
+		return err
+	}
+	return validateContractShards(c)
 }
 
 func validateContractTenants(list []string) error {
