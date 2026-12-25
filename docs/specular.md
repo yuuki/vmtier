@@ -255,7 +255,7 @@ of every mutant.
 | `rejected` | 26 | The trace search cannot reproduce the failing run: detected |
 | `unprojected` | 2 | The run has no projection onto the model (`record-after-put`, `swallow-record-error`: an object or an attempt whose key the ledger never had): detected |
 | `no run kept` | 7 | The mutants of the groups of series: the simulation has one series for each window and passes; a test of its own detects them |
-| `accepted` | 22 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
+| `accepted` | 24 | The failing run is a behavior of the TLA+ model: this check cannot see the defect |
 
 For `collector-ignores-abort-error`, the failed abort leaves the upload
 in progress. The pending forget call already lists the key as deleted.

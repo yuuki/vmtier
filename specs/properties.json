@@ -721,13 +721,16 @@
       "internal/seriesgroup:TestMergeUndoesANode",
       "internal/archive:TestSplitOfMoreValuesThanTheSourceLists",
       "internal/archive:TestFailedAttemptKeepsItsGroups",
-      "internal/archive:TestDivideRandomValues"
+      "internal/archive:TestDivideRandomValues",
+      "internal/archive:TestMergedGroupThatFailsIsTakenApart",
+      "internal/archive:TestMergedGroupDoesNotFallBack",
+      "internal/archive:TestRandomWindowsHaveEverySeriesOnce"
     ],
     "assumes": [
       "A-VM-2"
     ],
     "status": "checked",
-    "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step."
+    "note": "The model takes the split into two nonempty parts as given; S-GROUP-1 proves for the trees of the code that the parts divide the series, and that the two sides of a node are the group of the node. That each part has a series is tested only: a split without it repeats the export and publishes nothing. The model has no liveness property, no bound on the groups and no fallback to the exported form, and its verification is one step. It has no loads either: it merges and splits any groups that are not verified, so it covers every choice of the code, and a merged group that is taken apart is a series of splits."
   },
   {
    "id": "S-ARCH-1",
