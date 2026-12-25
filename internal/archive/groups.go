@@ -37,9 +37,25 @@ type GroupHints struct {
 // groupPlan is what one attempt at a window leaves for the next.
 type groupPlan struct {
 	groups []plannedGroup
-	// refused has the selectors of groups that exceeded a limit, with the
-	// number of windows for which no groups are merged into them.
+	// refused has the selectors of groups that failed, with the number of
+	// complete builds during which no groups are merged into them.
 	refused map[string]int
+	// maxLoad is the largest load of merged groups if it is not zero. A merged
+	// group that failed below maxMergedLoad has shown that the source has a
+	// limit that the load does not see. After raiseIn complete builds it is
+	// raised, and patience is the raiseIn that follows.
+	maxLoad           float64
+	raiseIn, patience int
+	// noGuess is set after a failed guess, until a build is complete.
+	noGuess bool
+}
+
+// mergeLimit is the largest load of groups that are merged.
+func (p *groupPlan) mergeLimit() float64 {
+	if p.maxLoad > 0 {
+		return min(p.maxLoad, maxMergedLoad)
+	}
+	return maxMergedLoad
 }
 
 // plannedGroup is a group of series and what is known of its size.
@@ -49,6 +65,17 @@ type plannedGroup struct {
 	// verified last. It has a meaning only if known is true.
 	load  float64
 	known bool
+	// parts has the groups that were merged into this one. They come back if
+	// it fails, so a merge never makes a window fail for good. They are
+	// forgotten when it is verified.
+	parts []plannedGroup
+}
+
+func (g plannedGroup) leaves() []plannedGroup {
+	if len(g.parts) == 0 {
+		return []plannedGroup{g}
+	}
+	return g.parts
 }
 
 // get returns the plan of a stream: at first one group with every series.
@@ -57,7 +84,8 @@ func (h *GroupHints) get(stream string) groupPlan {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if plan := h.streams[stream]; len(plan.groups) > 0 {
-			return groupPlan{groups: slices.Clone(plan.groups), refused: maps.Clone(plan.refused)}
+			plan.groups, plan.refused = slices.Clone(plan.groups), maps.Clone(plan.refused)
+			return plan
 		}
 	}
 	return groupPlan{groups: []plannedGroup{{}}, refused: map[string]int{}}
@@ -86,12 +114,23 @@ const (
 	maxMergedLoad = 0.6
 	// maxMergedUnverified bounds the groups that are merged on a guess.
 	maxMergedUnverified = 16
-	// refusedWindows is the number of windows after which a group that
-	// exceeded a limit can be tried again.
+	// minMergedLoad keeps a learned limit above zero, so that it can be raised.
+	minMergedLoad = 1e-6
+	// maxMergedLoadFull applies after an attempt that ran out of packs, when
+	// fewer groups are worth more than room for growth.
+	maxMergedLoadFull = 0.9
+	// refusedWindows is the number of complete builds after which a group that
+	// failed can be tried again.
 	refusedWindows = 24
+	// maxPatience bounds the time between two tries of larger groups.
+	maxPatience = 64 * refusedWindows
 	// recentGroups is the number of groups whose loads give the guess.
 	recentGroups = 4
 )
+
+// errMergedNotNormalizable reports that a merged group would need the exported
+// form for the sake of one series.
+var errMergedNotNormalizable = errors.New("a merged group of series is not normalizable")
 
 var errTooManyExports = fmt.Errorf("the window needs more than %d exports", maxWindowExports)
 
@@ -105,10 +144,10 @@ var errTooManyExports = fmt.Errorf("the window needs more than %d exports", maxW
 // groups have every series once.
 func buildVerifiedPacks(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, sink packSink) (windowBuild, error) {
 	stream := tenant.String() + "\x00" + source.ID
-	w := windowGroups{plan: cfg.Groups.get(stream)}
+	w := windowGroups{plan: cfg.Groups.get(stream), maxGuess: maxMergedUnverified}
 	total := windowBuild{normalized: cfg.Normalization != NormalizeOff}
 	err := w.build(ctx, cfg, source, tenant, start, end, sink, &total)
-	cfg.Groups.set(stream, w.next(err))
+	cfg.Groups.set(stream, w.next(err, ctx.Err() != nil))
 	return total, err
 }
 
@@ -118,6 +157,11 @@ type windowGroups struct {
 	// done has the verified groups. Those of plan.groups are left. Together
 	// they are the leaves of a tree in its order.
 	done []plannedGroup
+	// maxGuess bounds the groups that are merged on a guess. A wrong guess of n
+	// groups sets it to n/2, but not below 2, and each right one raises it by one.
+	maxGuess int
+	// lowered is set when this attempt has lowered plan.maxLoad.
+	lowered bool
 }
 
 func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, start, end int64, sink packSink, total *windowBuild) error {
@@ -129,9 +173,14 @@ func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, ten
 			return errTooManyExports
 		}
 		w.mergeUnverified()
-		group := w.plan.groups[0].Group
+		group, merged := w.plan.groups[0].Group, len(w.plan.groups[0].parts) > 0
 		total.exports++
-		build, err := buildGroup(ctx, cfg, source, tenant, group, start, end, catalog.MaxPacksPerWindow-total.packs, sink)
+		build, err := buildGroup(ctx, cfg, source, tenant, group, start, end, catalog.MaxPacksPerWindow-total.packs, !merged, sink)
+		if merged && ctx.Err() == nil && (errors.Is(err, pack.ErrTooLarge) || errors.Is(err, errMergedNotNormalizable)) {
+			w.unmerge(err)
+			slog.Info("took a merged group of series apart", "tenant", tenant.String(), "source", source.ID, "start_ms", start, "end_ms", end, "groups", len(w.done)+len(w.plan.groups), "error", err)
+			continue
+		}
 		if err != nil {
 			parts, splitErr := splitTooLarge(ctx, cfg, source, tenant, group, start, end, err)
 			if splitErr != nil {
@@ -150,6 +199,9 @@ func (w *windowGroups) build(ctx context.Context, cfg Config, source Source, ten
 			return err
 		}
 		total.add(build)
+		if merged && !w.plan.groups[0].known {
+			w.maxGuess = min(w.maxGuess+1, maxMergedUnverified)
+		}
 		w.done = append(w.done, plannedGroup{Group: group, load: build.load, known: true})
 		w.plan.groups = w.plan.groups[1:]
 	}
@@ -166,21 +218,56 @@ func (w *windowGroups) split(parts []seriesgroup.Group) {
 	w.plan.groups = append(planned, w.plan.groups[1:]...)
 }
 
+// unmerge puts the parts of the next group back in its place after it failed.
+// If their loads were known, the source has a limit that the loads do not
+// show, and other groups that were merged to this size would fail as well.
+func (w *windowGroups) unmerge(err error) {
+	failed := w.plan.groups[0]
+	w.plan.refused[failed.Selector()] = refusedWindows
+	switch {
+	case !failed.known:
+		w.maxGuess = max(2, len(failed.parts)/2)
+	case errors.Is(err, pack.ErrTooLarge):
+		w.lowerMaxLoad(failed.load * 0.7)
+	}
+	w.takeApart()
+}
+
+// takeApart restores the parts of all groups that are left, and merges those of
+// known size again as far as it is still allowed.
+func (w *windowGroups) takeApart() {
+	var parts []plannedGroup
+	for _, g := range w.plan.groups {
+		parts = append(parts, g.leaves()...)
+	}
+	w.plan.groups = w.mergeKnown(parts, w.plan.mergeLimit())
+}
+
+func (w *windowGroups) lowerMaxLoad(load float64) {
+	w.plan.maxLoad = max(minMergedLoad, min(load, w.plan.mergeLimit()))
+	if !w.lowered {
+		w.lowered = true
+		w.plan.patience = min(max(refusedWindows, 2*w.plan.patience), maxPatience)
+	}
+	w.plan.raiseIn = w.plan.patience
+}
+
 // mergeUnverified merges the next group with the parts of the same node that
 // follow it, if groups of the size of those that were verified last would stay
 // within the limits together. A split does not know how many series fit into
-// one export, so its parts can be far too small. A wrong guess costs one export.
-// Groups whose size is known are left alone: they were merged before.
+// one export, so its parts can be far too small. A wrong guess costs an export
+// and halves the next guess. Groups whose size is known are left alone: they
+// were merged before.
 func (w *windowGroups) mergeUnverified() {
-	if len(w.done) == 0 {
+	if len(w.done) == 0 || w.plan.noGuess {
 		return
 	}
 	load := 0.0
 	for _, g := range w.done[max(0, len(w.done)-recentGroups):] {
 		load = max(load, g.load)
 	}
-	for n := min(maxMergedUnverified, len(w.plan.groups)); n > 1; n-- {
-		if load*float64(n) > maxMergedLoad || slices.ContainsFunc(w.plan.groups[:n], func(g plannedGroup) bool { return g.known }) {
+	for n := min(w.maxGuess, len(w.plan.groups)); n > 1; n-- {
+		if load*float64(n) > w.plan.mergeLimit() || slices.ContainsFunc(w.plan.groups[:n], func(g plannedGroup) bool { return g.known }) {
 			continue
 		}
 		// Only the parts of one node become one group.
@@ -193,29 +280,69 @@ func (w *windowGroups) mergeUnverified() {
 }
 
 // next returns the plan for the next attempt or window. The verified groups
-// are merged where their loads allow it.
-func (w *windowGroups) next(err error) groupPlan {
-	done := w.merge(w.done, func(g plannedGroup) bool { return g.load <= maxMergedLoad })
-	if errors.Is(err, pack.ErrPackLimit) || errors.Is(err, errTooManyExports) {
+// are merged where their loads allow it. interrupted reports that the attempt
+// ended at its deadline or with the process, which says nothing about a group.
+func (w *windowGroups) next(err error, interrupted bool) groupPlan {
+	switch {
+	case err == nil:
+		w.completed()
+	case errors.Is(err, pack.ErrPackLimit) || errors.Is(err, errTooManyExports):
+		done := w.mergeKnown(w.done, max(w.plan.mergeLimit(), maxMergedLoadFull))
 		if len(done) == len(w.done) {
 			// Only other groups can need fewer packs.
 			return groupPlan{}
 		}
-	}
-	if err == nil {
-		for selector, windows := range w.plan.refused {
-			if windows <= 1 {
-				delete(w.plan.refused, selector)
-			} else {
-				w.plan.refused[selector] = windows - 1
+		w.plan.groups = append(done, w.plan.groups...)
+		return w.plan
+	case !interrupted && len(w.plan.groups) > 0 && len(w.plan.groups[0].parts) > 0:
+		// The parts may not have this error, for example a timeout of one
+		// query. No group is larger than a verified one in the next attempt,
+		// so that not each of them has to fail once.
+		w.plan.refused[w.plan.groups[0].Selector()] = refusedWindows
+		w.plan.noGuess = true
+		largest := 0.0
+		for _, g := range slices.Concat(w.done, w.plan.groups) {
+			for _, leaf := range g.leaves() {
+				if leaf.known && leaf.load < 1 {
+					largest = max(largest, leaf.load)
+				}
 			}
 		}
+		w.lowerMaxLoad(largest)
+		w.takeApart()
 	}
-	return groupPlan{groups: append(done, w.plan.groups...), refused: w.plan.refused}
+	w.plan.groups = append(w.mergeKnown(w.done, w.plan.mergeLimit()), w.plan.groups...)
+	return w.plan
+}
+
+// completed counts down to the next try of larger groups.
+func (w *windowGroups) completed() {
+	w.plan.noGuess = false
+	for selector, builds := range w.plan.refused {
+		if builds <= 1 {
+			delete(w.plan.refused, selector)
+		} else {
+			w.plan.refused[selector] = builds - 1
+		}
+	}
+	if w.plan.maxLoad == 0 {
+		return
+	}
+	if w.plan.raiseIn--; w.plan.raiseIn <= 0 {
+		w.plan.raiseIn = w.plan.patience
+		if w.plan.maxLoad *= 1.5; w.plan.maxLoad >= maxMergedLoad {
+			w.plan.maxLoad = 0
+		}
+	}
+}
+
+// mergeKnown merges groups of known size up to a load.
+func (w *windowGroups) mergeKnown(groups []plannedGroup, limit float64) []plannedGroup {
+	return w.merge(groups, func(g plannedGroup) bool { return g.known && g.load <= limit })
 }
 
 // merge merges the two sides of a node as long as allowed permits the result,
-// and never into a group that exceeded a limit. The groups are in the order of
+// and never into a group that failed. The groups are in the order of
 // their tree, so the sides of a node without other leaves are neighbors.
 func (w *windowGroups) merge(groups []plannedGroup, allowed func(plannedGroup) bool) []plannedGroup {
 	var out []plannedGroup
@@ -223,7 +350,7 @@ func (w *windowGroups) merge(groups []plannedGroup, allowed func(plannedGroup) b
 		for len(out) > 0 {
 			last := out[len(out)-1]
 			node, ok := seriesgroup.Merge(last.Group, g.Group)
-			merged := plannedGroup{Group: node, load: last.load + g.load, known: last.known && g.known}
+			merged := plannedGroup{Group: node, load: last.load + g.load, known: last.known && g.known, parts: slices.Concat(last.leaves(), g.leaves())}
 			if !ok || w.plan.refused[node.Selector()] > 0 || !allowed(merged) {
 				break
 			}
@@ -246,10 +373,17 @@ func groupLoad(cfg Config, build windowBuild) (float64, error) {
 	if build.fallback {
 		return 1, nil
 	}
+	// longSampleBytes is a long sample in the raw response.
+	const longSampleBytes = 38
 	share := func(used, limit int64) float64 { return float64(used) / float64(limit) }
 	load := max(share(build.countBytes, maxCountBytes), share(int64(build.samples), int64(cfg.MaxSamples)))
 	if !build.normalized {
-		return max(load, share(int64(build.stats.PhysicalSamples), int64(cfg.MaxSamples)), share(build.stats.NativeInputBytes, limits.MaxInputBytes)), nil
+		return max(load,
+			share(int64(build.stats.PhysicalSamples), int64(cfg.MaxSamples)),
+			share(build.stats.NativeInputBytes, limits.MaxInputBytes),
+			// Only a normalized build measures the raw response.
+			share(int64(build.samples)*longSampleBytes+build.countBytes, maxOracleBytes),
+		), nil
 	}
 	return max(load,
 		share(build.stats.RetainedBytes, limits.MaxInputBytes),
@@ -266,6 +400,7 @@ func (b *windowBuild) add(group windowBuild) {
 	b.stats.Records += group.stats.Records
 	b.stats.StoredSamples += group.stats.StoredSamples
 	b.stats.StoredBlocks += group.stats.StoredBlocks
+	b.stats.RetainedBytes = max(b.stats.RetainedBytes, group.stats.RetainedBytes)
 	b.samples += group.samples
 	b.rawBytes = max(b.rawBytes, group.rawBytes)
 	b.normalized = b.normalized && group.normalized

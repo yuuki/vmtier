@@ -100,8 +100,10 @@ type windowBuild struct {
 // unchanged, so that unusual series do not stop the coverage of their stream
 // (ADR 0021). The builder decides that before it emits a pack, so the first
 // attempt has staged nothing. A group whose export exceeds the limits of the
-// exported form is not exported again. The sink keeps nothing here.
-func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, maxPacks int, sink packSink) (windowBuild, error) {
+// exported form is not exported again. Without fallback the group is not
+// either, and the error matches errMergedNotNormalizable. The sink keeps nothing
+// here.
+func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tenant, group seriesgroup.Group, start, end int64, maxPacks int, fallback bool, sink packSink) (windowBuild, error) {
 	sink.begin()
 	if cfg.Normalization == NormalizeOff {
 		return buildAttempt(ctx, cfg, source, tenant, group, start, end, maxPacks, false, sink.emit)
@@ -112,6 +114,9 @@ func buildGroup(ctx context.Context, cfg Config, source Source, tenant pack.Tena
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return build, ctxErr
+	}
+	if !fallback {
+		return build, fmt.Errorf("%w: %w", errMergedNotNormalizable, err)
 	}
 	// The exported form counts every exported row and byte, and emits packs
 	// before it reaches a limit. The export was read to its end, so a window

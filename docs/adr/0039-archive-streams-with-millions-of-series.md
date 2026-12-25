@@ -246,11 +246,23 @@ comparison and count checks, with the limits above applied to the group.
   a window can be far too fine, because the index says nothing about the samples or
   bytes of a series. The groups that are left are therefore merged in the same
   attempt, before their export, when the groups before them prove small. This is a
-  guess that can cost an export. The limits of the source are not known, so a group
-  that exceeded a limit is not formed again for 24 windows. After a restart the indexes of the last published
-  window give the sizes of the series and their names, from which the groups are
-  computed again; a shared pack does not record its groups. All of this is a hint: a
-  wrong tree costs time or fails the window, and never makes a wrong one.
+  guess that can cost an export, and a wrong one halves the number of groups that
+  the next one can merge. After an attempt that ran out of packs the limit is 90%,
+  because fewer groups are then worth more than room for growth.
+- A merge never makes a window fail for good. The limits of the source are not
+  known, and an error such as a timeout of one query does not say that the size
+  caused it. A merged group that fails is therefore taken apart: in the same attempt
+  after a size limit, or if one of its series would force all of them into the
+  exported form, and for the next attempt after another error. The failed
+  group is not formed again for 24 complete builds. If the sizes of its parts were
+  known, the load up to which groups are merged is lowered below that of the
+  failed group. It is raised by half after 24 complete builds, and after each new
+  failure the wait doubles, up to 1,536. A refusal of single groups would not be
+  enough: all of them would end together, and every group would fail again.
+- After a restart the indexes of the last published window give the sizes of the
+  series and their names, from which the groups are computed again; a shared pack
+  does not record its groups. All of this is a hint: a wrong tree costs time or
+  fails the window, and never makes a wrong one.
 - A failed attempt at a divided window leaves a pack for each verified group in the
   object store. The delay before the next attempt therefore doubles with each such
   failure of the stream, up to one hour.

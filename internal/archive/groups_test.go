@@ -897,7 +897,7 @@ func TestPackLimitMergesSmallGroups(t *testing.T) {
 	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) {
 		t.Fatal(err)
 	}
-	if n := len(cfg.Groups.get(hotStream).groups); n >= len(groups)-catalog.MaxPacksPerWindow/2 {
+	if n := len(cfg.Groups.get(hotStream).groups); n >= len(groups)-catalog.MaxPacksPerWindow/2 || n < len(groups)-catalog.MaxPacksPerWindow {
 		t.Fatalf("%d of %d groups are left for the next attempt", n, len(groups))
 	}
 	attempts := 1
@@ -1242,4 +1242,356 @@ func TestPackLimitDoesNotSplit(t *testing.T) {
 	if _, err := k.build(cfg); !errors.Is(err, pack.ErrPackLimit) || len(source.exports) != 1 || source.index != 0 {
 		t.Fatalf("%d exports and %d index requests: %v", len(source.exports), source.index, err)
 	}
+}
+
+// Each limit that the archiver knows can decide the load of a group.
+func TestGroupLoad(t *testing.T) {
+	cfg := Config{MaxSamples: 1000}
+	cfg.PackLimits.MaxInputBytes, cfg.PackLimits.MaxReadBytes, cfg.PackLimits.MaxReadRows = 10000, 100000, 50000
+	normalized := func(set func(*windowBuild)) windowBuild {
+		b := windowBuild{normalized: true}
+		set(&b)
+		return b
+	}
+	exported := func(set func(*windowBuild)) windowBuild {
+		b := windowBuild{}
+		set(&b)
+		return b
+	}
+	for name, tc := range map[string]struct {
+		build windowBuild
+		want  float64
+	}{
+		"empty":             {normalized(func(*windowBuild) {}), 0},
+		"samples":           {normalized(func(b *windowBuild) { b.samples = 500 }), 0.5},
+		"count response":    {normalized(func(b *windowBuild) { b.countBytes = maxCountBytes / 2 }), 0.5},
+		"retained bytes":    {normalized(func(b *windowBuild) { b.stats.RetainedBytes = 5000 }), 0.5},
+		"raw response":      {normalized(func(b *windowBuild) { b.rawBytes = maxOracleBytes / 2 }), 0.5},
+		"rows read":         {normalized(func(b *windowBuild) { b.stats.PhysicalSamples = 25000 }), 0.5},
+		"bytes read":        {normalized(func(b *windowBuild) { b.stats.NativeInputBytes = 50000 }), 0.5},
+		"fallback":          {exported(func(b *windowBuild) { b.fallback = true }), 1},
+		"off, rows":         {exported(func(b *windowBuild) { b.stats.PhysicalSamples = 500 }), 0.5},
+		"off, bytes":        {exported(func(b *windowBuild) { b.stats.NativeInputBytes = 5000 }), 0.5},
+		"off, raw response": {exported(func(b *windowBuild) { b.countBytes = maxCountBytes / 100; b.samples = 1 }), 0.01},
+	} {
+		if got, err := groupLoad(cfg, tc.build); err != nil || got < tc.want*0.999 || got > tc.want*1.001 {
+			t.Errorf("%s: load %v, want %v: %v", name, got, tc.want, err)
+		}
+	}
+	// Without normalization the size of the raw response is an estimate.
+	big := Config{MaxSamples: 10_000_000}
+	if got, err := groupLoad(big, windowBuild{samples: maxOracleBytes / 76}); err != nil || got < 0.499 || got > 0.501 {
+		t.Errorf("load %v of a raw response of half its limit: %v", got, err)
+	}
+}
+
+// The sizes that the load uses are close to the real ones.
+func TestGroupStatisticsFollowTheSize(t *testing.T) {
+	source := &groupSource{series: letterNames(200), samples: 50}
+	var k keptSeries
+	build, err := k.build(source.config(100000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := int64(len(source.answer("count_over_time", source.series)))
+	if build.countBytes < counts*8/10 || build.countBytes > counts*2 {
+		t.Errorf("estimated %d bytes for a count response of %d", build.countBytes, counts)
+	}
+	export := int64(len(source.native(source.series, 1)))
+	if build.stats.RetainedBytes < export*8/10 || build.stats.RetainedBytes > export*10 {
+		t.Errorf("%d retained bytes for an export of %d", build.stats.RetainedBytes, export)
+	}
+}
+
+// A failure that does not depend on a known limit can still come from the size
+// of a merged group. The next attempt has the parts again, and not every merged
+// group fails once.
+func TestMergedGroupThatFailsIsTakenApart(t *testing.T) {
+	for name, limit := range map[string]int{"guessed group": 4, "verified groups": 20} {
+		t.Run(name, func(t *testing.T) {
+			source := &groupSource{series: letterNames(300), samples: 1}
+			cfg := source.config(150)
+			cfg.HTTPClient.Transport = indexSource{source, targetGroupSeries}
+			source.refuse = func(path string, matching int) (int, string) {
+				if path == "query" && matching > limit {
+					return http.StatusServiceUnavailable, "timeout exceeded during query execution: 30 seconds; increase -search.maxQueryDuration"
+				}
+				return 0, ""
+			}
+			failed := 0
+			for range 2 * refusedWindows {
+				var k keptSeries
+				if _, err := k.build(cfg); err != nil {
+					failed++
+					continue
+				}
+				k.requireEachOnce(t, source.series)
+			}
+			if failed == 0 || failed > 2 {
+				t.Fatalf("%d attempts failed", failed)
+			}
+		})
+	}
+}
+
+// One series that cannot be normalized does not take others with it.
+func TestMergedGroupDoesNotFallBack(t *testing.T) {
+	source := &groupSource{series: letterNames(600), samples: 10}
+	source.scales = func(labels map[string]string) bool { return strings.HasSuffix(labels["__name__"], "_597") }
+	cfg := source.config(3000)
+	cfg.HTTPClient.Transport = indexSource{source, targetGroupSeries}
+	for window := range 4 {
+		source.exports = nil
+		var k keptSeries
+		if _, err := k.build(cfg); err != nil {
+			t.Fatal(err)
+		}
+		k.requireEachOnce(t, source.series)
+		again := 0
+		for i, export := range source.exports[1:] {
+			if slices.EqualFunc(export, source.exports[i], func(a, b map[string]string) bool { return maps.Equal(a, b) }) {
+				again += len(export)
+			}
+		}
+		if again != 1 {
+			t.Fatalf("%d series were exported in their exported form in window %d", again, window)
+		}
+	}
+}
+
+// A limit of the source that the loads do not show is learned from the first
+// merged group that exceeds it. Larger groups are tried again later, and less
+// and less often.
+func TestSourceLimitIsLearned(t *testing.T) {
+	source := &groupSource{series: letterNames(300), samples: 1}
+	limit := 15
+	source.refuse = func(path string, matching int) (int, string) {
+		if path == "query" && matching > limit {
+			return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 15"
+		}
+		return 0, ""
+	}
+	cfg := source.config(100000)
+	cfg.HTTPClient.Transport = indexSource{source, targetGroupSeries}
+	var failed, groups []int
+	run := func(windows int) {
+		for range windows {
+			source.exports = nil
+			var k keptSeries
+			build, err := k.build(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.requireEachOnce(t, source.series)
+			failed, groups = append(failed, len(source.exports)-build.groups), append(groups, build.groups)
+		}
+	}
+	const windows = 7 * refusedWindows
+	run(windows)
+	quiet, total := 0, 0
+	for _, n := range failed[1:] {
+		total += n
+		if n == 0 {
+			quiet++
+		}
+	}
+	if total > 24 || quiet < windows-12 || groups[windows-1] > 100 {
+		t.Fatalf("failed exports %v for %v groups", failed, groups)
+	}
+	if late := failed[4*refusedWindows:]; slices.Max(late) > 3 {
+		t.Fatalf("failed exports of the later windows: %v", late)
+	}
+	// A limit that is gone is noticed.
+	limit = 1000
+	run(3 * maxPatience / refusedWindows)
+	if n := groups[len(groups)-1]; n > groups[windows-1]/2 {
+		t.Fatalf("still %d groups after %d without the limit, before it %d", n, 3*maxPatience/refusedWindows, groups[windows-1])
+	}
+}
+
+// Whatever the series, limits and failures are, a complete build has every
+// series once, and the groups for the next attempt are the leaves of a tree in
+// its order.
+func TestRandomWindowsHaveEverySeriesOnce(t *testing.T) {
+	complete, failures := 0, 0
+	for seed := range uint64(60) {
+		rng := rand.New(rand.NewPCG(seed, 77))
+		randomSeries := func() []map[string]string {
+			alphabet := []string{"a", "b", "_", ".", "|", "\\", "é", "\x01", "\ufffd", "zz"}
+			seen := map[string]bool{}
+			var series []map[string]string
+			for range 5 + rng.IntN(100) {
+				labels := map[string]string{"__name__": ""}
+				for _, label := range []string{"__name__", "l", "job"} {
+					for range rng.IntN(4) {
+						labels[label] += alphabet[rng.IntN(len(alphabet))]
+					}
+				}
+				key, _ := json.Marshal(labels)
+				if len(labels) > 1 && !seen[string(key)] {
+					seen[string(key)] = true
+					series = append(series, labels)
+				}
+			}
+			return series
+		}
+		source := &groupSource{series: randomSeries(), samples: 2 + rng.IntN(3), replicas: 1 + rng.IntN(2)}
+		if rng.IntN(4) == 0 {
+			source.scales = func(labels map[string]string) bool { return strings.HasPrefix(labels["l"], "b") }
+		}
+		sourceLimit, down := 1000, 0
+		if rng.IntN(2) == 0 {
+			sourceLimit = 5 + rng.IntN(40)
+		}
+		source.refuse = func(path string, matching int) (int, string) {
+			if down > 0 && rng.IntN(down) == 0 {
+				return http.StatusServiceUnavailable, "down"
+			}
+			if path == "query" && matching > sourceLimit {
+				return http.StatusUnprocessableEntity, "the number of matching timeseries exceeds 1"
+			}
+			return 0, ""
+		}
+		cfg := source.config(source.samples * (10 + rng.IntN(60)))
+		if rng.IntN(3) == 0 {
+			cfg.Normalization = NormalizeOff
+		}
+		cfg.HTTPClient.Transport = indexSource{source, []int64{1, 100, targetGroupSeries}[rng.IntN(3)]}
+		for range 10 {
+			down = rng.IntN(2) * (5 + rng.IntN(100))
+			if rng.IntN(3) == 0 {
+				source.series = randomSeries()
+			}
+			var k keptSeries
+			if _, err := k.build(cfg); err != nil {
+				failures++
+			} else {
+				complete++
+				k.requireEachOnce(t, source.series)
+			}
+			plan := cfg.Groups.get(hotStream)
+			var tree []seriesgroup.Group
+			for _, g := range plan.groups {
+				group := g.Group
+				for len(tree) > 0 {
+					node, ok := seriesgroup.Merge(tree[len(tree)-1], group)
+					if !ok {
+						break
+					}
+					group, tree = node, tree[:len(tree)-1]
+				}
+				tree = append(tree, group)
+			}
+			if len(tree) != 1 || len(tree[0]) != 0 {
+				t.Fatalf("seed %d: the next groups are not the leaves of a tree: %v", seed, tree)
+			}
+		}
+	}
+	if complete < 200 || failures < 50 {
+		t.Fatalf("%d builds were complete and %d failed", complete, failures)
+	}
+}
+
+// What an attempt learns decides which groups the next one starts with.
+func TestPlanAfterAnAttempt(t *testing.T) {
+	var names []weighted
+	for _, labels := range letterNames(64) {
+		names = append(names, weighted{labels["__name__"], targetGroupSeries})
+	}
+	total := int64(len(names)) * targetGroupSeries
+	leaves, err := divide(seriesgroup.NameLabel, names, total, total).Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leaves) < 32 {
+		t.Fatalf("%d groups", len(leaves))
+	}
+	verified := func(load float64) []plannedGroup {
+		var done []plannedGroup
+		for _, g := range leaves {
+			done = append(done, plannedGroup{Group: g, load: load, known: true})
+		}
+		return done
+	}
+	newWindow := func() *windowGroups {
+		return &windowGroups{plan: groupPlan{refused: map[string]int{}}, maxGuess: maxMergedUnverified}
+	}
+
+	t.Run("room for growth", func(t *testing.T) {
+		// Two groups of 0.4 leave too little room, unless the packs ran out.
+		w := newWindow()
+		w.done = verified(0.4)
+		if n := len(w.next(nil, false).groups); n != len(leaves) {
+			t.Errorf("%d of %d groups after a complete build", n, len(leaves))
+		}
+		for _, limit := range []error{pack.ErrPackLimit, errTooManyExports} {
+			w = newWindow()
+			w.done = verified(0.4)
+			if n := len(w.next(limit, false).groups); n >= len(leaves) || n < len(leaves)/2 {
+				t.Errorf("%d of %d groups after %v", n, len(leaves), limit)
+			}
+		}
+	})
+
+	t.Run("a refusal ends", func(t *testing.T) {
+		w := newWindow()
+		w.plan.refused["a"], w.plan.refused["b"] = 1, refusedWindows
+		w.completed()
+		if _, ok := w.plan.refused["a"]; ok || w.plan.refused["b"] != refusedWindows-1 {
+			t.Errorf("refused: %v", w.plan.refused)
+		}
+	})
+
+	t.Run("guesses", func(t *testing.T) {
+		w := newWindow()
+		w.plan.groups = planOf(leaves...).groups
+		w.done = []plannedGroup{{load: 0.001, known: true}}
+		w.mergeUnverified()
+		merged := len(w.plan.groups[0].parts)
+		if merged < 4 || merged > maxMergedUnverified {
+			t.Fatalf("%d groups were merged", merged)
+		}
+		w.unmerge(pack.ErrTooLarge)
+		if len(w.plan.groups) != len(leaves) {
+			t.Fatalf("%d of %d groups after a wrong guess", len(w.plan.groups), len(leaves))
+		}
+		w.mergeUnverified()
+		if n := len(w.plan.groups[0].parts); n < 2 || n > merged/2 {
+			t.Errorf("%d groups were merged after a wrong guess of %d", n, merged)
+		}
+		// Never fewer than two, or no guess would be tried again.
+		for range 5 {
+			w.mergeUnverified()
+			if len(w.plan.groups[0].parts) == 0 {
+				break
+			}
+			w.unmerge(pack.ErrTooLarge)
+		}
+		if w.maxGuess != 2 {
+			t.Errorf("at most %d groups can be merged", w.maxGuess)
+		}
+	})
+
+	t.Run("no guess after another failure", func(t *testing.T) {
+		w := newWindow()
+		w.plan.groups = planOf(leaves...).groups
+		w.done = []plannedGroup{{load: 0.001, known: true}}
+		w.mergeUnverified()
+		w.done = nil
+		w.plan = w.next(errors.New("timeout"), false)
+		if len(w.plan.groups) != len(leaves) || !w.plan.noGuess {
+			t.Fatalf("%d of %d groups", len(w.plan.groups), len(leaves))
+		}
+		w.plan.maxLoad = 0
+		w.done = []plannedGroup{{load: 0.001, known: true}}
+		w.mergeUnverified()
+		if len(w.plan.groups) != len(leaves) {
+			t.Error("the next attempt guessed again")
+		}
+		w.completed()
+		w.mergeUnverified()
+		if len(w.plan.groups) == len(leaves) {
+			t.Error("no guess after a complete build")
+		}
+	})
 }
