@@ -28,7 +28,7 @@
  *            check, then join, create (and spawn the read), refuse, or find
  *            an abandoned flight. A context that ends right after the check is
  *            the cancel step that follows;
- *   ahead    Reader.readAhead: join, create or skip, under the lock;
+ *   ahead    Reader.startAhead: join, create or skip, under the lock;
  *   drain    the select on an abandoned flight returning, merged with the
  *            next loop iteration (sound: done channels and contexts stay
  *            done). When both the context and the flight are done, Go's
@@ -56,7 +56,7 @@ module sharedread {
   const KEYS: Set[str]
   // maxSharedReads.
   const MAX_FLIGHTS: int
-  // Reader.maxAhead: flights that may exist after a read ahead started one.
+  // Reader.readsAhead: flights that may exist after a read ahead started one.
   const MAX_AHEAD: int
   // Bounds: flights created and calls per caller.
   const MAX_FLIGHT_IDS: int
@@ -164,7 +164,7 @@ module sharedread {
   // A read ahead, under cache.mu: it never waits and is never refused.
   def aheadLabel(st: State, c: int, k: str): str = {
     val f = flightOf(st, k)
-    if (st.ctxDone.get(c) or (f >= 0 and st.flights.get(f).waiters == 0)) "ahead-skip"
+    if (st.ctxDone.get(c) or (f >= 0 and st.flights.get(f).waiters == 0 and NO_JOIN_ABANDONED)) "ahead-skip"
     else if (f >= 0) "ahead-join"
     else if (inMapCount(st) >= aheadLimit) "ahead-skip"
     else "ahead-create"
@@ -529,6 +529,16 @@ module sharedread_ahead_unbounded {
     CALLERS = 0.to(1), KEYS = Set("a", "b", "c"), MAX_FLIGHTS = 2, MAX_AHEAD = 1, MAX_FLIGHT_IDS = 2, MAX_CALLS = 2,
     AHEAD_BOUNDED = false,
     NO_JOIN_ABANDONED = true, CTX_CHECK_EACH_ITERATION = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
+  ).*
+}
+
+// A read ahead that joins a canceled read: its query fails with the cancellation of
+// another one.
+module sharedread_ahead_join_abandoned {
+  import sharedread(
+    CALLERS = 0.to(1), KEYS = Set("a", "b", "c"), MAX_FLIGHTS = 2, MAX_AHEAD = 1, MAX_FLIGHT_IDS = 2, MAX_CALLS = 2,
+    NO_JOIN_ABANDONED = false,
+    AHEAD_BOUNDED = true, CTX_CHECK_EACH_ITERATION = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
   ).*
 }
 

@@ -67,6 +67,8 @@
     { "spec": "sharedread.qnt", "main": "sharedread_ahead", "property": "NeverRefused", "expect": "reachable" },
     { "spec": "sharedread.qnt", "main": "sharedread_ahead_unbounded", "property": "AheadLeavesRoom", "expect": "violation",
       "note": "Fails TestReadsAheadLeaveSharedReads" },
+    { "spec": "sharedread.qnt", "main": "sharedread_ahead_join_abandoned", "property": "NoSpuriousCancellation", "expect": "violation",
+      "note": "Fails TestReadAheadStartsOnlyWhatItMay" },
 
     { "spec": "admission.qnt", "main": "admission_impl", "property": "Safety", "expect": "pass",
       "backends": ["simulate", "apalache", "tlc"], "steps": 4,
