@@ -234,13 +234,13 @@ A stream never has two attempts of one process at the same time: a pass takes ea
 
 ### S-ARCH-1 NormalizedWindowExact
 
-The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window. No block has more rows than the configured limit, and a lower limit does not make a window use the exported form.
+The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window. No block has more rows than the configured limit. A lower limit divides the blocks of the default limit and keeps their decimal scale, so it does not change which series need more blocks than their export; the bounds of a pack and of a window still count the additional blocks.
 
 - Status: **tested**
 - Formal statement: none
-- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `clipBlock` (`internal/pack/normalize.go`), `normalizedBlockBudget` (`internal/pack/normalize.go`), `encodeLosslessBlocks` (`internal/pack/compact.go`), `checkNormalizedRows` (`internal/archive/pipeline.go`)
+- Code: `BuildNormalizedPacks` (`internal/pack/normalize.go`), `clipBlock` (`internal/pack/normalize.go`), `encodeLosslessBlocks` (`internal/pack/compact.go`), `divideRun` (`internal/pack/compact.go`), `checkNormalizedRows` (`internal/archive/pipeline.go`)
 - Checked by: `unit-test`
-- Tests: `TestClipBlockKeepsDecimalPairs`, `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizedPacksReturnTheSamplesOfPhysicalPacks`, `TestNormalizedBlocksKeepTheRowLimit`, `TestNormalizedBlockBudget`, `TestCompactorKeepsTheRowLimit`, `FuzzBuildNormalizedPacks`
+- Tests: `TestClipBlockKeepsDecimalPairs`, `TestNormalizerRetainsOnlyRowsInsideTheWindow`, `TestNormalizedPacksReturnTheSamplesOfPhysicalPacks`, `TestNormalizedBlocksKeepTheRowLimit`, `TestRowLimitKeepsTheScaleOfARun`, `TestArchiverAndBackfillerKeepTheRowLimit`, `TestCompactorKeepsTheRowLimit`, `FuzzBuildNormalizedPacks`
 - Note: No model states this property: the normalizer is sequential and works on one stream. The tests compare it with the exported form of the same export, through the pinned decoder and deduplicator, on fixed, random and fuzzed exports. scripts/e2e_normalization.py compares both forms with a stock cluster. The source oracle checks every published window again.
 
 ### S-ARCH-2 ArchiverRetentionBounded
