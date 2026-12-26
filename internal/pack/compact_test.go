@@ -92,10 +92,10 @@ func TestBuildCompactedPacksEmptyAndRotation(t *testing.T) {
 		t.Fatalf("empty compaction: called=%d stats=%+v err=%v", called, stats, err)
 	}
 
-	// Force pack rotation by limiting MaxBlocks to 1 with > maxCompactedBlockRows rows.
+	// Force pack rotation by limiting MaxBlocks to 1 with > defaultBlockRows rows.
 	labels := map[string]string{"__name__": "m", "i": "1"}
 	nativeName := MetricName(tenant, labels).MarshalNoAccountIDProjectID(nil)
-	n := maxCompactedBlockRows + 10
+	n := defaultBlockRows + 10
 	samples := make([]DecimalSample, n)
 	for i := range n {
 		samples[i] = DecimalSampleFromFloat(int64(i)*100, float64(i))
@@ -148,7 +148,7 @@ func FuzzCompactBlockRoundTrip(f *testing.F) {
 			}
 			samples[i] = DecimalSampleFromFloat(ts[i], vs[i])
 		}
-		blocks, err := encodeCompactedBlocks(samples, DefaultLimits().MaxBlockBytes)
+		blocks, err := encodeCompactedBlocks(samples, DefaultLimits())
 		if err != nil {
 			t.Fatalf("encodeCompactedBlocks(%v): %v", samples, err)
 		}
@@ -174,15 +174,15 @@ func FuzzCompactBlockRoundTrip(f *testing.F) {
 }
 
 func TestCompactBlockLargeChunkAndAlternatingScales(t *testing.T) {
-	// Exceed maxCompactedBlockRows (8192) with alternating scales and special
+	// Exceed defaultBlockRows (8192) with alternating scales and special
 	// values to verify O(N) calibration and multi-chunk splitting parity.
-	const n = maxCompactedBlockRows + 500
+	const n = defaultBlockRows + 500
 	samples := make([]DecimalSample, n)
 	pattern := []float64{1e-6, 1.5, 1e6, 0, decimal.StaleNaN, math.Inf(1), math.Inf(-1), 2.5e-4, 42.0}
 	for i := range n {
 		samples[i] = DecimalSampleFromFloat(int64(1_000_000+i*1000), pattern[i%len(pattern)])
 	}
-	blocks, err := encodeCompactedBlocks(samples, DefaultLimits().MaxBlockBytes)
+	blocks, err := encodeCompactedBlocks(samples, DefaultLimits())
 	if err != nil {
 		t.Fatalf("encodeCompactedBlocks: %v", err)
 	}

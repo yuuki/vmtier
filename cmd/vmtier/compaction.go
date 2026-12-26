@@ -18,7 +18,6 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/config"
-	"github.com/yuuki/vmtier/internal/pack"
 )
 
 // compactionStats counts window compaction passes of this process.
@@ -160,7 +159,7 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 		TargetWindow:  target,
 		MinAge:        minAge,
 		MaxSpans:      maxSpans,
-		PackLimits:    pack.Limits{MaxBlocks: c.MaxPackBlocks},
+		PackLimits:    c.PackLimits(),
 		IndexEncoding: c.Archive(0, 0).IndexEncoding,
 		SpanTimeout:   c.ArchiveTimeout(),
 	}

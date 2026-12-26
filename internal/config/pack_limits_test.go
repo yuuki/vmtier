@@ -24,6 +24,26 @@ func TestArchivePackBlockPolicy(t *testing.T) {
 	}
 }
 
+func TestBlockRowsPolicy(t *testing.T) {
+	for _, n := range []int{0, 128, 1024, 8192} {
+		c := good()
+		c.MaxBlockRows = n
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%d: %v", n, err)
+		}
+		if got := c.Archive(3600000, 7200000).PackLimits.MaxBlockRows; got != n || c.PackLimits().MaxBlockRows != n {
+			t.Fatalf("%d rows configured, %d used", n, got)
+		}
+	}
+	for _, n := range []int{-1, 1, 127, 8193} {
+		c := good()
+		c.MaxBlockRows = n
+		if err := c.Validate(); err == nil {
+			t.Fatalf("invalid limit of %d rows accepted", n)
+		}
+	}
+}
+
 func TestArchiveNormalizationPolicy(t *testing.T) {
 	for value, want := range map[string]archive.Normalization{"": archive.NormalizeLossless, "lossless": archive.NormalizeLossless, "off": archive.NormalizeOff} {
 		c := good()

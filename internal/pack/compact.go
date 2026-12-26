@@ -12,9 +12,14 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 )
 
-// maxCompactedBlockRows matches stock VictoriaMetrics' default block row count
-// and stays below the pinned portable decoder bound (maxRows = 16384).
-const maxCompactedBlockRows = 8192
+const (
+	// defaultBlockRows matches stock VictoriaMetrics' default block row count
+	// and stays below the pinned portable decoder bound (maxRows = 16384).
+	defaultBlockRows = 8192
+	// MinBlockRows is the least value of Limits.MaxBlockRows. The index needs 64
+	// bytes for each block, so that smaller blocks would cost more than they save.
+	MinBlockRows = 128
+)
 
 // DecimalSample is one clipped sample in VictoriaMetrics' native decimal
 // representation (Value * 10^Scale, or a decimal special sentinel such as
@@ -110,7 +115,7 @@ func BuildCompactedPacks(tenant Tenant, start, end int64, series []CompactedSeri
 	}
 	rot.builder = rot.newBuilder()
 	for _, item := range ordered {
-		blocks, err := encodeCompactedBlocks(item.series.Samples, l.MaxBlockBytes)
+		blocks, err := encodeCompactedBlocks(item.series.Samples, l)
 		if err != nil {
 			return stats, fmt.Errorf("encode compacted series: %w", err)
 		}
@@ -190,29 +195,28 @@ type encodedPortableBlock struct {
 var errBlockBudget = errors.New("series needs more lossless blocks than allowed")
 
 // encodeCompactedBlocks encodes one series' ordered samples into portable
-// blocks of at most maxCompactedBlockRows rows and maxBlockBytes bytes, in
-// which every decoded sample matches bit-for-bit.
-func encodeCompactedBlocks(samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
-	return encodeLosslessBlocks(samples, maxBlockBytes, 0)
+// blocks within the limits of l, in which every decoded sample matches bit-for-bit.
+func encodeCompactedBlocks(samples []DecimalSample, l Limits) ([]encodedPortableBlock, error) {
+	return encodeLosslessBlocks(samples, l, 0)
 }
 
 // encodeLosslessBlocks gives each block the longest run of samples that one
-// VM decimal scale and maxBlockBytes can hold without loss, so that a series
-// is split only where its samples force a split. With maxBlocks above zero it
+// VM decimal scale, MaxBlockRows and MaxBlockBytes can hold without loss, so that a
+// series is split only where its samples or these limits force a split. With maxBlocks above zero it
 // returns errBlockBudget instead of a result of more blocks.
-func encodeLosslessBlocks(samples []DecimalSample, maxBlockBytes int64, maxBlocks int) ([]encodedPortableBlock, error) {
+func encodeLosslessBlocks(samples []DecimalSample, l Limits, maxBlocks int) ([]encodedPortableBlock, error) {
 	var out []encodedPortableBlock
 	for len(samples) > 0 {
 		if maxBlocks > 0 && len(out) >= maxBlocks {
 			return nil, errBlockBudget
 		}
-		n := min(len(samples), maxCompactedBlockRows)
-		payload, ok, err := tryEncodePortableBlock(samples[:n], maxBlockBytes)
+		n := min(len(samples), l.MaxBlockRows)
+		payload, ok, err := tryEncodePortableBlock(samples[:n], l.MaxBlockBytes)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			if payload, n, err = longestLosslessPrefix(samples[:n], maxBlockBytes); err != nil {
+			if payload, n, err = longestLosslessPrefix(samples[:n], l.MaxBlockBytes); err != nil {
 				return nil, err
 			}
 		}

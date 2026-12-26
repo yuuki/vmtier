@@ -64,6 +64,10 @@ func ParseTenant(s string) (Tenant, error) {
 // left of the stream after clipping. MaxReadBytes and MaxReadRows then bound
 // the whole stream of BuildNormalizedPacks, whose excess is dropped at once
 // and costs time but no memory.
+//
+// MaxBlockRows bounds the rows of a block that a builder encodes itself: a
+// normalized or compacted one. Exported blocks keep their rows, and a reader accepts
+// every block that the pinned decoder does.
 type Limits struct {
 	MaxPackBytes       int64
 	MaxIndexBytes      int64
@@ -71,6 +75,7 @@ type Limits struct {
 	MaxSeries          int
 	MaxBlocks          int
 	MaxBlockBytes      int64
+	MaxBlockRows       int
 	MaxMetricNameBytes int64
 	MaxReadBytes       int64
 	MaxReadRows        int64
@@ -84,6 +89,7 @@ func DefaultLimits() Limits {
 		MaxSeries:          10000,
 		MaxBlocks:          100000,
 		MaxBlockBytes:      512 << 10,
+		MaxBlockRows:       defaultBlockRows,
 		MaxMetricNameBytes: 64 << 10,
 		MaxReadBytes:       4 << 30,
 		MaxReadRows:        500_000_000,
@@ -118,6 +124,9 @@ func (l Limits) withDefaults() Limits {
 	if l.MaxBlockBytes == 0 {
 		l.MaxBlockBytes = d.MaxBlockBytes
 	}
+	if l.MaxBlockRows == 0 {
+		l.MaxBlockRows = d.MaxBlockRows
+	}
 	if l.MaxMetricNameBytes == 0 {
 		l.MaxMetricNameBytes = d.MaxMetricNameBytes
 	}
@@ -138,6 +147,7 @@ func (l Limits) inBounds() bool {
 		{int64(l.MaxSeries), 1, 100000},
 		{int64(l.MaxBlocks), 1, 1000000},
 		{l.MaxBlockBytes, 1, 1 << 20},
+		{int64(l.MaxBlockRows), MinBlockRows, defaultBlockRows},
 		{l.MaxMetricNameBytes, 1, 1 << 20},
 		{l.MaxReadBytes, 16, 1 << 40},
 		{l.MaxReadRows, 1, 1_000_000_000_000},

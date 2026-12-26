@@ -468,6 +468,108 @@ func TestNormalizedBlocksSplitOnlyWhereTheScaleForcesIt(t *testing.T) {
 	}
 }
 
+// A lower limit of rows divides the blocks, changes no sample, and leaves no window to
+// the exported form that the default normalizes.
+func TestNormalizedBlocksKeepTheRowLimit(t *testing.T) {
+	const start, end = int64(0), int64(100000)
+	rng := rand.New(rand.NewSource(1))
+	divided := 0
+	for round := range 60 {
+		var records [][]byte
+		for ts := int64(rng.Intn(50)); ts < end; {
+			rows := make([]int64, 1+rng.Intn(3000))
+			for i := range rows {
+				rows[i], ts = ts, ts+int64(1+rng.Intn(20))
+			}
+			records = append(records, scaleRecord(rows, int64(1+rng.Intn(9)), int16(40*rng.Intn(3))))
+		}
+		export := exportOf(start, end, records...)
+		build := func(rows int) (map[string][]viewSample, []int, error) {
+			var packs []builtPack
+			stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{MaxBlockRows: rows}, 16, 1000000, NormalizerObserver{}, collectPacks(&packs))
+			if err != nil {
+				return nil, nil, err
+			}
+			requireNormalized(t, packs, start, end, stats)
+			var blocks []int
+			for _, ref := range packs[0].idx.Series[0].Blocks {
+				blocks = append(blocks, ref.Rows)
+			}
+			view, _ := queryView(t, packs, false)
+			return view, blocks, nil
+		}
+		want, whole, err := build(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(whole) > len(records) {
+			t.Fatalf("%d blocks for %d exported blocks", len(whole), len(records))
+		}
+		for _, limit := range []int{128, 1000, 1024, 8191} {
+			got, blocks, err := build(limit)
+			if err != nil {
+				t.Fatalf("round %d, %d rows: %v", round, limit, err)
+			}
+			if !sameView(want, got) {
+				t.Fatalf("round %d, %d rows: the samples changed", round, limit)
+			}
+			for _, rows := range blocks {
+				if rows > limit {
+					t.Fatalf("a block of %d rows, above the limit of %d", rows, limit)
+				}
+			}
+			if len(blocks) > len(whole) {
+				divided++
+			}
+		}
+	}
+	if divided == 0 {
+		t.Fatal("no limit divided a block")
+	}
+	for _, rows := range []int{-1, 1, MinBlockRows - 1, defaultBlockRows + 1} {
+		if _, err := EffectiveLimits(Limits{MaxBlockRows: rows}); err == nil {
+			t.Errorf("a limit of %d rows was accepted", rows)
+		}
+	}
+}
+
+// The budget has room for the parts of every division of a series into exported blocks,
+// and with the default limit only for the exported blocks.
+func TestNormalizedBlockBudget(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for range 10000 {
+		rows := MinBlockRows + rng.Intn(defaultBlockRows-MinBlockRows+1)
+		exported, samples, parts := 1+rng.Intn(5), 0, 0
+		for range exported {
+			n := 1 + rng.Intn(defaultBlockRows)
+			samples += n
+			parts += (n + rows - 1) / rows
+		}
+		if budget := normalizedBlockBudget(exported, samples, rows); budget < parts {
+			t.Fatalf("%d samples in %d exported blocks need %d blocks of %d rows, the budget is %d", samples, exported, parts, rows, budget)
+		}
+		if budget := normalizedBlockBudget(exported, samples, defaultBlockRows); budget != exported {
+			t.Fatalf("default budget %d for %d exported blocks", budget, exported)
+		}
+	}
+}
+
+// Series whose samples no scale can join still leave the window to the exported form
+// with a lower limit of rows.
+func TestRowLimitDoesNotAdmitAlternatingScales(t *testing.T) {
+	const start, end, rows = int64(0), int64(4000), 600
+	odd, even := make([]int64, rows), make([]int64, rows)
+	for i := range odd {
+		even[i], odd[i] = int64(2*i), int64(2*i+1)
+	}
+	export := exportOf(start, end, scaleRecord(even, 3, 0), scaleRecord(odd, 7, 40))
+	var packs []builtPack
+	_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{MaxBlockRows: 128}, 1024, 10000, NormalizerObserver{}, collectPacks(&packs))
+	if !errors.Is(err, ErrNotNormalizable) || len(packs) != 0 {
+		t.Fatalf("%d packs: %v", len(packs), err)
+	}
+}
+
 // A clipped block can need more bytes than the exported block that it comes
 // from, so the normalized form can need more packs than the exported one. The
 // builder finds that before it emits a pack.

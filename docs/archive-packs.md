@@ -59,12 +59,12 @@ form stores exactly those samples:
 - rows of one series with the same timestamp are reduced to one row by the
   pinned VictoriaMetrics deduplication with the 1 ms interval (the greatest
   number, and a number before a stale marker);
-- each series is stored in ascending blocks of at most 8,192 rows that do not
-  overlap, with the decimal value and scale of a source row. No value is
+- each series is stored in ascending blocks of at most `max_block_rows` rows (8,192
+  by default) that do not overlap, with the decimal value and scale of a source row. No value is
   converted through `float64`, and every new block is decoded again and
   compared with its samples before it enters a pack;
-- a series never has more blocks than it has exported blocks with a row inside
-  the window.
+- with the default `max_block_rows`, a series never has more blocks than it has
+  exported blocks with a row inside the window.
 
 The results of queries, of the default `/api/v1/export` and of the metadata
 APIs do not change. Stock vmselect applies the same deduplication to the rows
@@ -93,7 +93,8 @@ can change at any restart and applies to windows archived afterwards.
 Without it, the archiver still archives some windows with their exported
 blocks unchanged. It decides that after the export has ended and before it
 uploads anything for the window. The cases are: a series would need more
-normalized blocks than it has exported blocks; a value has no lossless
+normalized blocks than it has exported blocks and, below the default `max_block_rows`,
+full blocks; a value has no lossless
 encoding; or the normalized blocks do not fit the pack bounds below or the
 input limit. The archiver then exports the window again, unless its export
 exceeds the limits of the exported form: such a window fails.
@@ -135,6 +136,18 @@ name. The optional top-level `max_pack_blocks` can lower the block limit to
 1–100,000 (`0` or omission means 100,000). This changes packing rather than the
 immutable window contract; the same limit is used by capacity preflight. Lower
 values increase object and request counts, and do not increase window capacity.
+
+The optional top-level `max_block_rows` (128 to 8,192; `0` or omission means 8,192) limits
+the rows of each block that normalization or [compaction](serve.md#window-compaction)
+encodes. A query pays 32 bytes for each row of a whole block, so with long windows a
+lower limit lets a short query return more series. Each additional block adds 64 bytes to
+the binary index, which every query that reads the pack pays, also to find one series.
+With a 24-hour window and a sample every 15 seconds, 1,024 rows let a one-hour query return
+about 3,100 series instead of 670 in 128 MiB, and the index grows from 92 to 412 bytes for
+each series ([measurements](adr/0039-archive-streams-with-millions-of-series.md#7-use-long-windows-with-smaller-blocks)).
+It does not change the results of queries. It has no effect on blocks in the exported form
+or on published windows, and every release with the same VictoriaMetrics pin reads the
+blocks.
 
 One attempt is also limited to 1,024 packs and `service.archive_timeout` (two
 minutes by default). The other bounds apply to one export: of the whole window, or

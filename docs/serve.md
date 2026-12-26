@@ -99,6 +99,7 @@ settings in its [configuration guide](postgres-catalog.md#configuration-and-life
 | `max_query_bytes` | Per-query read/decoded-work allowance in bytes; omitted or zero uses 128 MiB. Maximum 1 GiB, subject to the shared allowance below. This is not a process RSS limit. |
 | `query_memory_bytes` | Shared query work reservations; omitted or zero uses 256 MiB. Must cover one effective `max_query_bytes` reservation, at most 8 GiB. See [query work admission](#query-work-admission). |
 | `max_pack_blocks` | Optional per-pack block limit, 1–100,000; omitted or zero uses 100,000. Changes packing, not window capacity or the immutable contract. See [archive packing](archive-packs.md). |
+| `max_block_rows` | Optional limit of the rows in each normalized or compacted block, 128–8,192; omitted or zero uses 8,192. A lower value helps short queries over long windows and enlarges the index. See [pack limits](archive-packs.md#pack-rotation-and-limits). |
 | `archive_normalization` | Stored form of newly archived windows: `"lossless"` (default when omitted) stores one row for each sample that a query can return; `"off"` stores the exported blocks unchanged. It does not change the results of queries, the pack format or the immutable contract. See [normalized windows](archive-packs.md#normalized-windows). |
 | `archive_index_encoding` | Encoding of the index of newly written packs: `"binary"` (default when omitted), a small index with label postings that queries do not decode completely, or `"json"`, the original encoding, which every query decodes completely. The setting does not change the results of queries, the block payload or the immutable contract, and readers accept both encodings in one catalog. See [index encoding](archive-packs.md#index-encoding). |
 | `service.archive_workers` | Optional; the number of tenant/source streams that are archived at the same time, 1–16. Default 1. Fewer than the concurrent S3 requests of one process, and at most half of its queued ones. See [archive workers](#archive-workers). |
@@ -118,7 +119,7 @@ with a configuration the catalog does not cover fails. Shard topology behind a
 source URL must also stay fixed, although the gateway cannot detect a topology
 change.
 
-Cache/query budgets, `max_pack_blocks`, `archive_normalization`, `archive_index_encoding`, scheduling intervals, S3 limits, and S3 multipart thresholds can
+Cache/query budgets, `max_pack_blocks`, `max_block_rows`, `archive_normalization`, `archive_index_encoding`, scheduling intervals, S3 limits, and S3 multipart thresholds can
 change on restart. `hot_retention`, `safety_margin` and `publication_allowance` are validated runtime
 settings rather than persisted contract fields; changes must still reflect the
 real Hot policy and leave enough time to archive and recover. Before you raise

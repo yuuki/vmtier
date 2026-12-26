@@ -98,6 +98,7 @@ type Config struct {
 	CacheBytes                                          int64             `json:"cache_bytes"`
 	MaxQueryBytes                                       int64             `json:"max_query_bytes"`
 	MaxPackBlocks                                       int               `json:"max_pack_blocks,omitempty"`
+	MaxBlockRows                                        int               `json:"max_block_rows,omitempty"`
 	ArchiveNormalization                                string            `json:"archive_normalization,omitempty"`
 	ArchiveIndexEncoding                                string            `json:"archive_index_encoding,omitempty"`
 	QueryMemoryBytes                                    int64             `json:"query_memory_bytes,omitempty"`
@@ -620,6 +621,9 @@ func (c *Config) validateBudgets() error {
 	if c.MaxPackBlocks < 0 || c.MaxPackBlocks > pack.DefaultLimits().MaxBlocks {
 		return errors.New("max_pack_blocks must be 0 (default) or 1..100000")
 	}
+	if most := pack.DefaultLimits().MaxBlockRows; c.MaxBlockRows != 0 && (c.MaxBlockRows < pack.MinBlockRows || c.MaxBlockRows > most) {
+		return fmt.Errorf("max_block_rows must be 0 (default) or %d..%d", pack.MinBlockRows, most)
+	}
 	if _, ok := archiveNormalization(c.ArchiveNormalization); !ok {
 		return errors.New(`archive_normalization must be "lossless" (default) or "off"`)
 	}
@@ -686,7 +690,7 @@ func (c *Config) OpenBlobs() (objectstore.BlobStore, error) {
 func (c *Config) Archive(start, end int64) archive.Config {
 	normalization, _ := archiveNormalization(c.ArchiveNormalization)
 	indexEncoding, _ := archiveIndexEncoding(c.ArchiveIndexEncoding)
-	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: c.ArchiveSources(), ShardedSources: c.shardedSources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: pack.Limits{MaxBlocks: c.MaxPackBlocks}, Normalization: normalization, IndexEncoding: indexEncoding}
+	return archive.Config{CoverageStart: c.CoverageStart, Tenants: c.Tenants, Sources: c.ArchiveSources(), ShardedSources: c.shardedSources, StartMS: start, EndMS: end, Age: c.age, Retention: c.retention, Lateness: c.lateness, SafetyMargin: c.safety, Window: c.window, LatenessEnforced: c.LatenessEnforced, PackLimits: c.PackLimits(), Normalization: normalization, IndexEncoding: indexEncoding}
 }
 
 // archiveIndexEncoding maps the archive_index_encoding key to the encoding of
@@ -700,6 +704,12 @@ func archiveIndexEncoding(value string) (pack.IndexEncoding, bool) {
 		return pack.IndexEncodingJSON, true
 	}
 	return pack.IndexEncodingBinary, false
+}
+
+// PackLimits returns the limits of the packs that the archiver and the compactor
+// build. The zero values select the defaults.
+func (c *Config) PackLimits() pack.Limits {
+	return pack.Limits{MaxBlocks: c.MaxPackBlocks, MaxBlockRows: c.MaxBlockRows}
 }
 
 // archiveNormalization maps the archive_normalization key to the stored form

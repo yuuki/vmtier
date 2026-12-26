@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, except for items 1 to 6, which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 7, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -288,7 +288,7 @@ comparison and count checks, with the limits above applied to the group.
   with one sample each minute. For windows of one hour the groups are almost as
   large as a pack, and the join saves only about a sixth.
 - The cost is that a query of a small metric reads the index entries of its
-  neighbors, up to 1.7 MB for each pack, or 4.3 MB with the smaller blocks of
+  neighbors, up to 1.7 MB for each pack, or 4.9 MB with the smaller blocks of
   section 7. The target size is first that of the pack limits. It becomes a
   setting if the qualification finds from the requests and the index bytes of real
   queries that another one is better.
@@ -516,13 +516,33 @@ cannot change afterwards. With a 24-hour window, `G` must be at least 12 hours
 plus the outage to tolerate.
 
 The reader charges 32 bytes for each row of a whole block, so a one-hour query
-of a 24-hour block pays for a day: about 900 series fit in 128 MiB instead of
-about 21,000 with one-hour windows (derived). The normalizer therefore gets a
-limit of rows for each stored block below 8,192. This relaxes the rule of
+of a 24-hour block pays for a day. The normalizer therefore has a limit of rows for
+each stored block, the setting `max_block_rows` (implemented). This relaxes the rule of
 [ADR 0021](0021-lossless-window-normalization.md) that a normalized series has no
-more blocks than its export; a new bound replaces it. With 1,024 rows, about
-4,000 series fit, but the index grows from about 170 to about 430 bytes for each
-series. The value is to be measured.
+more blocks than its export: a limit below 8,192 adds at most one block for each full
+block. Compaction keeps the same limit, because it would join the blocks again.
+
+Each block costs 64 bytes in the index, and a query reads the whole index of a pack to
+find one series. So smaller blocks help queries that return many series of a short
+range, and hurt those that search few series in a large metric. Measured with 1,000
+series in one 24-hour pack, averaged over the start of the query, as the number of
+series that fit in 128 MiB:
+
+| Sample interval | `max_block_rows` | Index, bytes for each series | Data, bytes for each series | 1 hour | 6 hours | 24 hours |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 15 s | 8,192 | 92 | 14,235 | 670 | 670 | 670 |
+| 15 s | 2,048 | 220 | 14,979 | 1,810 | 1,180 | 670 |
+| 15 s | 1,024 | 412 | 15,603 | 3,140 | 1,590 | 660 |
+| 15 s | 512 | 796 | 16,355 | 4,930 | 1,910 | 640 |
+| 60 s | 8,192 | 92 | 3,770 | 2,650 | 2,650 | 2,650 |
+| 60 s | 1,024 | 156 | 3,951 | 4,250 | 3,330 | 2,600 |
+| 60 s | 512 | 220 | 4,086 | 6,930 | 4,510 | 2,550 |
+| 60 s | 256 | 412 | 4,340 | 11,450 | 5,860 | 2,430 |
+
+The default stays 8,192, which changes nothing for existing deployments; windows of one
+hour rarely have a series with more than 1,024 rows. For the target, 1,024 with a sample
+every 15 to 20 seconds, or 512 with one each minute, are the starting points of the
+qualification. The setting can change at any restart and applies to new windows.
 
 Smaller blocks alone would multiply the requests. The blocks of one series follow each
 other in a pack, so a short query of a metric would select one block of each series and
@@ -560,7 +580,7 @@ whether the target is useful for dashboards (derived, target sample rate):
 
 - The first two rows hold only for metrics below the last two. Finding a series
   reads the index of its whole metric, 174 bytes for each series and day. With the smaller blocks of section 7
-  the index is 2.5 times as large, and the limits at 128 MiB fall accordingly.
+  the index is about 2.8 times as large (1,024 rows, a sample every 15 seconds), and the limits at 128 MiB fall accordingly.
   Recording the range of a second label for each pack could raise them.
 - The requests are a further limit for data that is not cached: at most 2,400
   indexes, or 1,200 packs with one block read each, in 30 seconds at the default
@@ -624,7 +644,7 @@ items 1 to 7.
 | 4 | Shards in the contract, one selection query for all of them, and a command that proposes a tree and checks the source's limits | Restart point and unit of parallel work | Configuration, catalog contract |
 | 5 | Concurrent workers | Throughput | Configuration, metrics |
 | 6 | Selection by shard and by the name range of a pack; parallel index reads; refusal of a query that the request budget cannot serve | Queries of one metric read few indexes | Catalog schemas, upgrade |
-| 7 | Smaller normalized blocks | Short queries over long windows | ADR 0021 |
+| 7 | Smaller normalized blocks; one request for near blocks | Short queries over long windows | ADR 0021, configuration |
 | 8 | Qualification | Evidence | Limits documentation |
 
 ## Qualification

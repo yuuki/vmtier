@@ -294,7 +294,8 @@ For one tenant/source/window:
    1 ms, and encode them without loss into new blocks. Emit the first pack only
    when every block of the window is known to fit. With
    `archive_normalization: "off"`, or when the normalized form of a series would
-   need more blocks than its exported form, has no lossless encoding or does not
+   need more blocks than its exported form (and, below the default `max_block_rows`, its
+   full blocks), has no lossless encoding or does not
    fit the pack bounds, keep the exported blocks unchanged. Build packs incrementally,
    rolling at byte, index, series, or block limits before the next complete block.
    A block over its own bound is an error. Every pack index retains the same
