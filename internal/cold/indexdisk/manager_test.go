@@ -61,6 +61,48 @@ func TestCumulativeDiskBudget(t *testing.T) {
 	})
 }
 
+// End is the end of the disk wait, and the time while the wait goes on.
+func TestWaitersEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _, k := fakeManager(t, 80*time.Millisecond)
+		g, b := new(Waiters), m.Budget()
+		leave := g.Join(t.Context(), &b)
+		if !g.End().Equal(time.Now()) {
+			t.Error(g.End())
+		}
+		if m.Probe(t.Context(), k, g) == nil {
+			t.Fatal("no hit")
+		}
+		end := time.Now()
+		time.Sleep(time.Second)
+		if !g.End().Equal(end) {
+			t.Errorf("%v, want %v", g.End(), end)
+		}
+		leave()
+		m.jobs.Wait()
+	})
+}
+
+// A cache may hold an index until its recovery ended, and one that failed or closed
+// holds none.
+func TestMayHoldDuringRecovery(t *testing.T) {
+	k := key(t, scope(), "index", []byte("index"))
+	ctx, cancel := context.WithCancel(t.Context())
+	m := &Manager{ctx: ctx, done: make(chan struct{})}
+	if !m.MayHold(k) {
+		t.Error("a cache that recovers holds nothing")
+	}
+	cancel()
+	if m.MayHold(k) {
+		t.Error("a canceled cache holds an index")
+	}
+	m = &Manager{ctx: t.Context(), done: make(chan struct{})}
+	close(m.done)
+	if m.MayHold(k) {
+		t.Error("a failed cache holds an index")
+	}
+}
+
 func TestProbeHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, _, k := fakeManager(t, 80*time.Millisecond)

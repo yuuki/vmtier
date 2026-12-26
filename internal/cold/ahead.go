@@ -13,7 +13,7 @@ import (
 // maxReadsAhead bounds the shared reads that may exist after a query started one
 // ahead of its turn. The other shared reads remain for the reads whose result a
 // query needs now: the stock server runs at most eight queries, and each waits for
-// one read at a time.
+// one read at a time. Canceled reads count until the store has unwound them.
 const maxReadsAhead = maxSharedReads / 2
 
 // aheadRead is an index read that a query started, or joined, before its turn.
@@ -26,12 +26,12 @@ type aheadRead struct {
 }
 
 // readsAhead returns the limit of shared reads for reads ahead. Half of the
-// requests in flight remain for other queries and the archiver.
+// requests in flight and of the queue remain for other queries and the archiver.
 func (r *Reader) readsAhead() int {
 	limit := maxReadsAhead
 	if budget, ok := r.Store.(objectstore.RequestBudget); ok {
 		if n := budget.MaxConcurrentRequests(); n > 0 {
-			limit = min(limit, n/2)
+			limit = min(limit, n/2, budget.MaxQueuedRequests()/2)
 		}
 	}
 	if r.Disk != nil {
@@ -43,15 +43,21 @@ func (r *Reader) readsAhead() int {
 }
 
 // readAhead starts to read the indexes of the pack whose turn it is and of the next
-// packs, in their order. Their bytes are already charged.
+// packs, in their order. It charges their bytes, and stops at the first that does
+// not fit.
 func (s *packSearch) readAhead(ctx context.Context, turn int) {
 	for s.aheadEnd = max(s.aheadEnd, turn); s.aheadEnd < min(len(s.selected), turn+s.aheadLimit); s.aheadEnd++ {
+		size := s.selected[s.aheadEnd].Ref.IndexBytes
+		if size > s.limit-s.work.used() {
+			return
+		}
 		read, ok := s.r.startAhead(ctx, s.selected[s.aheadEnd], s.diskBudget, s.aheadLimit)
 		if !ok {
 			return
 		}
 		if read != nil {
 			s.ahead[s.aheadEnd] = read
+			s.work.ahead += size
 		}
 	}
 }
@@ -96,24 +102,57 @@ func (r *Reader) startAhead(ctx context.Context, entry selectedPack, diskBudget 
 	return read, true
 }
 
-// takeAhead waits for the read ahead of a pack.
-//
-// Reads ahead wait for the disk at the same time, each for at most what the query
-// had left when it started. The query starts one only when it takes another, whose
-// wait is charged then, so all its waits together stay within the budget.
-func (s *packSearch) takeAhead(ctx context.Context, turn int) ([]byte, error) {
+// takeAhead waits for the read ahead of a pack, or reports false if there is none.
+func (s *packSearch) takeAhead(ctx context.Context, turn int) ([]byte, bool, error) {
 	read := s.ahead[turn]
+	if read == nil {
+		return nil, false, nil
+	}
 	delete(s.ahead, turn)
 	data, err := s.r.awaitFlight(ctx, read.flight, read.leave)
-	s.diskBudget = max(0, s.diskBudget-(read.granted-read.remaining))
-	return data, err
+	s.work.ahead -= s.selected[turn].Ref.IndexBytes
+	if read.flight.disk != nil {
+		s.chargeDisk(read.granted-read.remaining, read.flight.disk.End())
+	}
+	// Other requests filled the queue of the budget. The query would have sent this
+	// one only now.
+	if errors.Is(err, objectstore.ErrRequestQueueFull) {
+		return nil, false, nil
+	}
+	return data, true, err
+}
+
+// chargeDisk charges the disk wait of a read ahead, which ended at end.
+//
+// Reads ahead wait for the disk at the same time, each for at most what the query
+// had left when it started. They start in the order in which the query takes them, so
+// the part of a wait up to the latest end is charged already.
+func (s *packSearch) chargeDisk(wait time.Duration, end time.Time) {
+	s.diskBudget = max(0, s.diskBudget-min(wait, max(0, end.Sub(s.diskCharged))))
+	if end.After(s.diskCharged) {
+		s.diskCharged = end
+	}
 }
 
 // abandonAhead gives up the reads that the query did not take.
 func (s *packSearch) abandonAhead() {
-	for _, read := range s.ahead {
+	for turn, read := range s.ahead {
 		s.r.releaseFlight(read.flight, read.leave)
+		s.work.ahead -= s.selected[turn].Ref.IndexBytes
+		s.aheadEnd = min(s.aheadEnd, turn)
+		delete(s.ahead, turn)
 	}
+}
+
+// exceeds reports whether the query cannot charge more bytes. It gives up its reads
+// ahead first, so they never make a query fail, and starts no more of them.
+func (s *packSearch) exceeds(more int64) bool {
+	if more <= s.limit-s.work.used() {
+		return false
+	}
+	s.abandonAhead()
+	s.aheadLimit = 0
+	return more > s.limit-s.work.used()
 }
 
 func (r *Reader) indexCacheKey(entry selectedPack) string {
@@ -137,13 +176,19 @@ func (s *packSearch) checkRequests(ctx context.Context, turn int, key string, bl
 	if !ok {
 		return nil
 	}
+	if !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
 	late := func(n int) bool { return n > 0 && budget.EarliestRequest(n).After(deadline) }
 	if !late(s.indexRequests + len(blocks)) {
 		return nil
 	}
+	n := s.r.blockRequests(key, blocks)
+	if !late(s.indexRequests + n) {
+		return nil
+	}
 	s.indexRequests = s.missingIndexes(turn)
-	n := s.indexRequests + s.r.blockRequests(key, blocks)
-	if !late(n) {
+	if n += s.indexRequests; !late(n) {
 		return nil
 	}
 	return querylimit.Errorf(querylimit.RequestBudget, "query needs %d more object requests, which the S3 request budget cannot admit before its deadline", n)
@@ -157,15 +202,19 @@ func (s *packSearch) missingIndexes(turn int) (n int) {
 			continue
 		}
 		entry := s.selected[i]
-		ck := r.indexCacheKey(entry)
-		r.cache.mu.Lock()
-		found := r.cache.entries[ck] != nil || r.cache.flights[ck] != nil
-		r.cache.mu.Unlock()
-		if !found && (r.Disk == nil || !r.Disk.Holds(entry.diskKey)) {
+		found := r.cachedOrRead(r.indexCacheKey(entry))
+		if !found && (r.Disk == nil || !r.Disk.MayHold(entry.diskKey)) {
 			n++
 		}
 	}
 	return n
+}
+
+// cachedOrRead reports whether the bytes of a key are cached or being read.
+func (r *Reader) cachedOrRead(ck string) bool {
+	r.cache.mu.Lock()
+	defer r.cache.mu.Unlock()
+	return r.cache.entries[ck] != nil || r.cache.flights[ck] != nil
 }
 
 // blockRequests counts the reads that readBlocks needs.
@@ -175,8 +224,11 @@ func (r *Reader) blockRequests(key string, blocks []selectedBlock) (n int) {
 			first++
 			continue
 		}
-		first, _ = r.combinedRange(key, blocks, first)
-		n++
+		last, length := r.combinedRange(key, blocks, first)
+		if !r.cachedOrRead(rangeCacheKey(key, blocks[first:last], length)) {
+			n++
+		}
+		first = last
 	}
 	return n
 }

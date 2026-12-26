@@ -18,11 +18,11 @@ type workCounters struct {
 }
 
 type queryWork struct {
-	// planned is the size of the indexes that are reserved and not read yet.
-	planned, read, decoded, result, index, indexPeak, peak int64
+	// ahead is the size of the indexes that are read ahead of their turn.
+	ahead, read, decoded, result, index, indexPeak, peak int64
 }
 
-func (w *queryWork) used() int64 { return w.planned + w.read + w.decoded + w.result + w.index }
+func (w *queryWork) used() int64 { return w.ahead + w.read + w.decoded + w.result + w.index }
 
 func (w *queryWork) observe() {
 	w.peak = max(w.peak, w.used())

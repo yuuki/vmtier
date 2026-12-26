@@ -68,6 +68,8 @@ func (b *requestBudget) snapshot() BudgetSnapshot {
 type RequestBudget interface {
 	// MaxConcurrentRequests is the most requests in flight, or 0 without a budget.
 	MaxConcurrentRequests() int
+	// MaxQueuedRequests is the most requests that wait for the budget, or 0 without one.
+	MaxQueuedRequests() int
 	// EarliestRequest is a lower bound of the time when the budget admits the last
 	// of n more requests, or the zero time without a budget.
 	EarliestRequest(n int) time.Time

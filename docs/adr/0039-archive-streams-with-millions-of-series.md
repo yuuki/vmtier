@@ -482,13 +482,15 @@ Without a change, a query reads the index of every pack in its range.
   - While a query uses one pack, it starts the index reads of the next ones, and it
     takes the results in the order of the packs. So answers and errors stay the same.
   - All queries together start such a read only while fewer than 8 of the 16 shared
-    reads exist, and fewer than half of the requests in flight of the budget. The rest
+    reads exist, and fewer than half of the requests in flight and of the queue of the
+    budget. The rest
     remains for the reads that a query waits for, one for each of the eight queries of
-    the stock server. A read ahead is never queued or refused; the query then reads the
-    index in its turn, as before. The model is `sharedread_ahead` in `specs/sharedread.qnt`.
-  - The encoded indexes of all selected packs are charged before the first read, because
-    a query that finishes has read them all. A query whose indexes alone exceed
-    `max_query_bytes` therefore fails without a request.
+    the stock server. If the shared reads leave no room, the query starts no read
+    ahead, and if the queue of the budget is full, the read ahead is dropped. In both cases
+    the query reads the index in its turn, as before. The model is `sharedread_ahead` in `specs/sharedread.qnt`.
+  - A read ahead is charged when it starts, and starts only if it fits. A query that
+    would exceed `max_query_bytes` gives up its reads ahead first, so they never make a
+    query fail. A query whose indexes alone exceed the limit fails without a request.
   - Measured with 100 packs, an S3 server with a fixed latency and the default budget of
     80 requests/s and 8 in flight: the indexes take 1.4 s instead of 5.1 s at 50 ms, and
     2.7 s instead of 10.1 s at 100 ms. The rate alone allows 1.25 s.

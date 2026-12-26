@@ -201,11 +201,20 @@ func (m *Manager) Close() {
 
 func (m *Manager) Budget() time.Duration { return time.Duration(m.cfg.QueryWaitMS) * time.Millisecond }
 
-// Holds reports whether the cache has an index, so that a read may need no request.
-func (m *Manager) Holds(k Key) bool {
+// MayHold reports whether a read of an index may need no request: the cache has the
+// index, or it is still recovering and does not know its entries.
+func (m *Manager) MayHold(k Key) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.store != nil && m.store.holds(k)
+	if m.store != nil {
+		return m.store.holds(k)
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+		return m.ctx.Err() == nil
+	}
 }
 
 func (m *Manager) Stats() Stats {
