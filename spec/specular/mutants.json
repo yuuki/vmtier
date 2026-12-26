@@ -105,6 +105,10 @@
    "verdict": "rejected",
    "detail": "gcDefer lost"
   },
+  "estimate-adds-up-held-gaps": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "estimate-one-interval-more": {
    "suite": "dst",
    "verdict": "no run kept"

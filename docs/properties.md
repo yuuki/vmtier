@@ -392,8 +392,8 @@ A query that is refused for the request budget could not send the requests that 
 - Formal statement: `EstimateIsLowerBound` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
 - Code: `earliest` (`internal/objectstore/budget.go`), `checkRequests` (`internal/cold/ahead.go`), `missingIndexes` (`internal/cold/ahead.go`), `blockRequests` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestEarliestRequestIsALowerBound`, `TestQueryBeyondTheRequestBudget`, `TestRequestEstimateCountsOnlyNewReads`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
-- Code mutants that a suite must detect through it: `cached-index-counts-as-request` (reads), `estimate-one-interval-more` (budget)
+- Tests: `TestEarliestRequestIsALowerBound`, `TestQueryBeyondTheRequestBudget`, `TestRequestEstimateCountsOnlyNewReads`, `TestRequestEstimateMatchesRanges`, `TestGapsInRequestEstimateOfAQuery`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
+- Code mutants that a suite must detect through it: `cached-index-counts-as-request` (reads), `estimate-one-interval-more` (budget), `estimate-adds-up-held-gaps` (reads)
 - Assumes: A-GO-1
 - Note: The model checks the estimate. That a query counts only what it needs is tested. While the persistent index cache recovers, every index may be on disk and none is counted. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished.
 
@@ -526,13 +526,14 @@ A fencing token is handed to one owner only.
 
 ### S-CACHE-1 CacheVerified
 
-The cache holds only immutable, checksum-verified bytes, and every byte string returned to a caller is verified.
+The cache holds only immutable, checksum-verified bytes, and every index and block returned to a caller is verified. The bytes that a combined range reads between its blocks are not verified, and are neither cached nor decoded.
 
 - Status: **checked**
 - Formal statement: `CacheVerified` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint); `CacheVerified` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint); `ReturnedDataVerified` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `cachePut` (`internal/cold/cache.go`), `cached` (`internal/cold/reader.go`)
+- Code: `cachePut` (`internal/cold/cache.go`), `cached` (`internal/cold/reader.go`), `readRange` (`internal/cold/reader.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestCacheChecksumIdentityAndCorruption`
+- Tests: `TestCacheChecksumIdentityAndCorruption`, `TestNearBlocksShareOneRange`, `TestRangesOfEqualBytesAreDifferentReads`, `TestCachedRangeKeepsOffsets`
+- Note: The models read whole objects. That the bytes between the blocks of a range are not used is tested.
 
 ### S-CACHE-2 PersistentIndexSafe
 

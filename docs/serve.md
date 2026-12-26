@@ -9,7 +9,7 @@ process. They share one blob-store client and its S3 request budget. The catalog
 is independent of S3: no conditional PUT, ETag CAS, or LIST-based discovery is used.
 
 The service includes bounded pack rotation, incremental oracle verification,
-capacity preflight, LRU caching, adjacent-range reads, and query work admission.
+capacity preflight, LRU caching, near-range reads, and query work admission.
 It remains under development: the [first-release design](design.md) tracks workload,
 provider, retention, ingress, recovery, and release qualification. The
 [stage 2 validation](serve-validation.md) is historical evidence for its recorded
@@ -304,7 +304,7 @@ The gateway RPC address is a storage node alongside Hot; the archiver's source m
 be a separate Hot-only vmselect. Do not export from the combined frontend.
 
 Label/series metadata uses the same validated block search as sample queries.
-[LRU caching, shared misses, and adjacent-range reads](reader-validation.md) reduce
+[LRU caching, shared misses, and near-range reads](reader-validation.md) reduce
 repeated object I/O while retaining payload validation and actual sample-time
 filtering. The earlier uncached S3 fixture exceeded stock vmselect's default
 five-second labels API deadline. The [before/after measurements](metadata-validation.md)

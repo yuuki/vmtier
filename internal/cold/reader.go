@@ -318,6 +318,9 @@ type packSearch struct {
 	aheadLimit, aheadEnd int
 	// diskCharged is the end of the disk waits that reads ahead were charged for.
 	diskCharged time.Time
+	// gapBytes counts the bytes that lie between selected blocks and were read with
+	// them.
+	gapBytes int64
 	// indexRequests is the last count of the indexes that need a request.
 	indexRequests int
 }
@@ -350,7 +353,7 @@ func (s *packSearch) readPack(ctx context.Context, turn int) error {
 	if err := s.checkRequests(ctx, turn+1, entry.Ref.DataKey, blocks); err != nil {
 		return err
 	}
-	decoded, err := s.r.readBlocks(ctx, entry.Ref.DataKey, idx, blocks)
+	decoded, err := s.readBlocks(ctx, entry.Ref.DataKey, idx, blocks)
 	if err != nil {
 		return err
 	}
@@ -513,9 +516,9 @@ func (s *packSearch) selectBlocks(idx *pack.Index) ([]selectedBlock, error) {
 			if b.MaxTimestamp < s.sq.MinTimestamp || b.MinTimestamp > s.sq.MaxTimestamp {
 				continue
 			}
-			// No gaps are fetched: the sum of original lengths is exactly the
-			// combined response size. Reserve all bytes before any payload I/O,
-			// including cache hits and physical rows before clipping.
+			// Reserve all bytes before any payload I/O, including cache hits
+			// and physical rows before clipping. The gaps between blocks are
+			// charged while their range is held.
 			// Decoding temporarily owns portable timestamp/value arrays as
 			// well as the retained VM arrays. Charge both, plus copied native
 			// names and per-block/selection/response bookkeeping allowances.
@@ -548,43 +551,66 @@ func labelPredicates(m *gateway.Matcher) [][]pack.LabelPredicate {
 	return out
 }
 
-// Range groups stay within one immutable object and never overfetch gaps.
-// A single block is bounded to at most 512 KiB by ParseIndex's default limits.
-const maxCombinedRangeBytes int64 = 4 << 20
+// Range groups stay within one immutable object. A single block is bounded to at
+// most 512 KiB by ParseIndex's default limits. A range includes a gap between two
+// selected blocks if it is at most maxRangeGapBytes, because the request budget and
+// the latency of one more request cost more than these bytes.
+const (
+	maxCombinedRangeBytes int64 = 4 << 20
+	maxRangeGapBytes      int64 = 256 << 10
+)
 
 type selectedBlock struct {
 	series, block int
 	ref           pack.BlockRef
 }
 
-func (r *Reader) readBlocks(ctx context.Context, key string, idx *pack.Index, blocks []selectedBlock) ([]storage.MetricBlock, error) {
+// gapRoom bounds the bytes between selected blocks that a query may still read. A
+// query without room reads the blocks apart: gaps never make it fail.
+type gapRoom struct {
+	// total bounds the gaps of all further ranges together, and held those of one
+	// range, because they need room in the query limit only with their range.
+	total, held int64
+}
+
+func (s *packSearch) gapRoom() gapRoom {
+	return gapRoom{total: s.limit - s.gapBytes, held: s.limit - s.work.used()}
+}
+
+// readBlocks reads and decodes the selected blocks of one object, which are in the
+// order of their offsets.
+func (s *packSearch) readBlocks(ctx context.Context, key string, idx *pack.Index, blocks []selectedBlock) ([]storage.MetricBlock, error) {
 	var result []storage.MetricBlock
 	for first := 0; first < len(blocks); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		group, raw, err := r.readGroup(ctx, key, blocks, first)
+		group, raw, err := s.readGroup(ctx, key, blocks, first)
 		if err != nil {
 			return nil, err
 		}
 		if result, err = loadGroup(ctx, result, idx, group, raw); err != nil {
 			return nil, err
 		}
+		s.work.gaps = 0
 		first += len(group)
 	}
 	return result, nil
 }
 
-// readGroup returns the blocks starting at first that share one read, and
-// their contiguous bytes: a cached block alone, or the adjacent uncached
+// readGroup returns the blocks starting at first that share one read, and the
+// bytes from the first to the last of them: a cached block alone, or the near
 // blocks that fit in one combined range.
-func (r *Reader) readGroup(ctx context.Context, key string, blocks []selectedBlock, first int) ([]selectedBlock, []byte, error) {
-	b := blocks[first].ref
+func (s *packSearch) readGroup(ctx context.Context, key string, blocks []selectedBlock, first int) ([]selectedBlock, []byte, error) {
+	r, b := s.r, blocks[first].ref
 	if raw, hit := r.cacheGet(cacheKey(key, b.Offset, b.Length, b.SHA256)); hit {
 		r.CacheHits.Add(1)
 		return blocks[first : first+1], raw, nil
 	}
-	last, length := r.combinedRange(key, blocks, first)
+	last, length, gaps := r.combinedRange(key, blocks, first, s.gapRoom())
+	s.gapBytes += gaps
+	s.work.gaps = gaps
+	s.work.observe()
 	r.CacheMisses.Add(uint64(last - first))
 	group := blocks[first:last]
 	raw, err := r.readRange(ctx, key, group, b.Offset, length)
@@ -594,33 +620,42 @@ func (r *Reader) readGroup(ctx context.Context, key string, blocks []selectedBlo
 	return group, raw, nil
 }
 
-// combinedRange returns the end of the adjacent uncached blocks from first on that
-// fit in one combined range, and their length.
-func (r *Reader) combinedRange(key string, blocks []selectedBlock, first int) (last int, length int64) {
-	b := blocks[first].ref
-	last, length = first+1, b.Length
-	for last < len(blocks) {
-		next := blocks[last].ref
-		if next.Offset != b.Offset+length || next.Length > maxCombinedRangeBytes-length || r.cacheHas(blockCacheKey(key, next)) {
+// combinedRange returns the end of the blocks from first on, which is not cached,
+// that fit in one combined range, the length of the range, and the bytes in it that
+// lie between the blocks. It passes over cached blocks like over a gap, and reads them
+// again if an uncached block follows: a request costs more.
+func (r *Reader) combinedRange(key string, blocks []selectedBlock, first int, room gapRoom) (last int, length, gaps int64) {
+	start := blocks[first].ref.Offset
+	last, length = first+1, blocks[first].ref.Length
+	end, passed := start+length, int64(0) // the end and the gaps of the blocks before i
+	for i := last; i < len(blocks); i++ {
+		next := blocks[i].ref
+		if next.Offset < end || next.Offset-(start+length) > maxRangeGapBytes || next.Offset+next.Length-start > maxCombinedRangeBytes {
 			break
 		}
-		length += next.Length
-		last++
+		passed += next.Offset - end
+		end = next.Offset + next.Length
+		if passed > min(room.total, room.held) {
+			break
+		}
+		if !r.cacheHas(blockCacheKey(key, next)) {
+			last, length, gaps = i+1, end-start, passed
+		}
 	}
-	return last, length
+	return last, length, gaps
 }
 
 func blockCacheKey(key string, b pack.BlockRef) string {
 	return cacheKey(key, b.Offset, b.Length, b.SHA256)
 }
 
-// rangeCacheKey identifies the shared read of a combined range. It hashes the
-// original block checksums as part of the immutable flight identity: equal offsets
-// with a changed directory cannot share data.
+// rangeCacheKey identifies the shared read of a combined range by the positions and
+// checksums of its blocks: a changed directory cannot share data, and neither can two
+// ranges with equal bytes at different positions.
 func rangeCacheKey(key string, group []selectedBlock, length int64) string {
 	sums := sha256.New()
 	for _, selected := range group {
-		_, _ = sums.Write([]byte(selected.ref.SHA256))
+		_, _ = fmt.Fprintf(sums, "%d:%d:%s,", selected.ref.Offset, selected.ref.Length, selected.ref.SHA256)
 	}
 	return cacheKey(key, group[0].ref.Offset, length, hex.EncodeToString(sums.Sum(nil)))
 }
@@ -631,17 +666,7 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 	return r.sharedRead(ctx, rangeCacheKey(key, group, length), func(readCtx context.Context) ([]byte, error) {
 		// Recheck every block after admission. A flight that just finished
 		// may have populated all of this range while we were planning it.
-		var cached []byte
-		for _, selected := range group {
-			ref := selected.ref
-			part, ok := r.cacheGet(cacheKey(key, ref.Offset, ref.Length, ref.SHA256))
-			if !ok {
-				cached = nil
-				break
-			}
-			cached = append(cached, part...)
-		}
-		if cached != nil {
+		if cached := r.cachedRange(key, group, length); cached != nil {
 			return cached, nil
 		}
 		data, err := r.Store.GetRange(readCtx, key, start, length)
@@ -654,7 +679,7 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 		if int64(len(data)) != length {
 			return nil, r.corrupt("Range GET length differs from directory")
 		}
-		// Verify the entire combined response before publishing any cache
+		// Verify every selected block of the response before publishing any cache
 		// entries or waking followers. Native decoding remains per query.
 		for _, selected := range group {
 			ref := selected.ref
@@ -675,8 +700,25 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 	})
 }
 
-// loadGroup decodes each block of a group from raw, the group's contiguous
-// bytes, and appends the blocks with rows in committed coverage to result.
+// cachedRange returns the combined range of a group if all its blocks are cached.
+// The bytes between the blocks, which nothing reads, are zero.
+func (r *Reader) cachedRange(key string, group []selectedBlock, length int64) []byte {
+	parts := make([][]byte, len(group))
+	for i, selected := range group {
+		var ok bool
+		if parts[i], ok = r.cacheGet(blockCacheKey(key, selected.ref)); !ok {
+			return nil
+		}
+	}
+	out := make([]byte, length)
+	for i, selected := range group {
+		copy(out[selected.ref.Offset-group[0].ref.Offset:], parts[i])
+	}
+	return out
+}
+
+// loadGroup decodes each block of a group from raw, the bytes from the first to
+// the last block of the group, and appends the blocks with rows in committed coverage to result.
 func loadGroup(ctx context.Context, result []storage.MetricBlock, idx *pack.Index, group []selectedBlock, raw []byte) ([]storage.MetricBlock, error) {
 	start := group[0].ref.Offset
 	for _, selected := range group {

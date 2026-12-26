@@ -99,7 +99,7 @@ suites:
   allocated about 77% fewer bytes per operation. This is allocation evidence,
   not an archive-process peak-RSS measurement.
 - [Reader checks](reader-validation.md) cover LRU pressure, coalesced concurrent
-  misses, cancellation and abandoned-read cleanup, adjacent-range bounds,
+  misses, cancellation and abandoned-read cleanup, near-range bounds,
   individual block verification, exact metadata semantics, and authoritative
   catalog failure despite a warm cache.
 - [Query admission](serve.md#query-work-admission) now caps logical reservations

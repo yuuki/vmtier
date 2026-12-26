@@ -18,11 +18,12 @@ type workCounters struct {
 }
 
 type queryWork struct {
-	// ahead is the size of the indexes that are read ahead of their turn.
-	ahead, read, decoded, result, index, indexPeak, peak int64
+	// ahead is the size of the indexes that are read ahead of their turn, and gaps
+	// the bytes between the blocks of the range that is held.
+	ahead, gaps, read, decoded, result, index, indexPeak, peak int64
 }
 
-func (w *queryWork) used() int64 { return w.ahead + w.read + w.decoded + w.result + w.index }
+func (w *queryWork) used() int64 { return w.ahead + w.gaps + w.read + w.decoded + w.result + w.index }
 
 func (w *queryWork) observe() {
 	w.peak = max(w.peak, w.used())

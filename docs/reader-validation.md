@@ -1,8 +1,10 @@
 # Bounded reader cache and adjacent ranges
 
 The reader groups selected blocks within each immutable pack, sorts byte offsets,
-and merges exactly adjacent uncached blocks into Range GETs of at most **4 MiB**.
-It does not fetch gaps or combine different objects. Every original checksum and
+and merges near uncached blocks into Range GETs of at most **4 MiB**. A range
+includes a gap between two selected blocks if it is at most 256 KiB and the query
+limit has room for it. It does not combine different objects. The results below predate
+the gaps and were measured with exactly adjacent blocks only. Every original checksum and
 native block is validated before the query can return success. The whole selected
 payload and physical decoded row allowance are charged before payload I/O;
 cache hits remain subject to the same query budget. Query and metadata operations
@@ -61,7 +63,7 @@ throughput or latency claim.
 | Two-entry LRU pressure sequence `a,b,a,c,a,b` | Six reads, four GETs, 682 accounted bytes; inserting `c` preserves recently used `a` |
 | Eighty larger native blocks, total payload above 4 MiB | Multiple adjacent GETs, each at most 4 MiB, exact complete block count and full byte coverage |
 
-Focused checks also cover omitted selector gaps, exact byte-limit boundaries,
+Focused checks also cover gaps between selected blocks, exact byte-limit boundaries,
 truncated/oversized/corrupt final combined blocks, backend errors, cancellation,
 retry after failure, a canceled leader with a live follower, abandoned-read
 cleanup, the finite pending map, checksum identity and catalog failure despite a

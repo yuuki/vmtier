@@ -30,7 +30,7 @@ measurement and release-qualification work. See
 | Catalog | SQLite schema 6 or PostgreSQL schema 7; shared repository operations, bounded indexed selection (including multi-window spans), independent stream coverage, atomic window compaction, object ledger with object sizes and multipart upload IDs for garbage collection, committed totals per stream; backend-specific migration/maintenance |
 | Service | SQLite directory ownership or PostgreSQL fenced archiver lease; age-based scheduler, opt-in compaction and orphan GC/retention workers, read RPC, failure metrics, per-process admission; PostgreSQL static aggregate S3 allocation |
 | Archive | Shared service pack rotation within one logical window, bounded cross-pack verification, incremental raw oracle, lossless window compaction with independent read-back verification, read-only capacity preflight; zero packs for verified empty windows |
-| Reader | Repository selection, byte-bounded LRU, bounded shared misses, adjacent Range GETs, logical query work admission |
+| Reader | Repository selection, byte-bounded LRU, bounded shared misses, Range GETs of near blocks, logical query work admission |
 | Remaining work | Broader workload and provider, retention, ingress, and release qualification; see the scoped reports below |
 
 Neither the [historical validation](validation.md) of the earlier JSON v2 MVP
@@ -61,7 +61,7 @@ production capacity. No real Sakura service was used.
 | --- | --- | --- |
 | Complete JSON catalog read, validation, and rewrite; at most 10,000 entries | With six-hour windows, ten tenants and one source reach the entry limit in 250 days; 100 tenants reach it in 25 days | Embedded SQLite, indexed selection, persisted coverage |
 | One bounded pack per tenant/source/window | A busy window exceeds the pack limit even when each native block is small | Multiple bounded packs in an atomic logical window |
-| Sequential block GETs and cache-wide eviction on overflow | Repeated round trips and index downloads | Adjacent-range coalescing and a byte-bounded LRU |
+| Sequential block GETs and cache-wide eviction on overflow | Repeated round trips and index downloads | Coalescing of near ranges and a byte-bounded LRU |
 | Separate archive, gateway, and maintenance clients | Independent limits cannot enforce a bucket-wide budget | One service with a shared S3 transport |
 | Whole verification map plus whole decoded JSON response | Avoidable peak memory | Keep the bounded map; parse the independent oracle incrementally |
 
@@ -343,7 +343,7 @@ the window has been bound; preflight performs neither initialization nor migrati
 ## Query planning and resource limits
 
 Indexed repository selection, multiple-pack reads, LRU eviction, concurrent-miss
-coalescing, adjacent-range reads, and logical query work admission are implemented.
+coalescing, combined range reads, and logical query work admission are implemented.
 [Reader validation](reader-validation.md) records focused GET-count and cache
 accounting measurements. [Metadata measurements](metadata-validation.md) cover the
 retained small fixture; [workload and memory qualification](workload-validation.md)
@@ -355,8 +355,11 @@ applies label matchers to bounded indexes, and selects blocks. Metadata still
 validates payloads and actual sample times; no index-only shortcut is assumed.
 Unsupported RPCs continue to return errors.
 
-Selected ranges are sorted within each immutable object. Exactly adjacent uncached
-ranges are merged up to 4 MiB, without gap overfetch. Each original block checksum
+Selected ranges are sorted within each immutable object. Near uncached
+blocks are merged into ranges of up to 4 MiB, which include gaps of up to 256 KiB
+between selected blocks
+([ADR 0039](adr/0039-archive-streams-with-millions-of-series.md#7-use-long-windows-with-smaller-blocks)).
+The gaps are not verified, cached or decoded. Each selected block's checksum
 and native payload is validated after slicing. The whole selected payload and
 physical decoded-row allowance are charged before payload I/O, including warm
 cache hits. Corruption or an over-budget query returns no partial success.
