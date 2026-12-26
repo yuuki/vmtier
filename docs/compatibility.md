@@ -51,7 +51,7 @@ The top-level vmselect requires `-replicationFactor=1 -globalReplicationFactor=1
 
 Cold metadata is calculated from actual Cold data ranges. Upstream Hot metadata can return broader ranges because its index uses daily granularity; parity is evaluated per API in E2E tests. Support does not extend to Graphite, cross-tenant discovery, or administrative statistics.
 
-Metadata uses full validated block reads, bounded caching, and adjacent-range
+Metadata uses full validated block reads, bounded caching, and near-range
 coalescing. The current service regression fixtures use stock
 vmselect's five-second `-search.maxLabelsAPIDuration` default; see
 [service query configuration](serve.md). Historical before/after measurements are

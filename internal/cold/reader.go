@@ -565,12 +565,16 @@ type selectedBlock struct {
 	ref           pack.BlockRef
 }
 
-// gapAllowance returns how many bytes between selected blocks the query may still
-// read. They are held only with their range, so they need room in the limit at that
-// time, and all of them together are at most the limit. A query without room reads the
-// blocks apart: gaps never make it fail.
-func (s *packSearch) gapAllowance() int64 {
-	return max(0, min(s.limit-s.gapBytes, s.limit-s.work.used()))
+// gapRoom bounds the bytes between selected blocks that a query may still read. A
+// query without room reads the blocks apart: gaps never make it fail.
+type gapRoom struct {
+	// total bounds the gaps of all further ranges together, and held those of one
+	// range, because they need room in the query limit only with their range.
+	total, held int64
+}
+
+func (s *packSearch) gapRoom() gapRoom {
+	return gapRoom{total: s.limit - s.gapBytes, held: s.limit - s.work.used()}
 }
 
 // readBlocks reads and decodes the selected blocks of one object, which are in the
@@ -596,14 +600,14 @@ func (s *packSearch) readBlocks(ctx context.Context, key string, idx *pack.Index
 
 // readGroup returns the blocks starting at first that share one read, and the
 // bytes from the first to the last of them: a cached block alone, or the near
-// uncached blocks that fit in one combined range.
+// blocks that fit in one combined range.
 func (s *packSearch) readGroup(ctx context.Context, key string, blocks []selectedBlock, first int) ([]selectedBlock, []byte, error) {
 	r, b := s.r, blocks[first].ref
 	if raw, hit := r.cacheGet(cacheKey(key, b.Offset, b.Length, b.SHA256)); hit {
 		r.CacheHits.Add(1)
 		return blocks[first : first+1], raw, nil
 	}
-	last, length, gaps := r.combinedRange(key, blocks, first, s.gapAllowance())
+	last, length, gaps := r.combinedRange(key, blocks, first, s.gapRoom())
 	s.gapBytes += gaps
 	s.work.gaps = gaps
 	s.work.observe()
@@ -616,21 +620,27 @@ func (s *packSearch) readGroup(ctx context.Context, key string, blocks []selecte
 	return group, raw, nil
 }
 
-// combinedRange returns the end of the uncached blocks from first on that fit in one
-// combined range, the length of the range, and the bytes in it that lie between the
-// blocks, which are at most allowance.
-func (r *Reader) combinedRange(key string, blocks []selectedBlock, first int, allowance int64) (last int, length, gaps int64) {
-	b := blocks[first].ref
-	last, length = first+1, b.Length
-	for last < len(blocks) {
-		next := blocks[last].ref
-		gap := next.Offset - (b.Offset + length)
-		if gap < 0 || gap > min(maxRangeGapBytes, allowance-gaps) || gap+next.Length > maxCombinedRangeBytes-length || r.cacheHas(blockCacheKey(key, next)) {
+// combinedRange returns the end of the blocks from first on, which is not cached,
+// that fit in one combined range, the length of the range, and the bytes in it that
+// lie between the blocks. It passes over cached blocks like over a gap, and reads them
+// again if an uncached block follows: a request costs more.
+func (r *Reader) combinedRange(key string, blocks []selectedBlock, first int, room gapRoom) (last int, length, gaps int64) {
+	start := blocks[first].ref.Offset
+	last, length = first+1, blocks[first].ref.Length
+	end, passed := start+length, int64(0) // the end and the gaps of the blocks before i
+	for i := last; i < len(blocks); i++ {
+		next := blocks[i].ref
+		if next.Offset < end || next.Offset-(start+length) > maxRangeGapBytes || next.Offset+next.Length-start > maxCombinedRangeBytes {
 			break
 		}
-		length += gap + next.Length
-		gaps += gap
-		last++
+		passed += next.Offset - end
+		end = next.Offset + next.Length
+		if passed > min(room.total, room.held) {
+			break
+		}
+		if !r.cacheHas(blockCacheKey(key, next)) {
+			last, length, gaps = i+1, end-start, passed
+		}
 	}
 	return last, length, gaps
 }
@@ -639,13 +649,13 @@ func blockCacheKey(key string, b pack.BlockRef) string {
 	return cacheKey(key, b.Offset, b.Length, b.SHA256)
 }
 
-// rangeCacheKey identifies the shared read of a combined range. It hashes the
-// original block checksums as part of the immutable flight identity: equal offsets
-// with a changed directory cannot share data.
+// rangeCacheKey identifies the shared read of a combined range by the positions and
+// checksums of its blocks: a changed directory cannot share data, and neither can two
+// ranges with equal bytes at different positions.
 func rangeCacheKey(key string, group []selectedBlock, length int64) string {
 	sums := sha256.New()
 	for _, selected := range group {
-		_, _ = sums.Write([]byte(selected.ref.SHA256))
+		_, _ = fmt.Fprintf(sums, "%d:%d:%s,", selected.ref.Offset, selected.ref.Length, selected.ref.SHA256)
 	}
 	return cacheKey(key, group[0].ref.Offset, length, hex.EncodeToString(sums.Sum(nil)))
 }

@@ -183,7 +183,7 @@ func (s *packSearch) checkRequests(ctx context.Context, turn int, key string, bl
 	if !late(s.indexRequests + len(blocks)) {
 		return nil
 	}
-	n := s.r.blockRequests(key, blocks, s.gapAllowance())
+	n := s.r.blockRequests(key, blocks, s.gapRoom())
 	if !late(s.indexRequests + n) {
 		return nil
 	}
@@ -218,17 +218,17 @@ func (r *Reader) cachedOrRead(ck string) bool {
 }
 
 // blockRequests counts the reads that readBlocks needs.
-func (r *Reader) blockRequests(key string, blocks []selectedBlock, allowance int64) (n int) {
+func (r *Reader) blockRequests(key string, blocks []selectedBlock, room gapRoom) (n int) {
 	for first := 0; first < len(blocks); {
 		if r.cacheHas(blockCacheKey(key, blocks[first].ref)) {
 			first++
 			continue
 		}
-		last, length, gaps := r.combinedRange(key, blocks, first, allowance)
+		last, length, gaps := r.combinedRange(key, blocks, first, room)
 		if !r.cachedOrRead(rangeCacheKey(key, blocks[first:last], length)) {
 			n++
 		}
-		first, allowance = last, allowance-gaps
+		first, room.total = last, room.total-gaps
 	}
 	return n
 }

@@ -531,12 +531,17 @@ series. The reader therefore reads small gaps with the blocks around them (imple
 
 - A range includes a gap of at most 256 KiB, and still has at most 4 MiB. At 80
   requests/s a request costs 12.5 ms of the budget and one round trip, more than the
-  transfer of a gap.
+  transfer of a gap if the link has more than about 21 MB/s for all queries together.
+  Slower links lose: 8 concurrent queries of every 18th series took 21 s instead of 12 s
+  at 10 MB/s, and 4.3 s instead of 11.7 s at 50 MB/s. In that worst case the store sent
+  16 times as many bytes.
+- A range also passes over a cached block, and reads it again. Otherwise a dashboard whose
+  window moves to the next block would need one request for each series again.
 - The gap is not verified, cached or decoded, because nothing uses it. A damaged block
   that no query selects does not fail a query, as before.
 - The gap is charged to the query while its range is held. All gaps of a query together
-  are at most `max_query_bytes`, so a query reads at most twice its limit from the
-  store. Without room the blocks are read apart, so a gap never makes a query fail.
+  are at most `max_query_bytes`, so apart from retries and index reads that it
+  repeats, a query reads at most twice its limit from the store. Without room the blocks are read apart, so a gap never makes a query fail.
 - Measured with a 24-hour pack of 2,000 series (16 MB) and a query of every tenth
   series, S3 without latency and 80 requests/s: 4 requests and 0.08 s instead of 200
   requests and 2.7 s, for 14 MB more to read.
