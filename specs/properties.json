@@ -1309,7 +1309,7 @@
    "id": "S-CACHE-1",
    "name": "CacheVerified",
    "class": "invariant",
-   "statement": "The cache holds only immutable, checksum-verified bytes, and every byte string returned to a caller is verified.",
+   "statement": "The cache holds only immutable, checksum-verified bytes, and every index and block returned to a caller is verified. The bytes that a combined range reads between its blocks are not verified, and are neither cached nor decoded.",
    "formal": [
     {
      "tool": "quint",
@@ -1329,17 +1329,21 @@
    ],
    "code": [
     "internal/cold/cache.go:cachePut",
-    "internal/cold/reader.go:cached"
+    "internal/cold/reader.go:cached",
+    "internal/cold/reader.go:readRange"
    ],
    "methods": [
     "model-checking",
     "unit-test"
    ],
    "tests": [
-    "internal/cold:TestCacheChecksumIdentityAndCorruption"
+    "internal/cold:TestCacheChecksumIdentityAndCorruption",
+    "internal/cold:TestNearBlocksShareOneRange",
+    "internal/cold:TestCachedRangeKeepsOffsets"
    ],
    "assumes": [],
-   "status": "checked"
+   "status": "checked",
+   "note": "The models read whole objects. That the bytes between the blocks of a range are not used is tested."
   },
   {
    "id": "S-CACHE-2",
@@ -1742,6 +1746,7 @@
     "internal/objectstore:TestEarliestRequestIsALowerBound",
     "internal/cold:TestQueryBeyondTheRequestBudget",
     "internal/cold:TestRequestEstimateCountsOnlyNewReads",
+    "internal/cold:TestRequestEstimateMatchesRanges",
     "internal/cold:TestReadsAheadWithTheS3Budget",
     "internal/cold:TestReadsAheadWithDiskCache"
    ],
