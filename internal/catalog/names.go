@@ -52,13 +52,18 @@ func (r NameRange) valid() bool {
 	return r.Min <= r.Max && len(r.Min) <= MaxRecordedName && len(r.Max) <= MaxRecordedName && utf8.ValidString(r.Min) && utf8.ValidString(r.Max)
 }
 
-// mayHold reports whether the pack can have a series with one of the names.
+// mayHold reports whether the pack can have a series with one of the names, which
+// are sorted.
 func (r NameRange) mayHold(names []string) bool {
-	return !r.Recorded || slices.ContainsFunc(names, func(name string) bool { return r.Min <= name && name <= r.Max })
+	if !r.Recorded {
+		return true
+	}
+	i, _ := slices.BinarySearch(names, r.Min)
+	return i < len(names) && names[i] <= r.Max
 }
 
-// queryNames returns the metric names of the series that a query can match, and
-// whether they are known: every alternative must list them.
+// queryNames returns the sorted metric names of the series that a query can match,
+// and whether they are known: every alternative must list them.
 func queryNames(query []seriesgroup.Values) (names []string, known bool) {
 	for _, alternative := range query {
 		values, ok := alternative[seriesgroup.NameLabel]
@@ -67,7 +72,8 @@ func queryNames(query []seriesgroup.Values) (names []string, known bool) {
 		}
 		names = append(names, values...)
 	}
-	return names, len(query) > 0
+	slices.Sort(names)
+	return slices.Compact(names), len(query) > 0
 }
 
 // packColumns are the columns of a pack reference, in the order of the values of

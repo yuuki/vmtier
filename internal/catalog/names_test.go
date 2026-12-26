@@ -60,7 +60,7 @@ func TestNamesOf(t *testing.T) {
 	if names("a", "c").Agree(series("a", "b")) || !(NameRange{}).Agree(series("a")) {
 		t.Error("the comparison with the series of a pack")
 	}
-	for _, r := range []NameRange{{Min: "a"}, names("b", "a"), names("a", "\xff"), names("a", long+"x")} {
+	for _, r := range []NameRange{{Min: "a"}, names("b", "a"), names("a", "\xff"), names("\xff", "\xff\xff"), names("a", long+"x"), names(long+"x", "y")} {
 		if r.valid() {
 			t.Errorf("%+v is valid", r)
 		}
@@ -78,7 +78,7 @@ func TestQueryNames(t *testing.T) {
 		{[]seriesgroup.Values{nil}, nil, false},
 		{[]seriesgroup.Values{{"job": {"a"}}}, nil, false},
 		{[]seriesgroup.Values{name("a"), {"job": {"a"}}}, nil, false},
-		{[]seriesgroup.Values{name("a"), name("b", "c")}, []string{"a", "b", "c"}, true},
+		{[]seriesgroup.Values{name("c", "a"), name("b", "c")}, []string{"a", "b", "c"}, true},
 		{[]seriesgroup.Values{name()}, nil, true},
 	} {
 		if got, known := queryNames(c.query); known != c.known || !slices.Equal(got, c.names) {
@@ -147,6 +147,17 @@ func TestSelectLeavesOutPacks(t *testing.T) {
 					t.Errorf("%+v: %v", sel, err)
 				}
 			}
+			// Every byte of a pack is charged, its names included.
+			charged := int64(128 + 256 + len("1:2") + len("a"))
+			for _, ref := range p.Packs {
+				charged += packRowBytes + int64(len(ref.DataKey)+len(ref.IndexKey)+len(ref.DataSHA256)+len(ref.IndexSHA256)+len(ref.Names.Min)+len(ref.Names.Max))
+			}
+			if _, err := selected(Selection{MaxPlanBytes: charged}); err != nil {
+				t.Error(err)
+			}
+			if _, err := selected(Selection{MaxPlanBytes: charged - 1}); querylimit.Reason(err) != querylimit.CatalogPlan {
+				t.Errorf("%d of %d bytes: %v", charged-1, charged, err)
+			}
 			// A changed or lost range is found also where it would leave the pack out.
 			for _, change := range []string{`min_name=max_name WHERE ordinal=1`, `min_name=NULL, max_name=NULL WHERE ordinal=4`} {
 				if err := f.exec(`UPDATE packs SET ` + change); err != nil {
@@ -160,6 +171,12 @@ func TestSelectLeavesOutPacks(t *testing.T) {
 				t.Error("half of a range was stored")
 			}
 		})
+	}
+	// A plan retains only the packs that remain.
+	reader := planReader{names: []string{"a"}, namesKnown: true, sel: Selection{MaxPacks: 1}}
+	window := Window{Packs: namedPublication("a", 1, names("a", "b"), names("b", "c")).Packs}
+	if err := reader.leaveOutPacks(&window); err != nil || len(window.Packs) != 1 || cap(window.Packs) != 1 {
+		t.Errorf("%d of %d packs: %v", len(window.Packs), cap(window.Packs), err)
 	}
 	p := namedPublication("a", 1, names("b", "a"))
 	if _, err := validatePublication(hourContract(), p); !errors.Is(err, ErrInvalidPublication) {
@@ -247,6 +264,13 @@ func TestUpgradeAddsNameRanges(t *testing.T) {
 			}
 			t.Fatalf("schema 5 opened without an upgrade: %v", err)
 		}
+		writeReleasedBackup(t, old, filepath.Join(root, "backup"), "released", 5)
+		restored, err := RestoreSQLite(ctx, filepath.Join(root, "backup"), filepath.Join(root, "restored"), "restored")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restored.Close()
+		check(t, restored, func(g uint64, p Publication) (uint64, error) { return restored.PublishWindow(ctx, g, p) })
 		if _, err := UpgradeSQLite(ctx, old, "released"); err != nil {
 			t.Fatal(err)
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/seriesgroup"
@@ -74,5 +75,43 @@ func TestQueriesReadTheirPacks(t *testing.T) {
 	}
 	if got := strings.Join(repository.sources, " "); got != "0 1" {
 		t.Errorf("shards %s", got)
+	}
+}
+
+// A committed pack and a pack that was read back must have the names that the
+// catalog records, because the digest covers a wrong range too.
+func TestRecordedNamesMustAgreeWithTheIndex(t *testing.T) {
+	tenant := pack.Tenant{AccountID: 7, ProjectID: 3}
+	w := catalog.Window{Tenant: tenant.String(), Start: groupStart, End: groupEnd}
+	var series []pack.CompactedSeries
+	for _, name := range []string{"a", "c"} {
+		labels := map[string]string{"__name__": name}
+		series = append(series, pack.CompactedSeries{Labels: labels, NativeName: pack.MetricName(tenant, labels).MarshalNoAccountIDProjectID(nil), Samples: []pack.DecimalSample{pack.DecimalSampleFromFloat(groupStart, 1)}})
+	}
+	_, err := pack.BuildCompactedPacks(tenant, w.Start, w.End, series, pack.DefaultLimits(), 1, func(idx *pack.Index, data []byte) error {
+		index, err := pack.MarshalIndex(idx, pack.DefaultLimits())
+		if err != nil {
+			return err
+		}
+		for _, c := range []struct {
+			names catalog.NameRange
+			ok    bool
+		}{
+			{catalog.NameRange{Recorded: true, Min: "a", Max: "c"}, true},
+			{catalog.NameRange{}, true},
+			{catalog.NameRange{Recorded: true, Min: "a", Max: "b"}, false},
+		} {
+			ref := catalog.PackRef{DataBytes: idx.Size, DataSHA256: idx.SHA256, Names: c.names}
+			if got := indexAgrees(idx, tenant, w, ref); got != c.ok {
+				t.Errorf("committed pack with %+v: %v", c.names, got)
+			}
+			if err := verifyReadBackPack(tenant, w.Start, w.End, ref, index, data, newWindowVerifier(nil, nil, w.Start, w.End)); (err == nil) != c.ok {
+				t.Errorf("read back pack with %+v: %v", c.names, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

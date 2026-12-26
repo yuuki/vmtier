@@ -527,7 +527,7 @@ func TestSQLiteRestoreKeepsLedgerAndUpgradesSchema1Backups(t *testing.T) {
 
 // writeReleasedBackup writes a backup of a catalog of an earlier schema as
 // the release of that schema did: a database image and metadata of version 1
-// for schema 1, of version 2 for schema 2.
+// for schema 1, of version 2 for later ones.
 func writeReleasedBackup(t *testing.T, stateDir, backupDir, id string, schema int) {
 	t.Helper()
 	ctx := context.Background()

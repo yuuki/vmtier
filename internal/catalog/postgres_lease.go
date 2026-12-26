@@ -245,7 +245,7 @@ func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, pub
 
 func (p *fencedPostgres) Close() error { return nil }
 
-// UpgradePostgres explicitly upgrades schema 1, 2, 3, 4 or 5 to schema 6. Stop
+// UpgradePostgres explicitly upgrades schema 1 to 6 to schema 7. Stop
 // legacy writers first. The state lock waits for an in-flight publication,
 // then atomically adds ownership metadata (schema 2), the object ledger and
 // the retention columns (schema 3), the ledger's object sizes and the stream

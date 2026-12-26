@@ -282,6 +282,15 @@ func TestCompactorEndToEndReadParityAndDeferredDeletion(t *testing.T) {
 		t.Fatalf("expected no-op second compaction pass, got %+v %v", res2, err)
 	}
 
+	// The hourly packs have no range of names, the new pack has one.
+	plan, err := db.Select(ctx, catalog.Selection{Tenant: tenant.String(), Start: origin, End: origin + 25*hourMS})
+	if err != nil || len(plan.Windows) != 2 || len(plan.Windows[0].Packs) != 1 || len(plan.Windows[1].Packs) != 1 {
+		t.Fatalf("%+v %v", plan, err)
+	}
+	if got, want := plan.Windows[0].Packs[0].Names, (catalog.NameRange{Recorded: true, Min: "http_requests_total", Max: "temp_celsius"}); got != want || plan.Windows[1].Packs[0].Names.Recorded {
+		t.Fatalf("names of the compacted pack: %+v", got)
+	}
+
 	// Superseded 23 packs (46 keys) must be retired in ledger; collect them via GC!
 	countsAfter, err := db.UnpublishedObjects(ctx)
 	if err != nil || countsAfter.Retired != 46 || countsAfter.Pending != 2 {

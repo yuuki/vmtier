@@ -276,6 +276,8 @@ func TestBackfillAddsSamplesAndKeepsEverythingElse(t *testing.T) {
 	}
 	if _, windows := coldRows(t, f.archiver, f.start, f.end); len(windows) != 2 || windows[0].End != f.start+time.Hour.Milliseconds() {
 		t.Fatalf("backfill changed the window bounds: %+v", windows)
+	} else if got := windows[0].Packs[0]; !got.Names.Recorded || !got.Names.Agree(publishedIndex(t, f.archiver.Store, got).Series) {
+		t.Fatalf("names of the new pack: %+v", got.Names)
 	}
 
 	// A second run finds nothing to add.

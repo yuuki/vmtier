@@ -20,7 +20,7 @@ const backupMetadataFile = "metadata.json"
 
 // backupMetadataVersion 2 adds the retention fields of Status. Version 1
 // backups, of schema 1 catalogs, remain readable. Version 2 backups hold
-// schemas 2 to 5: the metadata did not change with schemas 3, 4, or 5.
+// schemas 2 to 6: the metadata did not change with schemas 3 to 6.
 const backupMetadataVersion = 2
 const maxBackupMetadataBytes = 4 << 20
 

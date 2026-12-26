@@ -267,7 +267,8 @@ reads only the packs that can have one of its names.
   the packs of each group have few names. A pack that has series from everywhere is read by
   most queries.
 - A query can still have at most 4,096 packs, now without those that are left out. The rows
-  of all packs count against its plan limit of 16 MiB, enough for about 24,000 packs.
+  of all packs count against its plan limit of 16 MiB, enough for about 24,000 packs with
+  names of about 30 bytes, and 14,700 with the longest recorded names.
 - `vmtier catalog upgrade` prepares an existing catalog. Packs that were published before
   have no range, so every query reads them, until [compaction](#window-compaction) or a
   backfill replaces them. So does a pack with a metric name above 256 bytes.

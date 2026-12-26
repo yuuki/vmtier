@@ -28,7 +28,7 @@ work is tracked in the [first-release design](design.md).
 | Read a bounded reference plan | `plan -config FILE -tenant T -start MS -end MS` | None |
 | Scrub every referenced index and payload | `verify -config FILE` | Required |
 | Create or restore a consistent backup | `catalog backup`, `catalog restore` | None; required with `catalog restore -check-objects` |
-| Upgrade schema 1, 2, 3 or 4 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
+| Upgrade schema 1 to 5 state with the same VM pin | [`catalog upgrade`](#upgrade-an-earlier-schema) | None |
 | Add tenants or sources | [`catalog add-streams -config FILE`](serve.md#add-tenants-or-sources) | None |
 | Migrate stopped SQLite state to PostgreSQL | [`catalog import`](postgres-migration.md) with a PostgreSQL configuration | None; metadata-only import |
 
@@ -154,7 +154,7 @@ does not contact S3 (without `-check-objects`), scrub payloads, discover orphans
 from an older backup. The restored ledger keeps the pending keys of attempts that
 failed before the backup; [garbage collection](serve.md#garbage-collection) of the
 restored catalog may delete them, which is safe because a stopped writer never
-resumes an attempt. A backup of schema 1, 2, 3 or 4 is upgraded in the staging copy after
+resumes an attempt. A backup of schema 1 to 5 is upgraded in the staging copy after
 its checksum was verified; the backup itself is unchanged. Restore recomputes the
 stream totals from the restored packs.
 The [offline recovery suite](recovery-validation.md) exercises a real stock VM

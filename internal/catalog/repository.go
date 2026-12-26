@@ -414,8 +414,11 @@ type planReader struct {
 	sel   Selection
 	state Status
 	// sources are those that the selection reads, in the contract's order.
-	sources   []Source
-	planBytes int64
+	sources []Source
+	// names are those that the query lists, if namesKnown.
+	names      []string
+	namesKnown bool
+	planBytes  int64
 	// packCount is the number of packs of the selected windows, and kept that of
 	// the packs that are not left out.
 	packCount, kept int
@@ -434,7 +437,8 @@ type selectedWindow struct {
 }
 
 func newPlanReader(tx *sql.Tx, sel Selection, state Status) *planReader {
-	return &planReader{tx: tx, sel: sel, state: state, sources: state.Contract.selectedSources(sel), planBytes: 128}
+	names, known := queryNames(sel.Query)
+	return &planReader{tx: tx, sel: sel, state: state, sources: state.Contract.selectedSources(sel), names: names, namesKnown: known, planBytes: 128}
 }
 
 // build executes the shared selection flow across sources and windows using
@@ -460,6 +464,9 @@ func (p *planReader) build(
 		return out, err
 	}
 	for _, v := range p.selected {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		digest, err := p.checkPacks(v)
 		if err != nil {
 			return out, err
@@ -481,8 +488,10 @@ func (p *planReader) build(
 // leaveOutPacks removes the packs of a checked window that cannot have a series of
 // the query, and charges the others against the pack limit.
 func (p *planReader) leaveOutPacks(w *Window) error {
-	if names, known := queryNames(p.sel.Query); known {
-		w.Packs = slices.DeleteFunc(w.Packs, func(ref PackRef) bool { return !ref.Names.mayHold(names) })
+	if p.namesKnown {
+		remaining := slices.DeleteFunc(w.Packs, func(ref PackRef) bool { return !ref.Names.mayHold(p.names) })
+		// The plan must not retain the memory of the packs that are left out.
+		w.Packs = append([]PackRef{}, remaining...)
 	}
 	p.kept += len(w.Packs)
 	if p.kept > p.sel.MaxPacks {
@@ -621,7 +630,7 @@ const packRowBytes = 256
 // or, if no pack can be left out, the pack limit.
 func (p *planReader) reservePacks(count int) error {
 	p.packCount += count
-	if _, known := queryNames(p.sel.Query); !known && p.packCount > p.sel.MaxPacks {
+	if !p.namesKnown && p.packCount > p.sel.MaxPacks {
 		return errPackLimit()
 	}
 	if int64(p.packCount)*packRowBytes > p.sel.MaxPlanBytes-p.planBytes {
