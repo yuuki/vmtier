@@ -185,7 +185,14 @@ archived as a source of its own, with its own windows and coverage:
   started then still run into their timeout.
 - Prefixes are not empty, sorted, and none starts another one in the same node. The
   conditions of one shard take at most 7,680 bytes as a selector.
-- A query selects at most 4,096 windows of all shards together: 64 shards with
+- A query reads only the shards that can have its series. It leaves out a shard only
+  if each of its alternatives lists values for a label of the tree, as `metric`,
+  `{__name__=~"a|b"}` (at most 100 alternatives) or `metric{host="x"}` do, and none of
+  them belongs to the shard. A query with nothing but prefixes such as
+  `{__name__=~"node_.*"}`, negative filters and filters on other labels reads every
+  shard. Every shard must still
+  cover the required range.
+- A query selects at most 4,096 windows of all shards that it reads: 64 shards with
   24-hour windows reach that after 64 days. The metrics grow by about 13 time series
   for each tenant and shard. Use as few shards as the packs of the
   largest one allow, with a reserve for growth.

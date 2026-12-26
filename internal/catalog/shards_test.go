@@ -208,6 +208,123 @@ func TestSQLiteKeepsShards(t *testing.T) {
 	}
 }
 
+// The tree of each source decides about its own shards.
+func TestSelectionOfTwoShardedSources(t *testing.T) {
+	c := shardedContract(t, testTree())
+	second := ShardedSource{ID: "second", URLFingerprint: pack.Sum([]byte("http://second")), Tree: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"c"}}}
+	shards, err := second.Shards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shard := range shards {
+		c.Sources = append(c.Sources, shard.Source)
+	}
+	c.ShardedSources = append(c.ShardedSources, second)
+	if err := validateContract(c); err != nil {
+		t.Fatal(err)
+	}
+	plain := c.Sources[0].ID
+	for name, want := range map[string]string{
+		"a1": plain + " big.0000 big.0001 second.0001",
+		"c1": plain + " big.0002 second.0000",
+		"d1": plain + " big.0002 second.0001",
+	} {
+		var got []string
+		for _, s := range c.selectedSources(Selection{Query: []seriesgroup.Values{{"__name__": {name}}}}) {
+			got = append(got, s.ID)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %v, want %s", name, got, want)
+		}
+	}
+}
+
+// A selection for a query leaves out the shards that cannot have its series: their
+// windows are not loaded, counted or missed, but their coverage is reported.
+func TestSelectLeavesOutShards(t *testing.T) {
+	c := shardedContract(t, testTree()) // big.0000 and .0001 have a* and b*, the first with host x*
+	tenant, other := c.Tenants[0], c.Sources[0].ID
+	for backend, fixture := range coverageFixtures {
+		t.Run(backend, func(t *testing.T) {
+			f := fixture(t, c)
+			state, err := f.repo.Status(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			generation, end := state.Generation, c.CoverageStart+c.WindowMS
+			for _, source := range c.Sources {
+				if source.ID == "big.0002" {
+					continue
+				}
+				p := Publication{Tenant: tenant, SourceID: source.ID, Start: c.CoverageStart, End: end, Packs: hourPublication(tenant, source.ID, 1, 2).Packs}
+				recordPublication(t, f.repo, p)
+				if generation, err = f.publish(generation, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sources := func(sel Selection) string {
+				t.Helper()
+				sel.Tenant, sel.Start, sel.End = tenant, c.CoverageStart, end
+				plan, err := f.repo.Select(t.Context(), sel)
+				if err != nil {
+					return err.Error()
+				}
+				if plan.CoverageEnd != c.CoverageStart {
+					t.Errorf("the plan hides the shard that is behind: %+v", plan)
+				}
+				var ids []string
+				for _, w := range plan.Windows {
+					if len(w.Packs) != 2 {
+						t.Errorf("window of %s has %d packs", w.SourceID, len(w.Packs))
+					}
+					ids = append(ids, w.SourceID)
+				}
+				return strings.Join(ids, " ")
+			}
+			name := func(names ...string) []seriesgroup.Values { return []seriesgroup.Values{{"__name__": names}} }
+			all := other + " big.0000 big.0001"
+			for _, tc := range []struct {
+				sel  Selection
+				want string
+			}{
+				{Selection{}, all},
+				{Selection{Query: []seriesgroup.Values{{}}}, all},
+				{Selection{Query: name("a1")}, all},
+				{Selection{Query: name("c")}, other},
+				{Selection{Query: []seriesgroup.Values{{"__name__": {"b"}, "host": {"y"}}}}, other + " big.0001"},
+				{Selection{Query: name("b"), SourceID: "big.0001"}, "big.0001"},
+				{Selection{Query: name("c"), SourceID: "big.0001"}, ""},
+				// The limits hold for what is selected.
+				{Selection{Query: name("c"), MaxWindows: 1, MaxPacks: 2}, other},
+				{Selection{Query: name("a"), MaxPacks: 5}, "query catalog pack limit exceeded"},
+			} {
+				if got := sources(tc.sel); got != tc.want {
+					t.Errorf("%+v: %q, want %q", tc.sel, got, tc.want)
+				}
+			}
+			// A lost window fails the queries that need its shard, and no others.
+			for _, statement := range []string{
+				`DELETE FROM packs WHERE window_id IN (SELECT id FROM windows WHERE source_id='big.0001')`,
+				`DELETE FROM object_keys WHERE window_id IN (SELECT id FROM windows WHERE source_id='big.0001')`,
+				`DELETE FROM windows WHERE source_id='big.0001'`,
+			} {
+				if backend == "sqlite" && strings.Contains(statement, "object_keys") {
+					continue
+				}
+				if err := f.exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := sources(Selection{Query: []seriesgroup.Values{{"__name__": {"b"}, "host": {"x"}}}}); got != other+" big.0000" {
+				t.Errorf("a query of another shard: %s", got)
+			}
+			if got := sources(Selection{Query: name("b")}); !strings.Contains(got, "source big.0001 are missing at") {
+				t.Errorf("a query of the damaged shard: %s", got)
+			}
+		})
+	}
+}
+
 // A contract that the catalog could not read again is refused before it is
 // stored.
 func TestTooLargeContract(t *testing.T) {
@@ -292,6 +409,17 @@ func BenchmarkStatusWithShards(b *testing.B) {
 				if _, err := db.Status(context.Background()); err != nil {
 					b.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+func BenchmarkSelectShards(b *testing.B) {
+	c := shardedContract(b, balancedTree(0, 256))
+	for name, query := range map[string][]seriesgroup.Values{"all": nil, "one name": {{"__name__": {"metric_0077"}}}, "another label": {{"job": {"x"}}}} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				c.selectedSources(Selection{Query: query})
 			}
 		})
 	}

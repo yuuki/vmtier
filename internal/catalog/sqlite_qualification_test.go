@@ -197,7 +197,7 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 	}
 	plans := map[string][]string{}
 	for name, query := range map[string]string{
-		"window_selection":  explain(sqliteWindowQuery, "'1:0'", "1735689600000", "1735772400000", "''", "25"),
+		"window_selection":  explain(sqliteWindowQuery, "'1:0'", "1735689600000", "1735772400000", `'["hot"]'`, "25"),
 		"window_retirement": `EXPLAIN QUERY PLAN SELECT id,tenant,source_id,start_ms,end_ms FROM windows WHERE end_ms<=1735772400000 ORDER BY end_ms,start_ms,tenant,source_id LIMIT 25`,
 		"pack_selection":    explain(sqlitePackQuery, "'[1,2]'", "25"),
 		"capacity_streams":  `EXPLAIN QUERY PLAN ` + streamTotalsSQL("coverage", "windows"),
@@ -220,8 +220,9 @@ func TestSQLiteCatalogCapacityQualification(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	details := strings.Join(plans["window_selection"], " ")
-	for _, search := range []string{"SEARCH c USING PRIMARY KEY (tenant=?)", "SEARCH w USING INDEX", "(tenant=? AND source_id=? AND start_ms>? AND start_ms<?)", "SEARCH p USING COVERING INDEX"} {
+	// The only scan is that of the list of sources in the statement.
+	details := strings.Replace(strings.Join(plans["window_selection"], " "), "SCAN json_each VIRTUAL TABLE", "sources", 1)
+	for _, search := range []string{"SEARCH c USING PRIMARY KEY (tenant=? AND source_id=?)", "SEARCH w USING INDEX", "(tenant=? AND source_id=? AND start_ms>? AND start_ms<?)", "SEARCH p USING COVERING INDEX"} {
 		if !strings.Contains(details, search) || strings.Contains(details, "SCAN") || strings.Contains(details, "TEMP B-TREE") {
 			t.Fatalf("window selection does not use a bounded index search for each source: %s", details)
 		}

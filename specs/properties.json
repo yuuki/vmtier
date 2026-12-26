@@ -785,6 +785,57 @@
     "note": "The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only."
   },
   {
+   "id": "S-SHARD-2",
+   "name": "LeftOutShardHasNoMatch",
+   "class": "safety",
+   "statement": "A shard that a query does not read has no series that the query matches. The query leaves it out only because the known label values of every alternative of the query contradict the conditions of the shard; the coverage of the shard is still required.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "mayHold_keeps"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "mayHold_subset"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "left_out_holds_no_match"
+    }
+   ],
+   "code": [
+    "internal/seriesgroup/seriesgroup.go:MayHold",
+    "internal/seriesgroup/seriesgroup.go:mark",
+    "internal/gateway/matcher.go:KnownValues",
+    "internal/gateway/matcher.go:values",
+    "internal/catalog/shards.go:selectedSources",
+    "internal/cold/reader.go:selectPacks"
+   ],
+   "methods": [
+    "proof",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/seriesgroup:TestMayHoldKeepsTheGroupOfEverySeries",
+    "internal/seriesgroup:TestMayHold",
+    "internal/gateway:TestKnownValues",
+    "internal/gateway:FuzzMatcher",
+    "internal/catalog:TestSelectLeavesOutShards",
+    "internal/archive:TestQueriesReadTheirShards",
+    "internal/archive:TestQueryRequiresTheCoverageOfEveryShard",
+    "internal/catalog:TestSelectionOfTwoShardedSources"
+   ],
+   "assumes": [
+    "A-VM-2"
+   ],
+   "status": "checked",
+   "note": "The proof covers the decision for a model of the tree that was written by hand after the Go code, if every series that an alternative matches has the known values. That the matcher's known values have this property is tested and fuzzed, not proved. That each series is stored in its shard is S-SHARD-1. Its values are lists of characters, so values that are not valid UTF-8 are only tested. A query without alternatives is not in the proof: the code then reads every shard."
+  },
+  {
    "id": "S-WORK-1",
    "name": "FinishedWorkIsNotWasted",
    "class": "safety",
@@ -1081,7 +1132,7 @@
    "id": "S-READ-2",
    "name": "PlanComplete",
    "class": "safety",
-   "statement": "A plan holds every window of its range between the start and the coverage end that it reports. When the catalog lacks such a window, the selection is an error.",
+   "statement": "A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out. When the catalog lacks such a window, the selection is an error.",
    "formal": [
     {
      "tool": "quint",
@@ -1105,19 +1156,20 @@
     "internal/catalog:TestSelectAcceptsCompleteCoverage",
     "internal/catalog:TestSelectionsOfManySources",
     "internal/cold:TestReaderRefusesMissingWindows",
-    "cmd/vmtier:TestVerifyRefusesMissingWindow"
+    "cmd/vmtier:TestVerifyRefusesMissingWindow",
+    "internal/catalog:TestSelectLeavesOutShards"
    ],
    "assumes": [
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code."
+   "note": "The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards; TestSelectLeavesOutShards checks the exception."
   },
   {
    "id": "S-READ-3",
    "name": "SuccessFresh",
    "class": "safety",
-   "statement": "A successful query includes every window of its range that was published when it began and is still published.",
+   "statement": "A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out.",
    "formal": [
     {
      "tool": "quint",
@@ -1129,13 +1181,17 @@
     "internal/cold/reader.go:Search"
    ],
    "methods": [
-    "model-checking"
+    "model-checking",
+    "unit-test"
    ],
-   "tests": [],
+   "tests": [
+    "internal/archive:TestQueriesReadTheirShards"
+   ],
    "assumes": [
     "A-CAT-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "The model has no shards; TestQueriesReadTheirShards checks the exception."
   },
   {
    "id": "S-READ-4",

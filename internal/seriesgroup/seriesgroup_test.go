@@ -91,6 +91,98 @@ func TestEverySeriesIsInExactlyOneGroup(t *testing.T) {
 	}
 }
 
+// A group that MayHold leaves out has no series with the known values of any
+// alternative.
+func TestMayHoldKeepsTheGroupOfEverySeries(t *testing.T) {
+	r := rand.New(rand.NewSource(2))
+	leftOut, kept := 0, 0
+	for range 500 {
+		tree := randomTree(r, 5)
+		groups, err := tree.Groups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tree.Leaves() != len(groups) {
+			t.Fatalf("%d leaves, %d groups", tree.Leaves(), len(groups))
+		}
+		for range 20 {
+			var query []Values
+			var matching []map[string]string
+			for range 1 + r.Intn(3) {
+				known := Values{}
+				for _, label := range labelNames {
+					for range r.Intn(4) {
+						known[label] = append(known[label], []string{"", randomValue(r, true)}[min(r.Intn(4), 1)])
+					}
+				}
+				query = append(query, known)
+				for range 10 {
+					labels := randomSeries(r)
+					for label, values := range known {
+						if labels[label] = values[r.Intn(len(values))]; labels[label] == "" {
+							delete(labels, label)
+						}
+					}
+					matching = append(matching, labels)
+				}
+			}
+			held := tree.MayHold(query)
+			for i, g := range groups {
+				if held[i] {
+					kept++
+					continue
+				}
+				leftOut++
+				for _, labels := range matching {
+					if g.Matches(labels) {
+						t.Fatalf("query %q leaves out the group of %q", query, labels)
+					}
+				}
+			}
+		}
+	}
+	if leftOut < kept/4 || kept < leftOut/20 {
+		t.Fatalf("%d groups left out, %d kept", leftOut, kept)
+	}
+}
+
+func TestMayHold(t *testing.T) {
+	tree := &Node{Label: NameLabel, Prefixes: []string{"a", "b"},
+		With:    &Node{Label: NameLabel, Prefixes: []string{"ab"}, Without: &Node{Label: "host", Prefixes: []string{"x"}}},
+		Without: &Node{Label: "host", Prefixes: []string{"x"}}}
+	for _, c := range []struct {
+		query []Values
+		want  string
+	}{
+		{nil, "....."},
+		{[]Values{{}}, "#####"},
+		{[]Values{nil}, "#####"},
+		// Each side goes on with its own values.
+		{[]Values{{NameLabel: {"ab", "c"}}}, "#..##"},
+		{[]Values{{"job": {"a"}}}, "#####"},
+		{[]Values{{NameLabel: {"abc"}}}, "#...."},
+		{[]Values{{NameLabel: {"b1"}}}, ".##.."},
+		{[]Values{{NameLabel: {"b1"}, "host": {"x1"}}}, ".#..."},
+		{[]Values{{NameLabel: {"b1", "ab"}}}, "###.."},
+		{[]Values{{NameLabel: {""}}}, "...##"},
+		{[]Values{{NameLabel: {"c"}, "host": {""}}}, "....#"},
+		{[]Values{{NameLabel: {}}}, "....."},
+		{[]Values{{NameLabel: {"ab"}}, {NameLabel: {"c"}, "host": {"x"}}}, "#..#."},
+		{[]Values{{NameLabel: {"ab"}}, {"job": {"a"}}}, "#####"},
+	} {
+		got := ""
+		for _, held := range tree.MayHold(c.query) {
+			got += map[bool]string{true: "#", false: "."}[held]
+		}
+		if got != c.want {
+			t.Errorf("%q: %s, want %s", c.query, got, c.want)
+		}
+	}
+	if held := (*Node)(nil).MayHold([]Values{{NameLabel: {"a"}}}); !slices.Equal(held, []bool{true}) {
+		t.Errorf("a leaf: %v", held)
+	}
+}
+
 func TestSelector(t *testing.T) {
 	all, err := (*Node)(nil).Groups()
 	if err != nil || len(all) != 1 || all[0].Selector() != `__name__!="" or __name__=""` {

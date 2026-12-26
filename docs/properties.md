@@ -169,6 +169,19 @@ The shards of a source divide its series: each series is published only in the s
 - Assumes: A-VM-2
 - Note: The proof covers only that the leaves of one tree divide the series, which is the partition of S-GROUP-1. That the contract keeps the tree and that every process compares it is tested only.
 
+### S-SHARD-2 LeftOutShardHasNoMatch
+
+A shard that a query does not read has no series that the query matches. The query leaves it out only because the known label values of every alternative of the query contradict the conditions of the shard; the coverage of the shard is still required.
+
+- Status: **checked**
+- Formal statement: `mayHold_keeps` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `mayHold_subset` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `left_out_holds_no_match` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Code: `MayHold` (`internal/seriesgroup/seriesgroup.go`), `mark` (`internal/seriesgroup/seriesgroup.go`), `KnownValues` (`internal/gateway/matcher.go`), `values` (`internal/gateway/matcher.go`), `selectedSources` (`internal/catalog/shards.go`), `selectPacks` (`internal/cold/reader.go`)
+- Checked by: `proof`, `mutation`, `unit-test`
+- Tests: `TestMayHoldKeepsTheGroupOfEverySeries`, `TestMayHold`, `TestKnownValues`, `FuzzMatcher`, `TestSelectLeavesOutShards`, `TestQueriesReadTheirShards`, `TestQueryRequiresTheCoverageOfEveryShard`, `TestSelectionOfTwoShardedSources`
+- Code mutants that a suite must detect through it: `shard-of-first-alternative` (shards), `shard-of-first-value` (shards)
+- Assumes: A-VM-2
+- Note: The proof covers the decision for a model of the tree that was written by hand after the Go code, if every series that an alternative matches has the known values. That the matcher's known values have this property is tested and fuzzed, not proved. That each series is stored in its shard is S-SHARD-1. Its values are lists of characters, so values that are not valid UTF-8 are only tested. A query without alternatives is not in the proof: the code then reads every shard.
+
 ### S-WORK-1 FinishedWorkIsNotWasted
 
 A finished window is refused because of its generation only if another process changed the catalog after this process last read it, or if the lease is lost: publications of one pass never overlap, and after an error the pass reads the catalog state again before its next attempt and before its next publication.
@@ -266,25 +279,27 @@ A successful query returned the verified content of every window in its plan and
 
 ### S-READ-2 PlanComplete
 
-A plan holds every window of its range between the start and the coverage end that it reports. When the catalog lacks such a window, the selection is an error.
+A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out. When the catalog lacks such a window, the selection is an error.
 
 - Status: **checked**
 - Formal statement: `PlanComplete` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`), `checkSources` (`internal/catalog/repository.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestSelectionsOfManySources`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`
+- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestSelectionsOfManySources`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`, `TestSelectLeavesOutShards`
 - Assumes: A-CAT-1
-- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code.
+- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards; TestSelectLeavesOutShards checks the exception.
 
 ### S-READ-3 SuccessFresh
 
-A successful query includes every window of its range that was published when it began and is still published.
+A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out.
 
 - Status: **checked**
 - Formal statement: `SuccessFresh` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Search` (`internal/cold/reader.go`)
-- Checked by: `model-checking`
+- Checked by: `model-checking`, `unit-test`
+- Tests: `TestQueriesReadTheirShards`
 - Assumes: A-CAT-1
+- Note: The model has no shards; TestQueriesReadTheirShards checks the exception.
 
 ### S-READ-4 SuccessPlannedFromCatalog
 

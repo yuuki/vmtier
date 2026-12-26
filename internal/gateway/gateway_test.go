@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 type backendFunc func(context.Context, *storage.SearchQuery) ([]storage.MetricBlock, error)
@@ -359,6 +361,39 @@ func TestMetadataLimits(t *testing.T) {
 		values, err := a.LabelValues(context.Background(), nil, sq, "job", requestLimit)
 		if err != nil || len(values) != want {
 			t.Fatalf("label values limit=%d: got %v, %v", requestLimit, values, err)
+		}
+	}
+}
+
+func TestKnownValues(t *testing.T) {
+	filter := func(key, value string, negative, isRegexp bool) storage.TagFilter {
+		return storage.TagFilter{Key: []byte(key), Value: []byte(value), IsNegative: negative, IsRegexp: isRegexp}
+	}
+	for name, c := range map[string]struct {
+		filters [][]storage.TagFilter
+		want    []seriesgroup.Values
+	}{
+		"no filters":        {nil, []seriesgroup.Values{{}}},
+		"name":              {[][]storage.TagFilter{{filter("", "up", false, false)}}, []seriesgroup.Values{{"__name__": {"up"}}}},
+		"alternatives":      {[][]storage.TagFilter{{filter("__name__", "up|down[12]", false, true)}}, []seriesgroup.Values{{"__name__": {"down1", "down2", "up"}}}},
+		"prefix":            {[][]storage.TagFilter{{filter("", "up.*", false, true)}}, []seriesgroup.Values{{}}},
+		"any case":          {[][]storage.TagFilter{{filter("", "(?i)up", false, true)}}, []seriesgroup.Values{{}}},
+		"replaced bytes":    {[][]storage.TagFilter{{filter("job", "a|\ufffd", false, true)}}, []seriesgroup.Values{{}}},
+		"anchors":           {[][]storage.TagFilter{{filter("", "^(up|down)$", false, true)}}, []seriesgroup.Values{{"__name__": {"down", "up"}}}},
+		"repeated anchor":   {[][]storage.TagFilter{{filter("", "^*", false, true)}}, []seriesgroup.Values{{}}},
+		"quoted anchor":     {[][]storage.TagFilter{{filter("", `\Qa$`, false, true)}}, []seriesgroup.Values{{"__name__": {"a$"}}}},
+		"negative":          {[][]storage.TagFilter{{filter("", "up", true, false), filter("job", "a", true, true)}}, []seriesgroup.Values{{}}},
+		"absent":            {[][]storage.TagFilter{{filter("job", ".*", true, true), filter("env", "", false, false)}}, []seriesgroup.Values{{"job": {""}, "env": {""}}}},
+		"two of one label":  {[][]storage.TagFilter{{filter("", "a|b|c", false, true), filter("", "b", true, false), filter("", "c|b", false, true)}}, []seriesgroup.Values{{"__name__": {"c"}}}},
+		"contradiction":     {[][]storage.TagFilter{{filter("", "a", false, false), filter("", "b", false, false)}}, []seriesgroup.Values{{"__name__": {}}}},
+		"every alternative": {[][]storage.TagFilter{{filter("", "a", false, false)}, {filter("job", "b", false, false)}}, []seriesgroup.Values{{"__name__": {"a"}}, {"job": {"b"}}}},
+	} {
+		m, err := CompileMatcher(c.filters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.KnownValues(); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
 }

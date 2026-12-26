@@ -488,6 +488,8 @@ module coldread {
   def current(st: State): Snapshot =
     { valid: true, windows: st.windows, cov: st.coverage, start: st.start }
 
+  // The model has no shards: SOURCES are the streams that a query reads. That a
+  // shard which it leaves out has no matching series is S-SHARD-2.
   // planReader.checkCoverage: the selected windows of every stream cover the
   // query's range inside the stream's [start, coverage) of the same snapshot.
   def covered(qr: Query, snap: Snapshot): bool =

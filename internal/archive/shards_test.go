@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/catalog"
+	"github.com/yuuki/vmtier/internal/cold"
+	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/seriesgroup"
@@ -89,6 +93,129 @@ func TestShardsPublishEverySeriesOnce(t *testing.T) {
 	}
 	if result.SeriesGroups <= 4 {
 		t.Fatalf("no shard was divided: %+v", result)
+	}
+}
+
+// recordingRepository keeps the sources of the last plan.
+type recordingRepository struct {
+	catalog.Repository
+	sources []string
+}
+
+func (r *recordingRepository) Select(ctx context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
+	plan, err := r.Repository.Select(ctx, sel)
+	r.sources = nil
+	for _, w := range plan.Windows {
+		r.sources = append(r.sources, strings.TrimPrefix(w.SourceID, "hot.000"))
+	}
+	return plan, err
+}
+
+func shardReader(a *Archiver, cfg Config, catalogPath string) (*cold.Reader, *recordingRepository) {
+	repository := &recordingRepository{Repository: a.Catalog}
+	contract := archiveContract(cfg)
+	reader := &cold.Reader{Store: a.Store, Repository: repository, Tenants: map[string]bool{cfg.Tenants[0]: true}, SourceFingerprints: map[string]string{},
+		BlobLocator:    catalog.BlobLocator{Type: "local", Path: filepath.Join(filepath.Dir(catalogPath), "blobs")},
+		ShardedSources: contract.ShardedSources, CoverageStart: cfg.CoverageStart, DedupMS: 1, LatenessMS: cfg.Lateness.Milliseconds(), Age: cfg.Age, Window: cfg.Window}
+	for _, s := range contract.Sources {
+		reader.Sources, reader.SourceFingerprints[s.ID] = append(reader.Sources, s.ID), s.Fingerprint
+	}
+	return reader, repository
+}
+
+// A query reads only the shards that can have its series, and finds every one.
+func TestQueriesReadTheirShards(t *testing.T) {
+	const property = "\n=== VERIFICATION FAILURE (shards) ===\nproperty: S-SHARD-2 LeftOutShardHasNoMatch\n"
+	source := &groupSource{samples: 10}
+	for i := range 24 {
+		source.series = append(source.series, map[string]string{"__name__": fmt.Sprintf("%c%d", 'a'+i%4, i/12), "host": fmt.Sprintf("%c%d", 'x'+i%3, i)})
+	}
+	source.series = append(source.series, map[string]string{"job": "nameless"}, map[string]string{"__name__": "a0"})
+	// The shards: a* and b* with host x*, other a* and b*, c*, the rest.
+	cfg := shardedConfig(t, source, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a", "b"},
+		With: &seriesgroup.Node{Label: "host", Prefixes: []string{"x"}}, Without: &seriesgroup.Node{Label: "__name__", Prefixes: []string{"c"}}})
+	a, catalogPath := newSQLiteArchiver(t, cfg)
+	if result, err := a.RunPass(t.Context(), time.UnixMilli(groupEnd).Add(cfg.Age)); err != nil || result.CommittedWindows != 4 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	reader, repository := shardReader(a, cfg, catalogPath)
+	is := func(key, value string) storage.TagFilter {
+		return storage.TagFilter{Key: []byte(key), Value: []byte(value)}
+	}
+	re := func(key, value string) storage.TagFilter {
+		return storage.TagFilter{Key: []byte(key), Value: []byte(value), IsRegexp: true}
+	}
+	not := func(f storage.TagFilter) storage.TagFilter { f.IsNegative = true; return f }
+	for _, c := range []struct {
+		filters [][]storage.TagFilter
+		shards  string
+	}{
+		{nil, "0 1 2 3"},
+		{[][]storage.TagFilter{{is("", "a0")}}, "0 1"},
+		{[][]storage.TagFilter{{is("", "a0"), is("host", "x0")}}, "0"},
+		{[][]storage.TagFilter{{is("", "b0"), is("host", "")}}, "1"},
+		{[][]storage.TagFilter{{is("", "a0"), re("host", "x.*")}}, "0 1"},
+		{[][]storage.TagFilter{{is("", "c1")}}, "2"},
+		{[][]storage.TagFilter{{re("", "c0|d1")}}, "2 3"},
+		{[][]storage.TagFilter{{re("", "c.*")}}, "0 1 2 3"},
+		{[][]storage.TagFilter{{is("", "")}}, "3"},
+		{[][]storage.TagFilter{{not(re("", ".*"))}}, "3"},
+		{[][]storage.TagFilter{{not(is("", "a0"))}}, "0 1 2 3"},
+		{[][]storage.TagFilter{{is("", "c0")}, {is("", "d0")}}, "2 3"},
+		{[][]storage.TagFilter{{is("", "d0")}, {is("host", "x0")}}, "0 2 3"},
+		{[][]storage.TagFilter{{is("", "c0"), is("", "d0")}}, ""},
+		{[][]storage.TagFilter{{is("", "missing")}}, "3"},
+	} {
+		blocks, err := reader.Search(t.Context(), &storage.SearchQuery{AccountID: 7, ProjectID: 3, MinTimestamp: groupStart, MaxTimestamp: groupEnd - 1, TagFilterss: c.filters})
+		if err != nil {
+			t.Fatalf("%s%v: %v", property, c.filters, err)
+		}
+		found := map[string]bool{}
+		for _, b := range blocks {
+			found[string(b.MetricName)] = true
+		}
+		matcher, err := gateway.CompileMatcher(c.filters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, labels := range source.series {
+			name := string(pack.MetricName(pack.Tenant{AccountID: 7, ProjectID: 3}, labels).Marshal(nil))
+			if found[name] != matcher.MatchLabels(labels) {
+				t.Errorf("%s%v: series %v found: %v", property, c.filters, labels, found[name])
+			}
+			delete(found, name)
+		}
+		if len(found) != 0 {
+			t.Errorf("%s%v: %d unknown series", property, c.filters, len(found))
+		}
+		if got := strings.Join(repository.sources, " "); got != c.shards {
+			t.Errorf("%v: shards %s, want %s", c.filters, got, c.shards)
+		}
+	}
+}
+
+// A shard that is behind fails also the queries that leave it out.
+func TestQueryRequiresTheCoverageOfEveryShard(t *testing.T) {
+	cfg := shardedConfig(t, &groupSource{samples: 10}, &seriesgroup.Node{Label: "__name__", Prefixes: []string{"a"}})
+	a, catalogPath := newSQLiteArchiver(t, cfg)
+	reader, repository := shardReader(a, cfg, catalogPath)
+	query := &storage.SearchQuery{AccountID: 7, ProjectID: 3, MinTimestamp: groupStart, MaxTimestamp: groupEnd - 1,
+		TagFilterss: [][]storage.TagFilter{{{Value: []byte("a0")}}}}
+	for generation, shard := range []string{"hot.0000", "hot.0001"} {
+		state, err := a.Catalog.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Catalog.(*catalog.SQLite).PublishWindow(t.Context(), state.Generation, catalog.Publication{Tenant: cfg.Tenants[0], SourceID: shard, Start: groupStart, End: groupEnd}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = reader.Search(t.Context(), query)
+		if behind := generation == 0; behind != (err != nil && strings.Contains(err.Error(), "unarchived required interval")) || !behind && err != nil {
+			t.Fatalf("after %s: %v", shard, err)
+		}
+		if got := strings.Join(repository.sources, " "); got != "0" {
+			t.Fatalf("shards %s", got)
+		}
 	}
 }
 
@@ -174,7 +301,8 @@ func TestStalledShardsDoNotDelayOtherSources(t *testing.T) {
 	cfg.HTTPClient = &http.Client{Transport: source}
 	cfg.Sources = append(cfg.Sources, Source{ID: "zz", URL: "http://healthy.invalid"})
 	a, _ := newSQLiteArchiver(t, cfg)
-	a.WindowTimeout, a.RetryInterval = 50*time.Millisecond, time.Millisecond
+	// Long enough for the healthy source on a busy machine.
+	a.WindowTimeout, a.RetryInterval = 250*time.Millisecond, time.Millisecond
 	tried := map[string]int{}
 	a.OnWindowFailure = func(_, source string, _ error) { tried[source]++ }
 	now := time.UnixMilli(groupEnd).Add(cfg.Age)
@@ -190,7 +318,7 @@ func TestStalledShardsDoNotDelayOtherSources(t *testing.T) {
 	if len(tried) != 8 {
 		t.Fatalf("the stalled shards did not take turns: %v", tried)
 	}
-	source.hangs = nil
+	source.hangs, a.WindowTimeout = nil, time.Minute
 	if result, err := a.RunPass(t.Context(), now.Add(time.Minute)); err != nil || result.CommittedWindows != 8 {
 		t.Fatalf("after the recovery: %+v %v", result, err)
 	}

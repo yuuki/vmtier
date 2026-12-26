@@ -3,12 +3,14 @@ package gateway
 import (
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 // fuzzFilter is one label filter of a fuzzed query.
@@ -101,11 +103,30 @@ func requirePrefiltersSound(t *testing.T, m *Matcher, labels map[string]string, 
 	}
 }
 
+// requireKnownValuesSound asserts what the selection of shards relies on: a series
+// that the matcher accepts has, in at least one group, one of the known values of
+// every label.
+func requireKnownValuesSound(t *testing.T, m *Matcher, labels map[string]string, matched bool) {
+	t.Helper()
+	known := m.KnownValues()
+	if matched && !slices.ContainsFunc(known, func(group seriesgroup.Values) bool {
+		for label, values := range group {
+			if !slices.Contains(values, labels[label]) {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatalf("the known values %q leave out the matching series %q", known, labels)
+	}
+}
+
 // FuzzMatcher checks that the two matching paths of a Cold query agree: the
 // reader filters index label dictionaries with MatchLabels before any Range
 // GET, and the gateway filters decoded wire metric names with Match. Both must
 // also agree with the reference semantics of each filter, and the prefilters
-// that narrow a binary index must keep every series that the matcher accepts.
+// that narrow a binary index and the known values that select shards must keep every
+// series that the matcher accepts.
 func FuzzMatcher(f *testing.F) {
 	for _, seed := range []struct {
 		name, labelKey, labelValue string
@@ -117,6 +138,8 @@ func FuzzMatcher(f *testing.F) {
 		{"up", "job", "", fuzzFilter{"job", ".*", true, true}, fuzzFilter{"instance", "", false, false}, false},
 		{"http_requests_total", "code", "500", fuzzFilter{"", "http_.*", false, true}, fuzzFilter{"code", "5..|404", false, true}, false},
 		{"x", "env", "prod\nnext", fuzzFilter{"env", ".*prod.*", false, true}, fuzzFilter{"env", "", true, false}, true},
+		{"b1", "job", "api", fuzzFilter{"", "a|b[0-9]", false, true}, fuzzFilter{"", "b.*", false, true}, false},
+		{"x", "k", "\xff", fuzzFilter{"k", "\ufffd|a", false, true}, fuzzFilter{"", "(?i)X", false, true}, false},
 		{"x", "k", "v", fuzzFilter{"__graphite__", "x", false, false}, fuzzFilter{"k", "(", false, true}, false},
 	} {
 		f.Add(seed.name, seed.labelKey, seed.labelValue, seed.a.key, seed.a.value, seed.a.negative, seed.a.isRegexp, seed.b.key, seed.b.value, seed.b.negative, seed.b.isRegexp, seed.or)
@@ -153,6 +176,7 @@ func FuzzMatcher(f *testing.F) {
 			t.Fatalf("index pre-filter (%v) and wire filter (%v) disagree for %q", byLabels, byName, labels)
 		}
 		requirePrefiltersSound(t, m, labels, byLabels)
+		requireKnownValuesSound(t, m, labels, byLabels)
 		a, okA := filters[0].expected(labels)
 		b, okB := filters[1].expected(labels)
 		if !okA || !okB {

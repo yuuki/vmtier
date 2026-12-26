@@ -48,10 +48,10 @@
     },
     "shards": {
       "package": "./internal/archive",
-      "run": "^(TestShardsPublishEverySeriesOnce|TestArchiverRefusesOtherShards)$",
+      "run": "^(TestShardsPublishEverySeriesOnce|TestArchiverRefusesOtherShards|TestQueriesReadTheirShards)$",
       "env": {},
       "when": "expected",
-      "what": "one window of a source with four shards, some of which are divided into groups, and a catalog that is opened with another tree or without the shards; the simulations have no shards. It runs only on the mutants that expect a detection of it"
+      "what": "one window of a source with four shards, some of which are divided into groups, and a catalog that is opened with another tree or without the shards, and queries that leave out some of the shards; the simulations have no shards. It runs only on the mutants that expect a detection of it"
     },
     "workers": {
       "package": "./internal/archive",
@@ -1181,6 +1181,36 @@
       ],
       "expect": {
         "shards": "S-SHARD-1"
+      }
+    },
+    {
+      "id": "shard-of-first-alternative",
+      "class": "a condition is left out",
+      "description": "Only the first alternative of a query decides which shards it reads.",
+      "file": "internal/seriesgroup/seriesgroup.go",
+      "edits": [
+        {
+          "find": "for _, known := range query {",
+          "replace": "for _, known := range query[:min(1, len(query))] {"
+        }
+      ],
+      "expect": {
+        "shards": "S-SHARD-2"
+      }
+    },
+    {
+      "id": "shard-of-first-value",
+      "class": "a condition is left out",
+      "description": "The first known value of a label decides on which side of a node all of them are.",
+      "file": "internal/seriesgroup/seriesgroup.go",
+      "edits": [
+        {
+          "find": "if hasPrefix(v, n.Prefixes) {",
+          "replace": "if hasPrefix(values[0], n.Prefixes) {"
+        }
+      ],
+      "expect": {
+        "shards": "S-SHARD-2"
       }
     },
     {

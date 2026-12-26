@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed, except for items 1 to 5, which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 5 and the selection of shards of item 6, which are
+implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -438,8 +439,11 @@ ambiguous commit, reload coverage first", which no model had.
 
 Without a change, a query reads the index of every pack in its range.
 
-- **Shards.** When every filter group of a query restricts `__name__` to known
-  values, `Select` gets only the shards that can hold one of them.
+- **Shards** (implemented). A filter group of a query can list the values that a label
+  has: an exact value, or a regular expression of at most 100 alternatives. `Select`
+  leaves out a shard if the listed values of every group contradict its conditions.
+  This holds for every label by which the tree divides, not only for `__name__`,
+  because the proof is the same and a tree divides a large metric by another label.
 - **Packs.** The catalog records the smallest and largest native `__name__` of
   each pack. The reader does not read a pack whose range cannot match. This needs
   new schemas (SQLite 6, PostgreSQL 7).
@@ -453,7 +457,9 @@ Without a change, a query reads the index of every pack in its range.
   and digest checked. The plan byte limit bounds the loaded rows, and the limit
   of 4,096 packs the packs that remain.
 - Leaving out a pack or shard must be provably safe: any other filter selects
-  everything.
+  everything. For shards this is `left_out_holds_no_match` in
+  `spec/lean/VmtierGroups.lean`. The decision uses the tree in the contract of the
+  same snapshot.
 - For a shard that is left out, only its coverage is compared with the required
   end, and its windows are not loaded. They could not change the answer, so this
   narrows the check of [ADR 0037](0037-selection-requires-complete-coverage.md) to
