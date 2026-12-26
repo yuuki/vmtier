@@ -47,6 +47,16 @@ func (g *Waiters) Join(ctx context.Context, remaining *time.Duration) func() {
 	}
 }
 
+// End returns when the disk wait of the flight ended, or now if it goes on.
+func (g *Waiters) End() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.end.IsZero() {
+		return time.Now()
+	}
+	return g.end
+}
+
 func later(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a

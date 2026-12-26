@@ -15,10 +15,11 @@ const (
 	Blocks          = "blocks"
 	Series          = "series"
 	ResponseBytes   = "response_bytes"
+	RequestBudget   = "request_budget"
 )
 
 func Reasons() []string {
-	return []string{MemoryAdmission, SharedReads, ReadBytes, DecodedBytes, CatalogPlan, Blocks, Series, ResponseBytes}
+	return []string{MemoryAdmission, SharedReads, ReadBytes, DecodedBytes, CatalogPlan, Blocks, Series, ResponseBytes, RequestBudget}
 }
 
 type refusal struct {

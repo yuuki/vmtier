@@ -56,6 +56,7 @@ type backend interface {
 	Put(Key, []byte) (bool, error)
 	Close() error
 	canFill(Key) bool
+	holds(Key) bool
 	snapshot(*Stats)
 }
 
@@ -63,6 +64,12 @@ func (s *Store) canFill(k Key) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return !s.frozen && s.entries[k.name] == nil && s.cost(k.size) <= s.limit
+}
+
+func (s *Store) holds(k Key) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entries[k.name] != nil
 }
 
 func (s *Store) snapshot(out *Stats) {
@@ -193,6 +200,23 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Budget() time.Duration { return time.Duration(m.cfg.QueryWaitMS) * time.Millisecond }
+
+// MayHold reports whether a read of an index may need no request: the cache has the
+// index, or it is still recovering and does not know its entries.
+func (m *Manager) MayHold(k Key) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.store != nil {
+		return m.store.holds(k)
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+		return m.ctx.Err() == nil
+	}
+}
+
 func (m *Manager) Stats() Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()

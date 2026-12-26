@@ -2,8 +2,7 @@
 
 ## Status
 
-Proposed, except for items 1 to 5 and the selection of shards and packs of item 6,
-which are implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 6, which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -477,15 +476,37 @@ Without a change, a query reads the index of every pack in its range.
   PostgreSQL with a delay of about 1 ms for each message. It sends 12 messages, whatever
   the number of shards. A query that only Hot answers takes 0.5 ms instead of 10 ms on SQLite.
 
-- **Indexes of one query are read in parallel**, with a small bound below the
-  requests in flight of the budget. Without this the latency of the store, not its
-  rate, decides how many packs a query can read.
-- **A query is refused before its first read when it cannot finish.** The plan
-  knows its number of packs. If the indexes that are not cached need more requests
-  than the budget admits before the deadline, the query fails with a reason of its
-  own instead of a timeout that has used up the rate for all others. The plan does
-  not know which packs hold a matching series, so it counts only the indexes. After
-  matching, the check runs again with the reads of the blocks.
+- **Indexes of one query are read in parallel** (implemented), with a small bound
+  below the requests in flight of the budget. Without this the latency of the store,
+  not its rate, decides how many packs a query can read.
+  - While a query uses one pack, it starts the index reads of the next ones, and it
+    takes the results in the order of the packs. So answers and errors stay the same.
+  - All queries together start such a read only while fewer than 8 of the 16 shared
+    reads exist, and fewer than half of the requests in flight and of the queue of the
+    budget. The rest
+    remains for the reads that a query waits for, one for each of the eight queries of
+    the stock server. If the shared reads leave no room, the query starts no read
+    ahead, and if the queue of the budget is full, the read ahead is dropped. In both cases
+    the query reads the index in its turn, as before. The model is `sharedread_ahead` in `specs/sharedread.qnt`.
+  - A read ahead is charged when it starts, and starts only if it fits. A query that
+    would exceed `max_query_bytes` gives up its reads ahead first, so they never make a
+    query fail. A query whose indexes alone exceed the limit fails without a request.
+  - Measured with 100 packs, an S3 server with a fixed latency and the default budget of
+    80 requests/s and 8 in flight: the indexes take 1.4 s instead of 5.1 s at 50 ms, and
+    2.7 s instead of 10.1 s at 100 ms. The rate alone allows 1.25 s.
+- **A query is refused before its first read when it cannot finish** (implemented). The
+  plan knows its number of packs. If the indexes that are not cached need more requests
+  than the budget admits before the deadline, the query fails with the reason
+  `request_budget` instead of a timeout that has used up the rate for all others. The
+  plan does not know which packs hold a matching series, so it counts only the indexes.
+  After matching, the check runs again with the reads of the blocks of that pack.
+  - The estimate is a lower bound: it counts only the pacing of the requests of this
+    query, and not the queue, other traffic, retries or the latency
+    (`s3budget_estimate` in `specs/s3budget.qnt`). So a query that is not refused can
+    still time out, and one that is refused could finish only if another query read the
+    same objects for it.
+- Blocks are still read one pack after another. A query that reads blocks of every pack
+  gains less: 5.3 s instead of 10.2 s at 50 ms in the measurement above.
 
 ### 7. Use long windows, with smaller blocks
 

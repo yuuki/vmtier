@@ -238,6 +238,27 @@ func validateS3Endpoint(endpoint string) error {
 
 func (s *S3) Stats() Snapshot { return s.stats.snapshot() }
 
+var _ RequestBudget = (*S3)(nil)
+
+// EarliestRequest implements RequestBudget.
+func (s *S3) EarliestRequest(n int) time.Time { return s.budget.earliest(n) }
+
+// MaxConcurrentRequests implements RequestBudget.
+func (s *S3) MaxConcurrentRequests() int {
+	if s.budget == nil {
+		return 0
+	}
+	return s.budget.maxInFlight
+}
+
+// MaxQueuedRequests implements RequestBudget.
+func (s *S3) MaxQueuedRequests() int {
+	if s.budget == nil {
+		return 0
+	}
+	return s.budget.maxQueued
+}
+
 func (s *S3) BudgetStats() BudgetSnapshot { return s.budget.snapshot() }
 
 // ResponseStats counts the HTTP attempts of this store by outcome.

@@ -31,6 +31,11 @@
  *   tick     the clock advancing.
  * Time is discrete; INTERVAL is the pacing interval in ticks.
  *
+ * A query that needs more requests than the budget can admit before its deadline
+ * is refused (S3.EarliestRequest, ADR 0039). estimate takes such an estimate at
+ * any time: the n-th later admission is not before max(now, next) + (n-1) *
+ * INTERVAL, whoever sends the requests.
+ *
  * Not modeled: the counters that only feed metrics (Attempts, waiting time),
  * HTTP itself, and which goroutine runs which request.
  */
@@ -59,6 +64,12 @@ module s3budget {
   const RELEASE_ONCE: bool
   // admitLocked moves b.next one interval ahead (requests_per_second).
   const PACE: bool
+  // Whether a run takes an estimate. It changes nothing else, so the checks of the
+  // other properties leave it out.
+  const ESTIMATE: bool
+  // The first request of an estimate waits for b.next, and only the others for
+  // one interval more each. Without it the estimate counts one interval too many.
+  const ESTIMATE_FROM_NEXT: bool
 
   // A blocked attempt waits for b.changed of generation gen to be closed and,
   // when timerAt >= 0, for its pacing timer to fire at timerAt.
@@ -88,6 +99,8 @@ module s3budget {
     paceBroken: bool,        // ghost: two admissions less than INTERVAL apart
     retriedSlot: int,        // ghost: the slot that started an SDK retry, or -1
     retryAdmitted: bool,     // ghost: that retry's attempt was admitted
+    estimate: int,           // the earliest time of the next admission after the estimate, or -1
+    estimateBroken: bool,    // ghost: an admission was earlier than the estimate says
   }
 
   var b: Budget
@@ -111,6 +124,8 @@ module s3budget {
     lastAdmit: s.now,
     paceBroken: s.paceBroken or s.now < s.lastAdmit + INTERVAL,
     retryAdmitted: s.retryAdmitted or a == s.retriedSlot,
+    estimate: if (s.estimate >= 0) s.estimate + INTERVAL else s.estimate,
+    estimateBroken: s.estimateBroken or s.now < s.estimate,
   }
 
   // The release closure: uncount the permit and wake every waiter.
@@ -178,6 +193,8 @@ module s3budget {
       paceBroken: false,
       retriedSlot: -1,
       retryAdmitted: false,
+      estimate: -1,
+      estimateBroken: false,
     },
     lastStep' = "init",
   }
@@ -274,6 +291,16 @@ module s3budget {
     lastStep' = "retry",
   }
 
+  // requestBudget.earliest: a query estimates when its requests can be admitted.
+  // One estimate for each run is enough, because it changes nothing else.
+  action takeEstimate = all {
+    ESTIMATE,
+    b.estimate < 0,
+    val first = if (b.now > b.next) b.now else b.next
+    b' = { ...b, estimate: if (ESTIMATE_FROM_NEXT) first else first + INTERVAL },
+    lastStep' = "estimate",
+  }
+
   action tick = all {
     b.now < MAX_TIME,
     b' = { ...b, now: b.now + 1 },
@@ -286,6 +313,7 @@ module s3budget {
   action step = any {
     nondet a = ATTEMPTS.oneOf()
     any { start(a), wake(a), transmit(a), closeBody(a), closeAgain(a), cancel(a), retry(a) },
+    takeEstimate,
     tick,
     idle,
   }
@@ -336,6 +364,9 @@ module s3budget {
   // Pacing: no two admissions are less than the interval apart.
   val PacingRespected = not(b.paceBroken)
 
+  // The n-th admission after an estimate is not earlier than the estimate says.
+  val EstimateIsLowerBound = not(b.estimateBroken)
+
   // No lost wakeup: the queue head is never blocked on the current b.changed
   // without a timer while a permit is free. Such an attempt could only be
   // woken by an unrelated later event, or never.
@@ -357,6 +388,7 @@ module s3budget {
     NoOvertaking,
     ReleaseOnce,
     PacingRespected,
+    EstimateIsLowerBound,
     NoLostWakeup,
   }
 
@@ -370,6 +402,9 @@ module s3budget {
   val NeverAdmittedFromQueue = lastStep != "admit-queued"
   val NeverPacedWait = lastStep != "wait-pacing"
   val NeverRetryAdmitted = not(b.retryAdmitted)
+  // An attempt leaves the queue exactly at the time of the estimate.
+  val NeverEstimateReached =
+    not(lastStep == "admit-queued" and b.estimate >= 0 and b.estimate == b.lastAdmit + INTERVAL)
   val NeverAllBodiesOpen = ATTEMPTS.filter(a => b.pc.get(a) == BodyOpen(true)).size() < MAX_IN_FLIGHT
 }
 
@@ -389,6 +424,7 @@ module s3budget_impl {
     FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true,
     PACE = true,
+    ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -397,7 +433,7 @@ module s3budget_release_on_return {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     HOLD_UNTIL_CLOSE = false,
-    NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
+    NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -406,7 +442,7 @@ module s3budget_no_notify_on_cancel {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     NOTIFY_ON_CANCEL = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -415,7 +451,7 @@ module s3budget_no_notify_on_admit {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     NOTIFY_ON_ADMIT = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -424,7 +460,7 @@ module s3budget_fast_path_ignores_queue {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     FAST_PATH_NEEDS_EMPTY_QUEUE = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true, PACE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -433,7 +469,7 @@ module s3budget_release_every_close {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     RELEASE_ONCE = false,
-    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, PACE = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
 }
 
@@ -442,7 +478,29 @@ module s3budget_no_pacing {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
     PACE = false,
+    ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true,
+  ).*
+}
+
+// Queries estimate when the budget admits their requests: three attempts.
+module s3budget_estimate {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
+    ESTIMATE = true, ESTIMATE_FROM_NEXT = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true,
+  ).*
+}
+
+// An estimate that counts an interval before the first request too: it refuses
+// queries that the budget could serve.
+module s3budget_estimate_one_more {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
+    ESTIMATE = true, ESTIMATE_FROM_NEXT = false,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true,
   ).*
 }

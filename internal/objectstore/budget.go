@@ -64,6 +64,35 @@ func (b *requestBudget) snapshot() BudgetSnapshot {
 	return b.stats
 }
 
+// RequestBudget is a store whose requests share a budget.
+type RequestBudget interface {
+	// MaxConcurrentRequests is the most requests in flight, or 0 without a budget.
+	MaxConcurrentRequests() int
+	// MaxQueuedRequests is the most requests that wait for the budget, or 0 without one.
+	MaxQueuedRequests() int
+	// EarliestRequest is a lower bound of the time when the budget admits the last
+	// of n more requests, or the zero time without a budget.
+	EarliestRequest(n int) time.Time
+}
+
+// earliest returns the time before which the budget cannot admit the last of n more
+// attempts. Attempts of others, retries and requests in flight only delay it.
+func (b *requestBudget) earliest(n int) time.Time {
+	if b == nil || n <= 0 {
+		return time.Time{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	first := time.Now()
+	if first.Before(b.next) {
+		first = b.next
+	}
+	if int64(n-1) > math.MaxInt64/int64(b.interval) {
+		return first.Add(math.MaxInt64)
+	}
+	return first.Add(time.Duration(n-1) * b.interval)
+}
+
 func (b *requestBudget) notifyLocked() {
 	close(b.changed)
 	b.changed = make(chan struct{})

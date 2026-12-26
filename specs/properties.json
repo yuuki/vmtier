@@ -1398,7 +1398,10 @@
     "internal/cold/indexdisk/probe.go:deliver",
     "internal/cold/indexdisk/manager.go:finish",
     "internal/cold/indexdisk/manager.go:admit",
-    "internal/cold/cache.go:flightRead"
+    "internal/cold/cache.go:flightRead",
+    "internal/cold/ahead.go:startAhead",
+    "internal/cold/ahead.go:takeAhead",
+    "internal/cold/ahead.go:chargeDisk"
    ],
    "methods": [
     "model-checking",
@@ -1406,6 +1409,8 @@
    ],
    "tests": [
     "internal/cold/indexdisk:TestCumulativeDiskBudget",
+    "internal/cold/indexdisk:TestWaitersEnd",
+    "internal/cold:TestDiskWaitsAheadAreChargedOnce",
     "internal/cold/indexdisk:TestProbeHandoff",
     "internal/cold/indexdisk:TestProbeCooldown",
     "internal/cold/indexdisk:TestTrialFillWatchdog",
@@ -1446,15 +1451,18 @@
     }
    ],
    "code": [
-    "internal/cold/cache.go:sharedRead"
+    "internal/cold/cache.go:sharedRead",
+    "internal/cold/ahead.go:startAhead"
    ],
    "methods": [
     "model-checking",
+    "mutation",
     "unit-test"
    ],
    "tests": [
     "internal/cold:TestSharedReadTraceAbandonedFlightIsNotJoined",
-    "internal/cold:TestSharedReadTraceCanceledWaiterStartsNoRead"
+    "internal/cold:TestSharedReadTraceCanceledWaiterStartsNoRead",
+    "internal/cold:TestReadAheadStartsOnlyWhatItMay"
    ],
    "assumes": [
     "A-GO-1"
@@ -1494,6 +1502,41 @@
     "A-GO-1"
    ],
    "status": "checked"
+  },
+  {
+   "id": "S-SHARE-3",
+   "name": "ReadsAheadLeaveRoom",
+   "class": "safety",
+   "statement": "Reads ahead never take the shared reads that other calls need: a call that waits for its result is refused only if such calls alone use all but the share of the reads ahead. A read ahead that finds no room does not start, and does not fail its query.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "AheadLeavesRoom"
+    }
+   ],
+   "code": [
+    "internal/cold/ahead.go:startAhead",
+    "internal/cold/ahead.go:readsAhead"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestReadsAheadLeaveSharedReads",
+    "internal/cold:TestIndexesAreReadAhead",
+    "internal/cold:TestFailedQueryAbandonsReadsAhead",
+    "internal/cold:TestFullRequestQueueDoesNotFailReadsAhead",
+    "internal/cold:TestReadsAheadWithTheS3Budget",
+    "internal/cold:TestReadsAheadWithDiskCache"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The model has two flights, of which reads ahead may use one, and counts abandoned reads until their backend unwinds. The limits by the requests in flight and the queue of the budget and by the jobs of the disk cache are tested, not modeled."
   },
   {
    "id": "S-ADM-1",
@@ -1671,6 +1714,42 @@
     "A-GO-1"
    ],
    "status": "checked"
+  },
+  {
+   "id": "S-BUD-3",
+   "name": "RefusedQueryCannotFinish",
+   "class": "safety",
+   "statement": "A query that is refused for the request budget could not send the requests that it needs before its deadline: the budget admits the n-th request after an estimate no earlier than the estimate says, and a query counts only objects that are neither cached nor being read.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "EstimateIsLowerBound"
+    }
+   ],
+   "code": [
+    "internal/objectstore/budget.go:earliest",
+    "internal/cold/ahead.go:checkRequests",
+    "internal/cold/ahead.go:missingIndexes",
+    "internal/cold/ahead.go:blockRequests"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/objectstore:TestEarliestRequestIsALowerBound",
+    "internal/cold:TestQueryBeyondTheRequestBudget",
+    "internal/cold:TestRequestEstimateCountsOnlyNewReads",
+    "internal/cold:TestReadsAheadWithTheS3Budget",
+    "internal/cold:TestReadsAheadWithDiskCache"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The model checks the estimate. That a query counts only what it needs is tested. While the persistent index cache recovers, every index may be on disk and none is counted. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished."
   },
   {
    "id": "T-TIME-1",

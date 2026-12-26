@@ -212,37 +212,7 @@ func (r *Reader) cachedBytes(ctx context.Context, key string, offset, length int
 		return b, nil
 	}
 	r.CacheMisses.Add(1)
-	return r.flightRead(ctx, ck, budget, func(readCtx context.Context, group *indexdisk.Waiters) ([]byte, error) {
-		// A previous flight may have filled the cache after our first lookup.
-		if cached, ok := r.cacheGet(ck); ok {
-			return cached, nil
-		}
-		if group != nil {
-			data := r.Disk.Probe(readCtx, diskKey, group)
-			if err := readCtx.Err(); err != nil {
-				return nil, err
-			}
-			if data != nil {
-				r.cachePut(ck, data)
-				return data, nil
-			}
-		}
-		data, err := r.readVerifiedObject(readCtx, key, offset, length, sum, maxBytes)
-		if err != nil {
-			return nil, err
-		}
-		if err := readCtx.Err(); err != nil {
-			return nil, err
-		}
-		if group != nil {
-			if int64(len(data)) != maxBytes {
-				return nil, errors.New("index disagrees with committed pack descriptor")
-			}
-			r.Disk.Fill(diskKey, data)
-		}
-		r.cachePut(ck, data)
-		return data, nil
-	})
+	return r.flightRead(ctx, ck, budget, r.objectRead(ck, key, offset, length, sum, maxBytes, diskKey))
 }
 
 func (r *Reader) readVerifiedObject(readCtx context.Context, key string, offset, length int64, sum string, maxBytes int64) ([]byte, error) {
@@ -300,16 +270,24 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 	if coverage < required && sq.MaxTimestamp >= coverage && sq.MinTimestamp < required {
 		return nil, fmt.Errorf("unarchived required interval [%d,%d)", coverage, required)
 	}
-	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit}
+	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit, selected: selected, aheadLimit: r.readsAhead(), ahead: map[int]*aheadRead{}, indexRequests: len(selected)}
 	defer r.recordWork(&search.work)
+	defer search.abandonAhead()
 	if r.Disk != nil {
 		search.diskBudget = r.Disk.Budget()
 	}
-	for _, entry := range selected {
+	if e := search.checkIndexBytes(); e != nil {
+		return nil, e
+	}
+	if e := search.checkRequests(ctx, 0, "", nil); e != nil {
+		return nil, e
+	}
+	for turn := range selected {
 		if e := ctx.Err(); e != nil {
 			return nil, e
 		}
-		if e := search.readPack(ctx, entry); e != nil {
+		search.readAhead(ctx, turn)
+		if e := search.readPack(ctx, turn); e != nil {
 			return nil, e
 		}
 	}
@@ -333,11 +311,34 @@ type packSearch struct {
 	limit      int64
 	work       queryWork
 	result     []storage.MetricBlock
+	selected   []selectedPack
+	// ahead has the index reads that are started, by the position of their pack in
+	// selected, and aheadEnd is the first pack for which none was tried.
+	ahead                map[int]*aheadRead
+	aheadLimit, aheadEnd int
+	// diskCharged is the end of the disk waits that reads ahead were charged for.
+	diskCharged time.Time
+	// indexRequests is the last count of the indexes that need a request.
+	indexRequests int
+}
+
+// checkIndexBytes refuses, before the first read, a query whose encoded indexes alone
+// exceed the limit, because it would have to read them all.
+func (s *packSearch) checkIndexBytes() error {
+	left := s.limit
+	for _, entry := range s.selected {
+		if entry.Ref.IndexBytes > left {
+			return querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
+		}
+		left -= entry.Ref.IndexBytes
+	}
+	return nil
 }
 
 // readPack appends the matching blocks of one selected pack to the result.
-func (s *packSearch) readPack(ctx context.Context, entry selectedPack) error {
-	idx, err := s.readIndex(ctx, entry)
+func (s *packSearch) readPack(ctx context.Context, turn int) error {
+	entry := s.selected[turn]
+	idx, err := s.readIndex(ctx, turn)
 	if err != nil {
 		return err
 	}
@@ -346,6 +347,9 @@ func (s *packSearch) readPack(ctx context.Context, entry selectedPack) error {
 		return err
 	}
 	sort.Slice(blocks, func(i, j int) bool { return blocks[i].ref.Offset < blocks[j].ref.Offset })
+	if err := s.checkRequests(ctx, turn+1, entry.Ref.DataKey, blocks); err != nil {
+		return err
+	}
 	decoded, err := s.r.readBlocks(ctx, entry.Ref.DataKey, idx, blocks)
 	if err != nil {
 		return err
@@ -358,14 +362,16 @@ func (s *packSearch) readPack(ctx context.Context, entry selectedPack) error {
 // readIndex reads the directory of a selected pack, charging both its bytes
 // and its decoded size, and checks it against the catalog. For a binary index
 // it returns only the series that can match the query.
-func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.Index, error) {
+func (s *packSearch) readIndex(ctx context.Context, turn int) (*pack.Index, error) {
+	entry := s.selected[turn]
 	ref := entry.Ref
-	if ref.IndexBytes > s.limit-s.work.used() {
+	data, taken, err := s.takeAhead(ctx, turn)
+	if s.exceeds(ref.IndexBytes) {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
-	var data []byte
-	var err error
-	if s.r.Disk == nil {
+	if taken {
+		// The error of the read is checked below.
+	} else if s.r.Disk == nil {
 		data, err = s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
 	} else {
 		data, err = s.r.cachedBytes(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey, &s.diskBudget)
@@ -375,7 +381,7 @@ func (s *packSearch) readIndex(ctx context.Context, entry selectedPack) (*pack.I
 	}
 	s.work.read += int64(len(data))
 	s.work.observe()
-	if s.work.used() > s.limit {
+	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
 	if int64(len(data)) != ref.IndexBytes {
@@ -419,7 +425,7 @@ func (s *packSearch) parseIndex(data []byte, entry selectedPack) (*pack.Index, e
 	// directories that are no longer retained by the query.
 	s.work.index = pack.IndexMemoryEstimate(idx)
 	s.work.observe()
-	if s.work.used() > s.limit {
+	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
 	}
 	if err := s.checkHeader(idx, entry); err != nil {
@@ -449,7 +455,7 @@ func (s *packSearch) selectSeries(ctx context.Context, data []byte, entry select
 	// The selection holds bitmaps of the series and the candidate list.
 	s.work.index = 256 + int64(view.SeriesCount()) + int64(len(candidates))*8
 	s.work.observe()
-	if s.work.used() > s.limit {
+	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
 	}
 	for n, i := range candidates {
@@ -468,7 +474,7 @@ func (s *packSearch) selectSeries(ctx context.Context, data []byte, entry select
 		idx.Series = append(idx.Series, series)
 		s.work.index += pack.SeriesMemoryEstimate(series)
 		s.work.observe()
-		if s.work.used() > s.limit {
+		if s.exceeds(0) {
 			return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
 		}
 	}
@@ -515,7 +521,7 @@ func (s *packSearch) selectBlocks(idx *pack.Index) ([]selectedBlock, error) {
 			// names and per-block/selection/response bookkeeping allowances.
 			read, decoded := b.Length, int64(b.Rows)*32
 			resultEstimate := int64(len(series.NativeName))*2 + 512
-			if read+decoded+resultEstimate > s.limit-s.work.used() || len(s.result)+len(blocks) >= 100000 {
+			if s.exceeds(read+decoded+resultEstimate) || len(s.result)+len(blocks) >= 100000 {
 				return nil, querylimit.Errorf(querylimit.DecodedBytes, "query decoded/read budget exceeded")
 			}
 			s.work.read += read
@@ -578,19 +584,7 @@ func (r *Reader) readGroup(ctx context.Context, key string, blocks []selectedBlo
 		r.CacheHits.Add(1)
 		return blocks[first : first+1], raw, nil
 	}
-	last := first + 1
-	length := b.Length
-	for last < len(blocks) {
-		next := blocks[last].ref
-		if next.Offset != b.Offset+length || next.Length > maxCombinedRangeBytes-length {
-			break
-		}
-		if _, cached := r.cacheGet(cacheKey(key, next.Offset, next.Length, next.SHA256)); cached {
-			break
-		}
-		length += next.Length
-		last++
-	}
+	last, length := r.combinedRange(key, blocks, first)
 	r.CacheMisses.Add(uint64(last - first))
 	group := blocks[first:last]
 	raw, err := r.readRange(ctx, key, group, b.Offset, length)
@@ -600,17 +594,41 @@ func (r *Reader) readGroup(ctx context.Context, key string, blocks []selectedBlo
 	return group, raw, nil
 }
 
-// readRange reads the combined range [start,start+length) of group's blocks
-// once for all concurrent callers, verifying each block before caching it.
-func (r *Reader) readRange(ctx context.Context, key string, group []selectedBlock, start, length int64) ([]byte, error) {
-	// Hash the original block checksums as part of the immutable flight
-	// identity: equal offsets with a changed directory cannot share data.
+// combinedRange returns the end of the adjacent uncached blocks from first on that
+// fit in one combined range, and their length.
+func (r *Reader) combinedRange(key string, blocks []selectedBlock, first int) (last int, length int64) {
+	b := blocks[first].ref
+	last, length = first+1, b.Length
+	for last < len(blocks) {
+		next := blocks[last].ref
+		if next.Offset != b.Offset+length || next.Length > maxCombinedRangeBytes-length || r.cacheHas(blockCacheKey(key, next)) {
+			break
+		}
+		length += next.Length
+		last++
+	}
+	return last, length
+}
+
+func blockCacheKey(key string, b pack.BlockRef) string {
+	return cacheKey(key, b.Offset, b.Length, b.SHA256)
+}
+
+// rangeCacheKey identifies the shared read of a combined range. It hashes the
+// original block checksums as part of the immutable flight identity: equal offsets
+// with a changed directory cannot share data.
+func rangeCacheKey(key string, group []selectedBlock, length int64) string {
 	sums := sha256.New()
 	for _, selected := range group {
 		_, _ = sums.Write([]byte(selected.ref.SHA256))
 	}
-	flightKey := cacheKey(key, start, length, hex.EncodeToString(sums.Sum(nil)))
-	return r.sharedRead(ctx, flightKey, func(readCtx context.Context) ([]byte, error) {
+	return cacheKey(key, group[0].ref.Offset, length, hex.EncodeToString(sums.Sum(nil)))
+}
+
+// readRange reads the combined range [start,start+length) of group's blocks
+// once for all concurrent callers, verifying each block before caching it.
+func (r *Reader) readRange(ctx context.Context, key string, group []selectedBlock, start, length int64) ([]byte, error) {
+	return r.sharedRead(ctx, rangeCacheKey(key, group, length), func(readCtx context.Context) ([]byte, error) {
 		// Recheck every block after admission. A flight that just finished
 		// may have populated all of this range while we were planning it.
 		var cached []byte
