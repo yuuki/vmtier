@@ -262,6 +262,10 @@
    "verdict": "rejected",
    "detail": "archPublish ok"
   },
+  "read-ahead-joins-canceled-read": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "reads-ahead-use-every-slot": {
    "suite": "dst",
    "verdict": "no run kept"

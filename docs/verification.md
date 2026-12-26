@@ -463,10 +463,11 @@ the estimate with the admissions of the budget (`budget`).
 | Mutant | Defect | Model variant | Test |
 | --- | --- | --- | --- |
 | `reads-ahead-use-every-slot` | A read ahead starts while any shared read is free. | `sharedread_ahead_unbounded` | `reads` must name S-SHARE-3: does |
+| `read-ahead-joins-canceled-read` | A read ahead joins a read that its last waiter canceled. | `sharedread_ahead_join_abandoned` | `reads` must name S-SHARE-1: does |
 | `cached-index-counts-as-request` | The estimate counts the indexes that are cached too. | none | `reads` must name S-BUD-3: does |
 | `estimate-one-interval-more` | The estimate waits one pacing interval before the first request too. | `s3budget_estimate_one_more` | `budget` must name S-BUD-3: does |
 
-All 79 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 80 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

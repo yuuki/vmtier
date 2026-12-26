@@ -69,7 +69,7 @@
     },
     "reads": {
       "package": "./internal/cold",
-      "run": "^(TestReadsAheadLeaveSharedReads|TestQueryBeyondTheRequestBudget)$",
+      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget)$",
       "env": {},
       "when": "expected",
       "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
@@ -1400,6 +1400,22 @@
       ],
       "expect": {
         "reads": "S-SHARE-3"
+      }
+    },
+    {
+      "id": "read-ahead-joins-canceled-read",
+      "class": "a condition is left out",
+      "description": "A read ahead joins a read that its last waiter canceled.",
+      "file": "internal/cold/ahead.go",
+      "model": "sharedread_ahead_join_abandoned",
+      "edits": [
+        {
+          "find": "case flight != nil && flight.waiters == 0:",
+          "replace": "case false:"
+        }
+      ],
+      "expect": {
+        "reads": "S-SHARE-1"
       }
     },
     {
