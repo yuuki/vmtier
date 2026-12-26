@@ -1339,6 +1339,7 @@
    "tests": [
     "internal/cold:TestCacheChecksumIdentityAndCorruption",
     "internal/cold:TestNearBlocksShareOneRange",
+    "internal/cold:TestRangesOfEqualBytesAreDifferentReads",
     "internal/cold:TestCachedRangeKeepsOffsets"
    ],
    "assumes": [],
@@ -1747,6 +1748,7 @@
     "internal/cold:TestQueryBeyondTheRequestBudget",
     "internal/cold:TestRequestEstimateCountsOnlyNewReads",
     "internal/cold:TestRequestEstimateMatchesRanges",
+    "internal/cold:TestGapsInRequestEstimateOfAQuery",
     "internal/cold:TestReadsAheadWithTheS3Budget",
     "internal/cold:TestReadsAheadWithDiskCache"
    ],

@@ -69,7 +69,7 @@
     },
     "reads": {
       "package": "./internal/cold",
-      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget)$",
+      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget|TestGapsInRequestEstimateOfAQuery)$",
       "env": {},
       "when": "expected",
       "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
@@ -1446,6 +1446,21 @@
       ],
       "expect": {
         "budget": "S-BUD-3"
+      }
+    },
+    {
+      "id": "estimate-adds-up-held-gaps",
+      "class": "a condition is too strong",
+      "description": "The estimate of the requests takes the gaps of all ranges from the room of one range.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "first, room.total = last, room.total-gaps",
+          "replace": "first, room.total, room.held = last, room.total-gaps, room.held-gaps"
+        }
+      ],
+      "expect": {
+        "reads": "S-BUD-3"
       }
     }
   ]
