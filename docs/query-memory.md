@@ -25,7 +25,7 @@ cache hits and misses:
 
 | Component | Charge and lifetime |
 | --- | --- |
-| Encoded indexes and selected payload | Cumulative byte lengths over the complete query, including indexes of packs whose labels do not match |
+| Encoded indexes and selected payload | Cumulative byte lengths over the complete query, including indexes of packs whose labels do not match. The indexes of all selected packs are charged before the first read, so those that are read ahead are covered |
 | Parsed index | Current directory only: 256-byte base, 128 bytes per series slice capacity, native-name capacity, 128-byte map base plus 96 bytes per label and label strings, 128 bytes per block slice capacity plus checksum strings |
 | Decoded samples | 32 bytes per selected physical row, before clipping/deduplication; this allows for portable timestamp/value arrays and retained VM timestamp/value arrays |
 | Result/selection bookkeeping | Twice the native-name length plus 512 bytes per selected block, including every repeated name across blocks |

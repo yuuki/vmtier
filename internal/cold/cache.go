@@ -77,6 +77,13 @@ func (r *Reader) cacheGet(key string) ([]byte, bool) {
 	return entry.Value.(*cacheEntry).data, true
 }
 
+// cacheHas reports whether an entry is cached, without using it.
+func (r *Reader) cacheHas(key string) bool {
+	r.cache.mu.Lock()
+	defer r.cache.mu.Unlock()
+	return r.cache.entries[key] != nil
+}
+
 func (r *Reader) cachePut(key string, b []byte) {
 	cost := int64(len(b)+len(key)) + cacheEntryOverhead
 	if r.CacheBytes <= 0 || cost > r.CacheBytes {
@@ -119,6 +126,11 @@ func (r *Reader) flightRead(ctx context.Context, key string, budget *time.Durati
 	if err != nil {
 		return nil, err
 	}
+	return r.awaitFlight(ctx, flight, leave)
+}
+
+// awaitFlight waits for a read that the caller joined, and leaves it.
+func (r *Reader) awaitFlight(ctx context.Context, flight *sharedRead, leave func()) ([]byte, error) {
 	defer r.releaseFlight(flight, leave)
 	select {
 	case <-ctx.Done():

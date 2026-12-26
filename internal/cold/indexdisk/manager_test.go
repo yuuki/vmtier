@@ -24,6 +24,7 @@ func (s *delayedStore) pin(k Key) func() ([]byte, error) {
 	return func() ([]byte, error) { return s.Get(k) }
 }
 func (*delayedStore) canFill(Key) bool { return true }
+func (*delayedStore) holds(Key) bool   { return true }
 func (*delayedStore) snapshot(*Stats)  {}
 func (*delayedStore) Close() error     { return nil }
 

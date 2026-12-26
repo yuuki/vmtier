@@ -273,6 +273,16 @@ reads only the packs that can have one of its names.
   have no range, so every query reads them, until [compaction](#window-compaction) or a
   backfill replaces them. So does a pack with a metric name above 256 bytes.
 
+While a query uses one pack, it reads the indexes of the next ones ahead: up to 8 reads of
+all queries at a time, at most half of `store.max_concurrent_requests`, and with a
+[persistent index cache](#persistent-index-cache) at most `max_io` less `max_fills`.
+
+A query that needs more object requests than `store.requests_per_second` admits before its
+deadline is refused at once with the reason `request_budget`. With the default of 80 requests
+per second and the 30-second limit of the gateway, that is about 2,400 indexes that are not
+cached. Select fewer packs with a metric name or a shorter range,
+[compact](#window-compaction) the windows, or enlarge the cache.
+
 ## Connect stock vmselect
 
 Configure the [stock vmselect Hot/Cold frontend](getting-started.md#connect-the-query-frontend) with
