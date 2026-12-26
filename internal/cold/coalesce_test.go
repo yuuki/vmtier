@@ -13,9 +13,11 @@ import (
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/encoding"
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/gateway"
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
 type rangeCall struct{ offset, length int64 }
@@ -127,17 +129,161 @@ func TestAdjacentRangesSamplesAndMetadata(t *testing.T) {
 	}
 }
 
-func TestAdjacentRangesDoNotOverfetchGaps(t *testing.T) {
-	r, store, _, _ := adjacentFixture(t, 4, 3)
+// A small gap between selected blocks is read with them. Its bytes are not used:
+// they are neither verified, cached nor returned.
+func TestNearBlocksShareOneRange(t *testing.T) {
+	r, store, idx, _ := adjacentFixture(t, 4, 3)
+	r.CacheBytes = 1 << 20
+	gap := idx.Series[1].Blocks[0]
+	if idx.Series[1].Labels["job"] != "skip" {
+		t.Fatalf("fixture order changed: %v", idx.Series[1].Labels)
+	}
+	store.alter = func(b []byte) ([]byte, error) {
+		if int64(len(b)) == gap.Length {
+			b[0] ^= 1
+		} else {
+			b[gap.Offset] ^= 1
+		}
+		return b, nil
+	}
 	q := query()
 	q.TagFilterss = [][]storage.TagFilter{{{Key: []byte("job"), Value: []byte("keep")}}}
-	got, err := r.Search(ctx, q)
+	for range 2 {
+		got, err := r.Search(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertValues(t, got, 1, 1, 1, 3, 3, 3, 4, 4, 4)
+	}
+	if !reflect.DeepEqual(store.calls, []rangeCall{{0, idx.Size}}) {
+		t.Fatalf("three near blocks should use one GET: %v", store.calls)
+	}
+	// The query reads the damaged block itself, because the range did not cache it.
+	if _, err := r.Search(ctx, query()); err == nil || len(store.calls) != 2 || store.calls[1] != (rangeCall{gap.Offset, gap.Length}) {
+		t.Fatalf("the gap was cached or not verified: %v %v", err, store.calls)
+	}
+}
+
+// Gaps never make a query fail: without room in the limit it reads the blocks apart.
+func TestGapsStayWithinTheQueryLimit(t *testing.T) {
+	r, store, idx, indexBytes := adjacentFixture(t, 4, 3)
+	q := query()
+	q.TagFilterss = [][]storage.TagFilter{{{Key: []byte("job"), Value: []byte("keep")}}}
+	cost := indexBytes + pack.IndexMemoryEstimate(idx)
+	for _, series := range idx.Series {
+		for _, b := range series.Blocks {
+			if series.Labels["job"] == "keep" {
+				cost += b.Length + int64(b.Rows)*32 + int64(len(series.NativeName))*2 + 512
+			}
+		}
+	}
+	gap := idx.Series[1].Blocks[0].Length
+	for _, c := range []struct {
+		limit int64
+		gets  int
+	}{{cost, 2}, {cost + gap - 1, 2}, {cost + gap, 1}} {
+		store.calls, r.MaxQueryBytes = nil, c.limit
+		got, err := r.Search(ctx, q)
+		if err != nil {
+			t.Fatalf("limit %d: %v", c.limit, err)
+		}
+		assertValues(t, got, 1, 1, 1, 3, 3, 3, 4, 4, 4)
+		if len(store.calls) != c.gets {
+			t.Errorf("limit %d with a gap of %d bytes: %v, want %d reads", c.limit-cost, gap, store.calls, c.gets)
+		}
+	}
+	r.MaxQueryBytes = cost - 1
+	if _, err := r.Search(ctx, q); querylimit.Reason(err) == "" {
+		t.Fatalf("limit exceeded without a refusal: %v", err)
+	}
+}
+
+func TestCombinedRangeBounds(t *testing.T) {
+	const kib = 1 << 10
+	r := &Reader{CacheBytes: 1 << 20}
+	at := func(offset, length int64) selectedBlock {
+		return selectedBlock{ref: pack.BlockRef{Offset: offset, Length: length, SHA256: strings.Repeat("a", 64)}}
+	}
+	many := make([]selectedBlock, 40)
+	for i := range many {
+		many[i] = at(int64(i)*200*kib, kib)
+	}
+	cached := []selectedBlock{at(0, 10), at(20, 12), at(40, 10)}
+	r.cachePut(blockCacheKey("data", cached[1].ref), make([]byte, 12))
+	for _, c := range []struct {
+		name         string
+		blocks       []selectedBlock
+		allowance    int64
+		last         int
+		length, gaps int64
+	}{
+		{"adjacent", []selectedBlock{at(5, 10), at(15, 10)}, 0, 2, 20, 0},
+		{"largest gap", []selectedBlock{at(0, 10), at(10+256*kib, 10)}, 1 << 30, 2, 20 + 256*kib, 256 * kib},
+		{"gap too large", []selectedBlock{at(0, 10), at(11+256*kib, 10)}, 1 << 30, 1, 10, 0},
+		{"allowance for one gap", []selectedBlock{at(0, 10), at(20, 10), at(40, 10)}, 19, 2, 30, 10},
+		{"no allowance", []selectedBlock{at(0, 10), at(20, 10)}, 0, 1, 10, 0},
+		{"overlap", []selectedBlock{at(0, 10), at(5, 10)}, 1 << 30, 1, 10, 0},
+		{"cached block", cached, 1 << 30, 1, 10, 0},
+		{"range limit", many, 1 << 30, 21, 20*200*kib + kib, 20 * 199 * kib},
+	} {
+		last, length, gaps := r.combinedRange("data", c.blocks, 0, c.allowance)
+		if last != c.last || length != c.length || gaps != c.gaps {
+			t.Errorf("%s: %d blocks, %d bytes with %d in gaps, want %d, %d and %d", c.name, last, length, gaps, c.last, c.length, c.gaps)
+		}
+	}
+}
+
+// The estimate counts the ranges that the query then reads, whatever its limit.
+func TestRequestEstimateMatchesRanges(t *testing.T) {
+	r, store, idx, _ := adjacentFixture(t, 60, 100)
+	plan, err := r.Repository.Select(ctx, catalog.Selection{Tenant: "1:2", Start: 0, End: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertValues(t, got, 1, 1, 1, 3, 3, 3, 4, 4, 4)
-	if len(store.calls) != 2 || store.calls[0].offset+store.calls[0].length >= store.calls[1].offset {
-		t.Fatalf("unselected gap was downloaded: %v", store.calls)
+	rng := rand.New(rand.NewSource(1))
+	for range 200 {
+		var blocks []selectedBlock
+		var size int64
+		for i, series := range idx.Series {
+			for j, b := range series.Blocks {
+				if rng.Intn(3) == 0 {
+					blocks = append(blocks, selectedBlock{i, j, b})
+					size += b.Length
+				}
+			}
+		}
+		sort.Slice(blocks, func(i, j int) bool { return blocks[i].ref.Offset < blocks[j].ref.Offset })
+		store.calls = nil
+		s := &packSearch{r: r, limit: rng.Int63n(2 * idx.Size)}
+		want := r.blockRequests("tenants", blocks, s.gapAllowance())
+		got, err := s.readBlocks(ctx, plan.Windows[0].Packs[0].DataKey, idx, blocks)
+		if err != nil || len(got) != len(blocks) {
+			t.Fatalf("%d of %d blocks: %v", len(got), len(blocks), err)
+		}
+		var read int64
+		for _, call := range store.calls {
+			read += call.length
+		}
+		if len(store.calls) != want || read-size != s.gapBytes || s.gapBytes > s.limit || s.work.gaps != 0 {
+			t.Fatalf("%d reads, estimate %d; %d bytes in gaps, counted %d, limit %d", len(store.calls), want, read-size, s.gapBytes, s.limit)
+		}
+	}
+}
+
+// All blocks of a range that another query cached meanwhile are at their offsets.
+func TestCachedRangeKeepsOffsets(t *testing.T) {
+	r := &Reader{CacheBytes: 1 << 20}
+	group := []selectedBlock{
+		{ref: pack.BlockRef{Offset: 5, Length: 2, SHA256: strings.Repeat("a", 64)}},
+		{ref: pack.BlockRef{Offset: 10, Length: 3, SHA256: strings.Repeat("b", 64)}},
+	}
+	r.cachePut(blockCacheKey("data", group[0].ref), []byte("ab"))
+	if got := r.cachedRange("data", group, 8); got != nil {
+		t.Fatalf("a range without its last block: %q", got)
+	}
+	r.cachePut(blockCacheKey("data", group[1].ref), []byte("cde"))
+	if got := r.cachedRange("data", group, 8); string(got) != "ab\x00\x00\x00cde" {
+		t.Fatalf("%q", got)
 	}
 }
 

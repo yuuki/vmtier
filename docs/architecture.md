@@ -47,7 +47,7 @@ An unmodified stock vmselect fans out to Hot storage and the Cold gateway and
 performs MetricsQL evaluation. The gateway checks catalog coverage, selects bounded
 pack references, reads indexes and ranges through an immutable LRU cache, validates
 payloads, and decodes/clips/rebuilds native wire blocks. Shared cache misses and
-adjacent ranges reduce duplicate I/O. Metadata uses validated block reads too.
+near ranges reduce duplicate I/O. Metadata uses validated block reads too.
 
 Query admission reserves logical work allowances. Archive buffers, cache flights,
 serialization, runtime memory, and allocator overhead also consume process memory;

@@ -461,11 +461,11 @@ func TestRequestEstimateCountsOnlyNewReads(t *testing.T) {
 	for i, offset := range []int64{0, 10, 20, 100} {
 		blocks[i].ref = pack.BlockRef{Offset: offset, Length: 10, SHA256: strings.Repeat("a", 64)}
 	}
-	check("two ranges", r.blockRequests("data", blocks), 2)
+	check("two ranges", r.blockRequests("data", blocks, 0), 2)
 	r.cachePut(blockCacheKey("data", blocks[1].ref), make([]byte, 10))
-	check("a cached block between two others", r.blockRequests("data", blocks), 3)
+	check("a cached block between two others", r.blockRequests("data", blocks, 0), 3)
 	r.cachePut(blockCacheKey("data", blocks[0].ref), make([]byte, 10))
-	check("two cached blocks", r.blockRequests("data", blocks), 2)
+	check("two cached blocks", r.blockRequests("data", blocks, 0), 2)
 	hold, done := make(chan struct{}), make(chan struct{})
 	started := make(chan struct{})
 	go func() {
@@ -477,7 +477,7 @@ func TestRequestEstimateCountsOnlyNewReads(t *testing.T) {
 		})
 	}()
 	<-started
-	check("a range that is being read", r.blockRequests("data", blocks), 1)
+	check("a range that is being read", r.blockRequests("data", blocks, 0), 1)
 	close(hold)
 	<-done
 }

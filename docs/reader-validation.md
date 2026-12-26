@@ -1,8 +1,10 @@
 # Bounded reader cache and adjacent ranges
 
 The reader groups selected blocks within each immutable pack, sorts byte offsets,
-and merges exactly adjacent uncached blocks into Range GETs of at most **4 MiB**.
-It does not fetch gaps or combine different objects. Every original checksum and
+and merges near uncached blocks into Range GETs of at most **4 MiB**. A range
+includes a gap between two selected blocks if it is at most 256 KiB and the query
+limit has room for it. The results below predate that and were measured with exactly
+adjacent blocks only. It does not combine different objects. Every original checksum and
 native block is validated before the query can return success. The whole selected
 payload and physical decoded row allowance are charged before payload I/O;
 cache hits remain subject to the same query budget. Query and metadata operations
