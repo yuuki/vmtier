@@ -93,7 +93,7 @@ class IndexRowsTest(unittest.TestCase):
             total = index_rows(store, refs)
         self.assertEqual(total, {'rows': 15, 'blocks': 6, 'series': 4, 'data_bytes': 9, 'index_bytes': 11,
                                  'blocks_outside_window': 2, 'overlapping_blocks': 2,
-                                 'series_with_several_blocks': 2})
+                                 'series_with_several_blocks': 2, 'most_block_rows': 4})
 
     def test_empty_answers_are_recognized(self):
         self.assertFalse(has_result([]))

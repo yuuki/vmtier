@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -465,6 +466,162 @@ func TestNormalizedBlocksSplitOnlyWhereTheScaleForcesIt(t *testing.T) {
 	got, _ := queryView(t, normalized, false)
 	if !sameView(want, got) {
 		t.Fatal("query view differs")
+	}
+}
+
+// A lower limit of rows divides the blocks, and nothing else: the samples and the
+// places where the samples force a new block stay.
+func TestNormalizedBlocksKeepTheRowLimit(t *testing.T) {
+	const start, end = int64(0), int64(100000)
+	rng := rand.New(rand.NewSource(1))
+	splits := 0
+	for round := range 60 {
+		var records [][]byte
+		for ts := int64(rng.Intn(50)); ts < end; {
+			rows := make([]int64, 1+rng.Intn(3000))
+			for i := range rows {
+				rows[i], ts = ts, ts+int64(1+rng.Intn(20))
+			}
+			records = append(records, scaleRecord(rows, int64(1+rng.Intn(9)), int16(40*rng.Intn(3))))
+		}
+		export := exportOf(start, end, records...)
+		build := func(rows int) (map[string][]viewSample, []int, error) {
+			var packs []builtPack
+			stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{MaxBlockRows: rows}, 16, 1000000, NormalizerObserver{}, collectPacks(&packs))
+			if err != nil {
+				return nil, nil, err
+			}
+			requireNormalized(t, packs, start, end, stats)
+			var blocks []int
+			for _, ref := range packs[0].idx.Series[0].Blocks {
+				blocks = append(blocks, ref.Rows)
+			}
+			view, _ := queryView(t, packs, false)
+			return view, blocks, nil
+		}
+		want, whole, err := build(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(whole) > len(records) {
+			t.Fatalf("%d blocks for %d exported blocks", len(whole), len(records))
+		}
+		for _, limit := range []int{128, 1000, 1024, 8191} {
+			got, blocks, err := build(limit)
+			if err != nil {
+				t.Fatalf("round %d, %d rows: %v", round, limit, err)
+			}
+			if !sameView(want, got) {
+				t.Fatalf("round %d, %d rows: the samples changed", round, limit)
+			}
+			var divided []int
+			for _, rows := range whole {
+				for ; rows > limit; rows -= limit {
+					divided = append(divided, limit)
+				}
+				divided = append(divided, rows)
+			}
+			if !slices.Equal(blocks, divided) {
+				t.Fatalf("round %d: blocks of %v rows, want %v", round, blocks, divided)
+			}
+			if len(blocks) > len(whole) {
+				splits++
+			}
+		}
+	}
+	if splits == 0 {
+		t.Fatal("no limit divided a block")
+	}
+	for _, rows := range []int{-1, 1, MinBlockRows - 1, defaultBlockRows + 1} {
+		if _, err := EffectiveLimits(Limits{MaxBlockRows: rows}); err == nil {
+			t.Errorf("a limit of %d rows was accepted", rows)
+		}
+	}
+}
+
+// A run of samples of several scales is encoded with one scale, for which each value
+// comes back exactly. A part of the run would get another scale for itself, and split
+// at almost every sample. The limit of rows therefore divides the encoded run: it neither
+// sends the window to the exported form nor multiplies the blocks of a compaction.
+func TestRowLimitKeepsTheScaleOfARun(t *testing.T) {
+	const start, end, rows = int64(0), int64(10000), 4000
+	rng := rand.New(rand.NewSource(1))
+	fine, coarse := make([]int64, 0, rows), make([]int64, rows)
+	for len(fine) < rows {
+		v := 1700000000*1e8 + rng.Int63n(1e11)
+		if decimal.ToFloat(v*10, -9) != decimal.ToFloat(v, -8) {
+			fine = append(fine, v*10)
+		}
+	}
+	fine[0]++ // The only value with nine digits after the point keeps the scale of the run.
+	even, odd := make([]int64, rows), make([]int64, rows)
+	var samples []DecimalSample
+	for i := range rows {
+		even[i], odd[i], coarse[i] = int64(2*i), int64(2*i+1), 1700000000+int64(i%7)
+		samples = append(samples, DecimalSample{Timestamp: even[i], Value: fine[i], Scale: -9}, DecimalSample{Timestamp: odd[i], Value: coarse[i]})
+	}
+	var records [][]byte
+	for _, r := range []struct {
+		ts, vs []int64
+		scale  int16
+	}{{even, fine, -9}, {odd, coarse, 0}} {
+		export, _ := nativeFixture(start, end, map[string]string{"__name__": "x"}, r.ts, r.vs, r.scale)
+		records = append(records, export[16:])
+	}
+	export := exportOf(start, end, records...)
+	for _, limit := range []int{128, 1024, 4096, defaultBlockRows} {
+		want := (2*rows + limit - 1) / limit
+		var packs []builtPack
+		stats, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{MaxBlockRows: limit}, 1, 10000, NormalizerObserver{}, collectPacks(&packs))
+		if err != nil || stats.StoredBlocks != want {
+			t.Fatalf("%d rows: %d blocks, want %d: %v", limit, stats.StoredBlocks, want, err)
+		}
+		l := DefaultLimits()
+		l.MaxBlockRows = limit
+		blocks, err := encodeCompactedBlocks(samples, l)
+		if err != nil || len(blocks) != want {
+			t.Fatalf("compaction, %d rows: %d blocks, want %d: %v", limit, len(blocks), want, err)
+		}
+		i := 0
+		for _, block := range blocks {
+			pb, err := decodePortable(block.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, v := range decimal.AppendDecimalToFloat(nil, pb.values, pb.scale) {
+				if pb.ts[j] != samples[i].Timestamp || !sameCompactedValue(v, samples[i].Float64()) {
+					t.Fatalf("%d rows: sample %d changed", limit, i)
+				}
+				i++
+			}
+		}
+		if i != len(samples) {
+			t.Fatalf("%d rows: %d samples of %d", limit, i, len(samples))
+		}
+	}
+}
+
+// Series whose samples no scale can join still leave the window to the exported form
+// with a lower limit of rows.
+func TestRowLimitDoesNotAdmitAlternatingScales(t *testing.T) {
+	const start, end, rows = int64(0), int64(4000), 600
+	odd, even := make([]int64, rows), make([]int64, rows)
+	for i := range odd {
+		even[i], odd[i] = int64(2*i), int64(2*i+1)
+	}
+	around := slices.Concat(even[:rows/2], even[rows/2+10:])
+	for name, export := range map[string][]byte{
+		"alternating": exportOf(start, end, scaleRecord(even, 3, 0), scaleRecord(odd, 7, 40)),
+		// Three runs from two exported blocks: one block too many.
+		"one inside the other": exportOf(start, end, scaleRecord(around, 3, 0), scaleRecord(even[rows/2:rows/2+10], 7, 40)),
+	} {
+		for _, limit := range []int{128, defaultBlockRows} {
+			var packs []builtPack
+			_, err := BuildNormalizedPacks(bytes.NewReader(export), Tenant{}, start, end, Limits{MaxBlockRows: limit}, 1024, 10000, NormalizerObserver{}, collectPacks(&packs))
+			if !errors.Is(err, ErrNotNormalizable) || len(packs) != 0 {
+				t.Fatalf("%s, %d rows: %d packs: %v", name, limit, len(packs), err)
+			}
+		}
 	}
 }
 

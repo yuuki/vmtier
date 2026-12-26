@@ -158,7 +158,8 @@ def index_rows(store, packs):
     them overlap when one starts at or before the end of an earlier one.
     """
     total = {'rows': 0, 'blocks': 0, 'series': 0, 'data_bytes': 0, 'index_bytes': 0,
-             'blocks_outside_window': 0, 'overlapping_blocks': 0, 'series_with_several_blocks': 0}
+             'blocks_outside_window': 0, 'overlapping_blocks': 0, 'series_with_several_blocks': 0,
+             'most_block_rows': 0}
     by_series = {}
     for ref in packs:
         index = read_pack_index((store / ref['index_key']).read_bytes())
@@ -172,6 +173,7 @@ def index_rows(store, packs):
             for block in series['blocks']:
                 total['rows'] += block['rows']
                 total['blocks'] += 1
+                total['most_block_rows'] = max(total['most_block_rows'], block['rows'])
                 if block['min_timestamp'] < index['start_ms'] or block['max_timestamp'] >= index['end_ms']:
                     total['blocks_outside_window'] += 1
                 by_series.setdefault(key, []).append((block['min_timestamp'], block['max_timestamp']))
@@ -304,6 +306,8 @@ class _NormalizationRunner:
         }
         if self.args.pack_max_blocks:
             cfg['max_pack_blocks'] = self.args.pack_max_blocks
+        if self.args.block_rows:
+            cfg['max_block_rows'] = self.args.block_rows
         config = root / 'config.json'
         config.write_text(json.dumps(cfg, indent=2) + '\n')
         self.procs.command_stats([self.binary, 'catalog', 'init', '-config', config], root / 'init.log')
@@ -351,6 +355,8 @@ class _NormalizationRunner:
         # archived samples, so the overlap check compares real pairs of blocks.
         dense_windows = (len(self.tenants) - 1) * (self.boundary - self.start) // HOUR
         assert normalized['series_with_several_blocks'] >= dense_windows, normalized
+        # The dense series fills blocks, so its largest block shows the limit.
+        assert normalized['most_block_rows'] == (self.args.block_rows or 8192), normalized
         assert normalized_counters['vmtier_archive_normalized_windows_total'] == \
             normalized_counters['vmtier_archive_committed_windows_total']
         assert exported_counters['vmtier_archive_normalized_windows_total'] == 0
@@ -714,6 +720,8 @@ def main():
     parser.add_argument('--workdir', type=Path, required=True)
     parser.add_argument('--pack-max-blocks', type=positive_int,
                         help='per-pack block limit; a small value forces several packs in a window')
+    parser.add_argument('--block-rows', type=positive_int,
+                        help='row limit of a normalized block; a small value divides the blocks of a series')
     parser.add_argument('--gomaxprocs', type=positive_int)
     args = parser.parse_args()
     if args.workdir.exists() and any(args.workdir.iterdir()):

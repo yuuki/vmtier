@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/yuuki/vmtier/internal/archive"
@@ -21,6 +22,30 @@ func TestArchivePackBlockPolicy(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("invalid block limit %d accepted", n)
 		}
+	}
+}
+
+func TestBlockRowsPolicy(t *testing.T) {
+	for _, n := range []int{0, 128, 1024, 8192} {
+		c := good()
+		c.MaxBlockRows = n
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%d: %v", n, err)
+		}
+		if got := c.Archive(3600000, 7200000).PackLimits.MaxBlockRows; got != n || c.PackLimits().MaxBlockRows != n {
+			t.Fatalf("%d rows configured, %d used", n, got)
+		}
+	}
+	for _, n := range []int{-1, 1, 127, 8193} {
+		c := good()
+		c.MaxBlockRows = n
+		if err := c.Validate(); err == nil {
+			t.Fatalf("invalid limit of %d rows accepted", n)
+		}
+	}
+	var c Config
+	if err := json.Unmarshal([]byte(`{"max_block_rows": 1024}`), &c); err != nil || c.MaxBlockRows != 1024 {
+		t.Fatalf("max_block_rows sets %d: %v", c.MaxBlockRows, err)
 	}
 }
 

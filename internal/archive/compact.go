@@ -217,6 +217,9 @@ func normalizePackLimits(in pack.Limits) pack.Limits {
 	if in.MaxBlockBytes > 0 {
 		out.MaxBlockBytes = in.MaxBlockBytes
 	}
+	if in.MaxBlockRows > 0 {
+		out.MaxBlockRows = in.MaxBlockRows
+	}
 	return out
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/config"
-	"github.com/yuuki/vmtier/internal/pack"
+	"github.com/yuuki/vmtier/internal/objectstore"
 )
 
 // compactionStats counts window compaction passes of this process.
@@ -154,21 +154,26 @@ func runCompact(ctx context.Context, c *config.Config, target, minAge time.Durat
 		repo = pg.Fenced(lease)
 		runCtx = leaseCtx
 	}
-	comp := &archive.Compactor{
-		Store:         blobs,
-		Catalog:       repo,
-		TargetWindow:  target,
-		MinAge:        minAge,
-		MaxSpans:      maxSpans,
-		PackLimits:    pack.Limits{MaxBlocks: c.MaxPackBlocks},
-		IndexEncoding: c.Archive(0, 0).IndexEncoding,
-		SpanTimeout:   c.ArchiveTimeout(),
-	}
+	comp := newCompactor(c, blobs, repo)
+	comp.TargetWindow, comp.MinAge, comp.MaxSpans = target, minAge, maxSpans
 	res, err := comp.RunPass(runCtx)
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(res)
+}
+
+// newCompactor returns a compactor that writes packs as the configuration says. The
+// caller sets the windows to compact.
+func newCompactor(c *config.Config, blobs objectstore.BlobStore, repo catalog.Repository) *archive.Compactor {
+	cfg := c.Archive(0, 0)
+	return &archive.Compactor{
+		Store:         blobs,
+		Catalog:       repo,
+		PackLimits:    cfg.PackLimits,
+		IndexEncoding: cfg.IndexEncoding,
+		SpanTimeout:   c.ArchiveTimeout(),
+	}
 }
 
 // acquireCommandLease takes the archiver lease for a one-shot command and

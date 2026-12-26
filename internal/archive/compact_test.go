@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -466,6 +467,62 @@ func TestCompactionMeasurement90Days(t *testing.T) {
 		len(planBefore.Windows), idxBefore, rangeBefore, idxBefore+rangeBefore, bytesBefore, durBefore)
 	t.Logf("90-day narrow query AFTER  compaction: plan_windows=%d index_gets=%d range_gets=%d total_gets=%d bytes=%d latency=%s (old_bytes=%d new_bytes=%d)",
 		len(planAfter.Windows), idxAfter, rangeAfter, idxAfter+rangeAfter, bytesAfter, durAfter, res.OldBytes, res.NewBytes)
+}
+
+// Compaction keeps the configured limit of rows, which it would otherwise undo for the
+// windows that it merges, and does not compact the result again.
+func TestCompactorKeepsTheRowLimit(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	const hour = int64(3600000)
+	tenant := pack.Tenant{AccountID: 1}
+	contract := catalog.Contract{CoverageStart: 0, WindowMS: hour, DedupMS: 1, AgeMS: 2 * hour, LatenessMS: hour,
+		Tenants: []string{tenant.String()}, Sources: []catalog.Source{{ID: "hot", Fingerprint: strings.Repeat("c", 64)}}}
+	blobs, err := objectstore.NewLocal(filepath.Join(root, "blobs"), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blobs.Close()
+	db, err := catalog.CreateSQLite(ctx, filepath.Join(root, "catalog"), "compact-rows", contract, catalog.BlobLocator{Type: "local", Path: filepath.Join(root, "blobs")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	labels := map[string]string{"__name__": "m"}
+	name := pack.MetricName(tenant, labels).MarshalNoAccountIDProjectID(nil)
+	var gen uint64
+	for h := range int64(2) {
+		samples := make([]pack.DecimalSample, 200)
+		for i := range samples {
+			samples[i] = pack.DecimalSample{Timestamp: h*hour + int64(i)*1000, Value: int64(i)}
+		}
+		gen = publishSyntheticWindow(t, ctx, db, blobs, tenant, "hot", gen, h*hour, (h+1)*hour, []pack.CompactedSeries{{Labels: labels, NativeName: name, Samples: samples}})
+	}
+	comp := &archive.Compactor{Store: blobs, Catalog: db, TargetWindow: 2 * time.Hour, PackLimits: pack.Limits{MaxBlockRows: 150}}
+	for pass, spans := range []int{1, 0} {
+		if res, err := comp.RunPass(ctx); err != nil || res.Spans != spans {
+			t.Fatalf("pass %d: %+v: %v", pass+1, res, err)
+		}
+	}
+	plan, err := db.Select(ctx, catalog.Selection{Tenant: tenant.String(), Start: 0, End: 2 * hour})
+	if err != nil || len(plan.Windows) != 1 || len(plan.Windows[0].Packs) != 1 {
+		t.Fatalf("%+v: %v", plan, err)
+	}
+	data, err := blobs.Get(ctx, plan.Windows[0].Packs[0].IndexKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := pack.ParseIndex(data, pack.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []int
+	for _, b := range idx.Series[0].Blocks {
+		rows = append(rows, b.Rows)
+	}
+	if !slices.Equal(rows, []int{150, 150, 100}) {
+		t.Fatalf("blocks of %v rows, want at most 150 each", rows)
+	}
 }
 
 func TestCompactorDoesNotLoopOnMultiPackSpans(t *testing.T) {

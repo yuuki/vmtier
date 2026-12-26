@@ -12,9 +12,14 @@ import (
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
 )
 
-// maxCompactedBlockRows matches stock VictoriaMetrics' default block row count
-// and stays below the pinned portable decoder bound (maxRows = 16384).
-const maxCompactedBlockRows = 8192
+const (
+	// defaultBlockRows matches stock VictoriaMetrics' default block row count
+	// and stays below the pinned portable decoder bound (maxRows = 16384).
+	defaultBlockRows = 8192
+	// MinBlockRows is the least value of Limits.MaxBlockRows. The index needs 64
+	// bytes for each block, so that smaller blocks would cost more than they save.
+	MinBlockRows = 128
+)
 
 // DecimalSample is one clipped sample in VictoriaMetrics' native decimal
 // representation (Value * 10^Scale, or a decimal special sentinel such as
@@ -110,7 +115,7 @@ func BuildCompactedPacks(tenant Tenant, start, end int64, series []CompactedSeri
 	}
 	rot.builder = rot.newBuilder()
 	for _, item := range ordered {
-		blocks, err := encodeCompactedBlocks(item.series.Samples, l.MaxBlockBytes)
+		blocks, err := encodeCompactedBlocks(item.series.Samples, l)
 		if err != nil {
 			return stats, fmt.Errorf("encode compacted series: %w", err)
 		}
@@ -190,41 +195,73 @@ type encodedPortableBlock struct {
 var errBlockBudget = errors.New("series needs more lossless blocks than allowed")
 
 // encodeCompactedBlocks encodes one series' ordered samples into portable
-// blocks of at most maxCompactedBlockRows rows and maxBlockBytes bytes, in
-// which every decoded sample matches bit-for-bit.
-func encodeCompactedBlocks(samples []DecimalSample, maxBlockBytes int64) ([]encodedPortableBlock, error) {
-	return encodeLosslessBlocks(samples, maxBlockBytes, 0)
+// blocks within the limits of l, in which every decoded sample matches bit-for-bit.
+func encodeCompactedBlocks(samples []DecimalSample, l Limits) ([]encodedPortableBlock, error) {
+	return encodeLosslessBlocks(samples, l, 0)
 }
 
-// encodeLosslessBlocks gives each block the longest run of samples that one
-// VM decimal scale and maxBlockBytes can hold without loss, so that a series
-// is split only where its samples force a split. With maxBlocks above zero it
-// returns errBlockBudget instead of a result of more blocks.
-func encodeLosslessBlocks(samples []DecimalSample, maxBlockBytes int64, maxBlocks int) ([]encodedPortableBlock, error) {
+// encodeLosslessBlocks divides the samples into runs, and each run into blocks of
+// MaxBlockRows rows. A run is the longest one, up to the default size of a block, that one
+// VM decimal scale and MaxBlockBytes can hold without loss, so that the samples are
+// split only where they or these limits force a split. With maxRuns above zero it
+// returns errBlockBudget instead of a result of more runs.
+//
+// The runs do not depend on MaxBlockRows. A part of a run that is encoded for itself
+// can get another scale, for which the samples do not come back exactly, and would then
+// be split again and again. The blocks of a run therefore keep its scale.
+func encodeLosslessBlocks(samples []DecimalSample, l Limits, maxRuns int) ([]encodedPortableBlock, error) {
 	var out []encodedPortableBlock
-	for len(samples) > 0 {
-		if maxBlocks > 0 && len(out) >= maxBlocks {
+	for runs := 0; len(samples) > 0; runs++ {
+		if maxRuns > 0 && runs >= maxRuns {
 			return nil, errBlockBudget
 		}
-		n := min(len(samples), maxCompactedBlockRows)
-		payload, ok, err := tryEncodePortableBlock(samples[:n], maxBlockBytes)
+		n := min(len(samples), defaultBlockRows)
+		payload, ok, err := tryEncodePortableBlock(samples[:n], l.MaxBlockBytes)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			if payload, n, err = longestLosslessPrefix(samples[:n], maxBlockBytes); err != nil {
+			if payload, n, err = longestLosslessPrefix(samples[:n], l.MaxBlockBytes); err != nil {
 				return nil, err
 			}
 		}
-		ref := BlockRef{
-			Length:       int64(len(payload)),
-			MinTimestamp: samples[0].Timestamp,
-			MaxTimestamp: samples[n-1].Timestamp,
-			Rows:         n,
-			SHA256:       Sum(payload),
+		if n <= l.MaxBlockRows {
+			out = append(out, newEncodedBlock(samples[:n], payload))
+		} else if out, err = divideRun(out, samples[:n], payload, l.MaxBlockRows); err != nil {
+			return nil, err
 		}
-		out = append(out, encodedPortableBlock{payload: payload, ref: ref})
 		samples = samples[n:]
+	}
+	return out, nil
+}
+
+func newEncodedBlock(samples []DecimalSample, payload []byte) encodedPortableBlock {
+	return encodedPortableBlock{payload: payload, ref: BlockRef{
+		Length:       int64(len(payload)),
+		MinTimestamp: samples[0].Timestamp,
+		MaxTimestamp: samples[len(samples)-1].Timestamp,
+		Rows:         len(samples),
+		SHA256:       Sum(payload),
+	}}
+}
+
+// divideRun appends the blocks of at most rows rows of one encoded run to out. They
+// have the decimal pairs of the run.
+func divideRun(out []encodedPortableBlock, samples []DecimalSample, run []byte, rows int) ([]encodedPortableBlock, error) {
+	pb, err := decodePortable(run)
+	if err != nil {
+		return nil, fmt.Errorf("decode the run to divide: %w", err)
+	}
+	for first := 0; first < len(samples); first += rows {
+		last := min(first+rows, len(samples))
+		payload, ok, err := encodePortableBlock(samples[first:last], pb.ts[first:last:last], pb.values[first:last:last], pb.scale)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("a part of a lossless block does not return its samples")
+		}
+		out = append(out, newEncodedBlock(samples[first:last], payload))
 	}
 	return out, nil
 }
@@ -271,7 +308,7 @@ func longestLosslessPrefix(samples []DecimalSample, maxBlockBytes int64) ([]byte
 }
 
 // tryEncodePortableBlock calibrates samples onto a single VM decimal scale,
-// marshals them as one portable block, and verifies through decodePortable
+// marshals them as one portable block, and verifies through encodePortableBlock
 // that every timestamp and float64 value round-trips bit-for-bit within
 // maxBlockBytes. It returns ok=false when splitting the chunk can resolve a
 // size or decimal-scale mismatch.
@@ -294,12 +331,20 @@ func tryEncodePortableBlock(samples []DecimalSample, maxBlockBytes int64) ([]byt
 			return nil, false, nil
 		}
 	}
+	payload, ok, err := encodePortableBlock(samples, ts, vals, scale)
+	if err != nil || !ok || int64(len(payload)) > maxBlockBytes {
+		return nil, false, err
+	}
+	return payload, true, nil
+}
+
+// encodePortableBlock marshals decimal pairs of one scale as a portable block. It
+// returns ok=false unless decodePortable returns the timestamps and float64 values of
+// samples from it, bit for bit.
+func encodePortableBlock(samples []DecimalSample, ts, vals []int64, scale int16) ([]byte, bool, error) {
 	var b storage.Block
 	b.Init(&storage.TSID{}, ts, vals, scale, 64)
 	payload := b.MarshalPortable(nil)
-	if int64(len(payload)) > maxBlockBytes {
-		return nil, false, nil
-	}
 	pb, err := decodePortable(payload)
 	if err != nil {
 		return nil, false, fmt.Errorf("round-trip decode portable block: %w", err)

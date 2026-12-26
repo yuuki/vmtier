@@ -49,8 +49,11 @@ the exported rows of that series inside the window:
   `storage.DeduplicateSamples` with the 1 ms interval of the catalog contract;
   the archiver calls that function and does not reimplement it.
 - The rows of a series are stored in ascending order in blocks of at most
-  8,192 rows that do not overlap. A series never has more blocks than it has
-  exported blocks with a row inside the window. Series are stored in the order
+  `max_block_rows` rows (8,192 by default) that do not overlap. With the default a
+  series never has more blocks than it has exported blocks with a row inside the
+  window. A lower limit divides these blocks after that check, and keeps their
+  scale: it adds at most one block for each full block of that size
+  ([ADR 0039](0039-archive-streams-with-millions-of-series.md), item 7). Series are stored in the order
   of their canonical labels. Each series keeps the native metric name bytes
   that the source exported, because their tag order is the wire identity of
   the series.
@@ -131,7 +134,7 @@ places every block in a dry run before it emits the first pack. It returns
 `pack.ErrNotNormalizable`, and has emitted nothing, when:
 
 - a series would need more normalized blocks than it has exported blocks with
-  a row inside the window. Two exported blocks whose scales have no common
+  a row inside the window, before a lower `max_block_rows` divides them. Two exported blocks whose scales have no common
   exact scale, with timestamps that alternate, would otherwise become one
   block for each sample: more index bytes and more query work than the
   exported form;
@@ -150,8 +153,8 @@ no unreferenced object. Each such attempt is counted in
 `vmtier_archive_normalization_fallbacks_total` and logged as a warning. Both
 exports run inside the same attempt deadline (`service.archive_timeout`).
 Coverage of the stream is not blocked by a window that only the normalized
-form cannot hold, as long as the exported form can hold it, and a published normalized series never has more rows or
-more blocks than its exported form.
+form cannot hold, as long as the exported form can hold it, and a published normalized series never has more rows,
+nor with the default `max_block_rows` more blocks, than its exported form.
 
 Every other failure fails the attempt as before: a truncated export, an input,
 read or sample limit, an invalid series name, an upload error, or a difference
@@ -304,7 +307,8 @@ full-history stock cluster.
   otherwise coverage stops. Run `vmtier preflight` with that setting first. The
   same holds for a downgrade.
 - **Downgrade.** A release without this change rejects the unknown key
-  `archive_normalization`, so remove the key first. With the same
+  `archive_normalization`, and one without ADR 0039 item 7 rejects `max_block_rows`, so remove
+  the keys first. With the same
   VictoriaMetrics pin it reads normalized windows without a migration and
   archives new windows in the exported form.
 - **Existing windows.** They keep the exported form. Opt-in

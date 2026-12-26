@@ -97,7 +97,7 @@ of budget (24× more headroom).
   `float64` round-tripping (`3.3333333333332996e-13`) during development and
   subsequently passed 100k+ executions with zero failures.
 - `TestCompactBlockLargeChunkAndAlternatingScales` (`internal/pack/compact_test.go`):
-  exercises multi-chunk splitting past `maxCompactedBlockRows` (8,192 rows) and
+  exercises multi-chunk splitting past `defaultBlockRows` (8,192 rows) and
   O(N) two-pass lossless scale calibration across alternating scales and special
   values.
 - `TestCompactorDoesNotLoopOnMultiPackSpans` and
