@@ -15,6 +15,12 @@
  * waits for it to drain before it starts another. At most MAX_FLIGHTS flights
  * exist at a time, abandoned ones included; beyond that a caller is refused.
  *
+ * A query also reads the indexes of its next packs ahead (ADR 0039). A read ahead
+ * is a call of its own here, whose result the query takes later. It joins a
+ * flight, or starts one only while fewer than MAX_AHEAD flights exist, and does
+ * nothing otherwise. So it is never refused, and the flights that other calls need
+ * remain.
+ *
  * Atomicity. Each step is one critical section of cache.mu or one event
  * outside it:
  *   lookup   Reader.cached's cacheGet;
@@ -22,6 +28,7 @@
  *            check, then join, create (and spawn the read), refuse, or find
  *            an abandoned flight. A context that ends right after the check is
  *            the cancel step that follows;
+ *   ahead    Reader.readAhead: join, create or skip, under the lock;
  *   drain    the select on an abandoned flight returning, merged with the
  *            next loop iteration (sound: done channels and contexts stay
  *            done). When both the context and the flight are done, Go's
@@ -49,6 +56,8 @@ module sharedread {
   const KEYS: Set[str]
   // maxSharedReads.
   const MAX_FLIGHTS: int
+  // Reader.maxAhead: flights that may exist after a read ahead started one.
+  const MAX_AHEAD: int
   // Bounds: flights created and calls per caller.
   const MAX_FLIGHT_IDS: int
   const MAX_CALLS: int
@@ -63,6 +72,8 @@ module sharedread {
   const CANCEL_ONLY_WHEN_LAST: bool
   // cachePut runs only after the checksum matched.
   const VERIFY_BEFORE_CACHE: bool
+  // A read ahead starts a flight only below MAX_AHEAD, not below MAX_FLIGHTS.
+  const AHEAD_BOUNDED: bool
 
   type Outcome = Pending | Data(int) | Err(str)
 
@@ -74,6 +85,7 @@ module sharedread {
     done: bool,       // its done channel is closed
     inMap: bool,      // still in cache.flights
     result: Outcome,
+    ahead: bool,      // ghost: a read ahead started it
   }
 
   type Caller =
@@ -96,6 +108,7 @@ module sharedread {
     drainedThenServed: bool,     // a caller that drained later got data
     canceledCreated: bool,       // a caller whose context had ended started a read
     cacheHitServed: bool,
+    refusedForAhead: bool,       // a call was refused, but not without the reads ahead
   }
 
   var s: State
@@ -104,7 +117,7 @@ module sharedread {
   def FLIGHT_IDS: Set[int] = 0.to(MAX_FLIGHT_IDS - 1)
 
   def noFlight: Flight =
-    { created: false, key: "", waiters: 0, canceled: false, done: false, inMap: false, result: Pending }
+    { created: false, key: "", waiters: 0, canceled: false, done: false, inMap: false, result: Pending, ahead: false }
 
   // The flight of key k in cache.flights, or -1.
   def flightOf(st: State, k: str): int =
@@ -112,6 +125,15 @@ module sharedread {
       if (st.flights.get(f).inMap and st.flights.get(f).key == k) f else acc)
 
   def inMapCount(st: State): int = FLIGHT_IDS.filter(f => st.flights.get(f).inMap).size()
+
+  def aheadCount(st: State): int =
+    FLIGHT_IDS.filter(f => st.flights.get(f).inMap and st.flights.get(f).ahead).size()
+
+  def startFlight(st: State, c: int, k: str, ahead: bool): State =
+    { ...setFlight(setCaller(st, c, Attached({ key: k, fid: st.nextFlight })), st.nextFlight,
+        { created: true, key: k, waiters: 1, canceled: false, done: false, inMap: true, result: Pending, ahead: ahead }),
+      nextFlight: st.nextFlight + 1,
+      canceledCreated: st.canceledCreated or st.ctxDone.get(c) }
 
   def setCaller(st: State, c: int, v: Caller): State = { ...st, callers: st.callers.set(c, v) }
 
@@ -129,12 +151,33 @@ module sharedread {
       setFlight(setCaller(st, c, Attached({ key: k, fid: f })), f,
         { ...st.flights.get(f), waiters: st.flights.get(f).waiters + 1 })
     else if (inMapCount(st) >= MAX_FLIGHTS)
-      setCaller(st, c, Returned({ key: k, out: Err("refused") }))
+      { ...setCaller(st, c, Returned({ key: k, out: Err("refused") })),
+        // Without reads ahead, at least MAX_FLIGHTS - MAX_AHEAD flights remain for
+        // the calls that need their result now.
+        refusedForAhead: st.refusedForAhead or inMapCount(st) - aheadCount(st) < MAX_FLIGHTS - MAX_AHEAD }
     else
-      { ...setFlight(setCaller(st, c, Attached({ key: k, fid: st.nextFlight })), st.nextFlight,
-          { created: true, key: k, waiters: 1, canceled: false, done: false, inMap: true, result: Pending }),
-        nextFlight: st.nextFlight + 1,
-        canceledCreated: st.canceledCreated or st.ctxDone.get(c) }
+      startFlight(st, c, k, false)
+  }
+
+  def aheadLimit: int = if (AHEAD_BOUNDED) MAX_AHEAD else MAX_FLIGHTS
+
+  // A read ahead, under cache.mu: it never waits and is never refused.
+  def aheadLabel(st: State, c: int, k: str): str = {
+    val f = flightOf(st, k)
+    if (st.ctxDone.get(c) or (f >= 0 and st.flights.get(f).waiters == 0)) "ahead-skip"
+    else if (f >= 0) "ahead-join"
+    else if (inMapCount(st) >= aheadLimit) "ahead-skip"
+    else "ahead-create"
+  }
+
+  def aheadState(st: State, c: int, k: str): State = {
+    val f = flightOf(st, k)
+    val label = aheadLabel(st, c, k)
+    if (label == "ahead-skip") setCaller(st, c, Returned({ key: k, out: Err("skipped") }))
+    else if (label == "ahead-join")
+      setFlight(setCaller(st, c, Attached({ key: k, fid: f })), f,
+        { ...st.flights.get(f), waiters: st.flights.get(f).waiters + 1 })
+    else startFlight(st, c, k, true)
   }
 
   def enterLabel(st: State, c: int, k: str, checkCtx: bool): str = {
@@ -164,6 +207,7 @@ module sharedread {
       drainedThenServed: false,
       canceledCreated: false,
       cacheHitServed: false,
+      refusedForAhead: false,
     },
     lastStep' = "init",
   }
@@ -188,6 +232,15 @@ module sharedread {
     match s.callers.get(c) { | Missed(k) => enterEnabled(s, c, k) | _ => false },
     match s.callers.get(c) {
       | Missed(k) => all { s' = enterState(s, c, k, true), lastStep' = enterLabel(s, c, k, true) }
+      | _ => all { s' = s, lastStep' = lastStep }
+    },
+  }
+
+  action ahead(c: int): bool = all {
+    MAX_AHEAD > 0,
+    match s.callers.get(c) { | Missed(k) => enterEnabled(s, c, k) | _ => false },
+    match s.callers.get(c) {
+      | Missed(k) => all { s' = aheadState(s, c, k), lastStep' = aheadLabel(s, c, k) }
       | _ => all { s' = s, lastStep' = lastStep }
     },
   }
@@ -310,7 +363,7 @@ module sharedread {
   action step = any {
     nondet c = CALLERS.oneOf()
     nondet k = KEYS.oneOf()
-    any { lookup(c, k), enter(c), drain(c), leave(c), depart(c), cancel(c), restart(c) },
+    any { lookup(c, k), enter(c), ahead(c), drain(c), leave(c), depart(c), cancel(c), restart(c) },
     nondet f = FLIGHT_IDS.oneOf()
     complete(f),
     nondet k = KEYS.oneOf()
@@ -357,6 +410,10 @@ module sharedread {
   // hold one of the MAX_FLIGHTS slots, refusing live callers, for nothing.
   val NoReadForCanceledCaller = not(s.canceledCreated)
 
+  // A call that needs its result now is refused only if such calls alone use the
+  // flights that reads ahead leave.
+  val AheadLeavesRoom = not(s.refusedForAhead)
+
   // The cache holds only verified bytes.
   val CacheVerified = KEYS.forall(k => s.cache.get(k) == 0 or s.cache.get(k) == 1)
 
@@ -374,6 +431,7 @@ module sharedread {
     FlightsBounded,
     OneFlightPerKey,
     NoReadForCanceledCaller,
+    AheadLeavesRoom,
     CacheVerified,
     ReturnedDataVerified,
   }
@@ -384,6 +442,9 @@ module sharedread {
 
   val NeverShared = FLIGHT_IDS.forall(f => s.flights.get(f).waiters < 2)
   val NeverRefused = lastStep != "refuse"
+  val NeverAheadStarted = lastStep != "ahead-create"
+  val NeverAheadShared = lastStep != "ahead-join"
+  val NeverAheadSkipped = lastStep != "ahead-skip"
   val NeverAbandoned = lastStep != "depart-cancel"
   val NeverDrainedThenServed = not(s.drainedThenServed)
   val NeverCacheHit = not(s.cacheHitServed)
@@ -396,39 +457,41 @@ module sharedread_impl {
     CALLERS = 0.to(1),
     KEYS = Set("a", "b"),
     MAX_FLIGHTS = 1,
+    MAX_AHEAD = 0,
     MAX_FLIGHT_IDS = 4,
     MAX_CALLS = 2,
     NO_JOIN_ABANDONED = true,
     CTX_CHECK_EACH_ITERATION = true,
     CANCEL_ONLY_WHEN_LAST = true,
     VERIFY_BEFORE_CACHE = true,
+    AHEAD_BOUNDED = true,
   ).*
 }
 
 // A caller joins a flight whose waiters all left and whose read is canceled.
 module sharedread_join_abandoned {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_AHEAD = 0, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     NO_JOIN_ABANDONED = false,
-    CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true,
+    CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true, AHEAD_BOUNDED = true,
   ).*
 }
 
 // Every departing waiter cancels the shared read.
 module sharedread_cancel_on_every_leave {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_AHEAD = 0, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     CANCEL_ONLY_WHEN_LAST = false,
-    NO_JOIN_ABANDONED = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true,
+    NO_JOIN_ABANDONED = true, VERIFY_BEFORE_CACHE = true, CTX_CHECK_EACH_ITERATION = true, AHEAD_BOUNDED = true,
   ).*
 }
 
 // The bytes enter the cache before the checksum comparison.
 module sharedread_cache_before_verify {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_AHEAD = 0, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     VERIFY_BEFORE_CACHE = false,
-    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, CTX_CHECK_EACH_ITERATION = true,
+    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, CTX_CHECK_EACH_ITERATION = true, AHEAD_BOUNDED = true,
   ).*
 }
 
@@ -436,9 +499,36 @@ module sharedread_cache_before_verify {
 // waiting for an abandoned flight, a canceled caller may start a new read.
 module sharedread_ctx_checked_once {
   import sharedread(
-    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
+    CALLERS = 0.to(1), KEYS = Set("a", "b"), MAX_FLIGHTS = 1, MAX_AHEAD = 0, MAX_FLIGHT_IDS = 4, MAX_CALLS = 2,
     CTX_CHECK_EACH_ITERATION = false,
-    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
+    NO_JOIN_ABANDONED = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true, AHEAD_BOUNDED = true,
+  ).*
+}
+
+// Reads ahead: two callers with two calls each, and two flights, of which reads ahead
+// may use one. An abandoned read ahead still counts.
+module sharedread_ahead {
+  import sharedread(
+    CALLERS = 0.to(1),
+    KEYS = Set("a", "b", "c"),
+    MAX_FLIGHTS = 2,
+    MAX_AHEAD = 1,
+    MAX_FLIGHT_IDS = 2,
+    MAX_CALLS = 2,
+    NO_JOIN_ABANDONED = true,
+    CTX_CHECK_EACH_ITERATION = true,
+    CANCEL_ONLY_WHEN_LAST = true,
+    VERIFY_BEFORE_CACHE = true,
+    AHEAD_BOUNDED = true,
+  ).*
+}
+
+// Reads ahead that use every flight: another query is refused.
+module sharedread_ahead_unbounded {
+  import sharedread(
+    CALLERS = 0.to(1), KEYS = Set("a", "b", "c"), MAX_FLIGHTS = 2, MAX_AHEAD = 1, MAX_FLIGHT_IDS = 2, MAX_CALLS = 2,
+    AHEAD_BOUNDED = false,
+    NO_JOIN_ABANDONED = true, CTX_CHECK_EACH_ITERATION = true, CANCEL_ONLY_WHEN_LAST = true, VERIFY_BEFORE_CACHE = true,
   ).*
 }
 
