@@ -1496,6 +1496,38 @@
    "status": "checked"
   },
   {
+   "id": "S-SHARE-3",
+   "name": "ReadsAheadLeaveRoom",
+   "class": "safety",
+   "statement": "Reads ahead never take the shared reads that other calls need: a call that waits for its result is refused only if such calls alone use all but the share of the reads ahead. A read ahead itself is never refused.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/sharedread.qnt",
+     "name": "AheadLeavesRoom"
+    }
+   ],
+   "code": [
+    "internal/cold/ahead.go:startAhead",
+    "internal/cold/ahead.go:readsAhead"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestReadsAheadLeaveSharedReads",
+    "internal/cold:TestIndexesAreReadAhead",
+    "internal/cold:TestFailedQueryAbandonsReadsAhead"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The model has two flights, of which reads ahead may use one, and counts abandoned reads. The limit by the requests in flight of the budget and by the jobs of the disk cache is tested or read from the code, not modeled."
+  },
+  {
    "id": "S-ADM-1",
    "name": "QueryMemoryBounded",
    "class": "invariant",
@@ -1671,6 +1703,39 @@
     "A-GO-1"
    ],
    "status": "checked"
+  },
+  {
+   "id": "S-BUD-3",
+   "name": "RefusedQueryCannotFinish",
+   "class": "safety",
+   "statement": "A query that is refused for the request budget could not send the requests that it needs before its deadline: the budget admits the n-th request after an estimate no earlier than the estimate says, and a query counts only objects that are neither cached nor being read.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "EstimateIsLowerBound"
+    }
+   ],
+   "code": [
+    "internal/objectstore/budget.go:earliest",
+    "internal/cold/ahead.go:checkRequests",
+    "internal/cold/ahead.go:missingIndexes",
+    "internal/cold/ahead.go:blockRequests"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/objectstore:TestEarliestRequestIsALowerBound",
+    "internal/cold:TestQueryBeyondTheRequestBudget"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The model checks the estimate. That a query counts only what it needs is tested. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished."
   },
   {
    "id": "T-TIME-1",

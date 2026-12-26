@@ -66,6 +66,20 @@
       "env": {},
       "when": "expected",
       "what": "queries of a source whose packs have different metric names; the simulations have one name and run no such queries. It runs only on the mutants that expect a detection of it"
+    },
+    "reads": {
+      "package": "./internal/cold",
+      "run": "^(TestReadsAheadLeaveSharedReads|TestQueryBeyondTheRequestBudget)$",
+      "env": {},
+      "when": "expected",
+      "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
+    },
+    "budget": {
+      "package": "./internal/objectstore",
+      "run": "^TestEarliestRequestIsALowerBound$",
+      "env": {},
+      "when": "expected",
+      "what": "the estimate of the request budget against its admissions. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -1371,6 +1385,51 @@
       ],
       "expect": {
         "names": "S-READ-6"
+      }
+    },
+    {
+      "id": "reads-ahead-use-every-slot",
+      "class": "a bound is missing",
+      "description": "A read ahead starts while any shared read is free.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "len(r.cache.flights) >= limit",
+          "replace": "len(r.cache.flights) >= maxSharedReads"
+        }
+      ],
+      "expect": {
+        "reads": "S-SHARE-3"
+      }
+    },
+    {
+      "id": "cached-index-counts-as-request",
+      "class": "a condition is left out",
+      "description": "The estimate counts the indexes that are cached too.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "if !found && (r.Disk == nil",
+          "replace": "if _ = found; (r.Disk == nil"
+        }
+      ],
+      "expect": {
+        "reads": "S-BUD-3"
+      }
+    },
+    {
+      "id": "estimate-one-interval-more",
+      "class": "a bound is off by one",
+      "description": "The estimate waits one pacing interval before the first request too.",
+      "file": "internal/objectstore/budget.go",
+      "edits": [
+        {
+          "find": "time.Duration(n-1) * b.interval",
+          "replace": "time.Duration(n) * b.interval"
+        }
+      ],
+      "expect": {
+        "budget": "S-BUD-3"
       }
     }
   ]

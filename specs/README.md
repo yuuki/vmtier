@@ -33,12 +33,12 @@ with `make test-tla`.
 | Model | Code | Rules it checks |
 |---|---|---|
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
-| [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read |
+| [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read; reads ahead leave shared reads for the other calls (ADR 0039) |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
 | [`groups.qnt`](groups.qnt) | `buildVerifiedPacks` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
 | [`workers.qnt`](workers.qnt) | `Archiver.RunPass`, `archivePass` (`internal/archive/sqlite.go`) | "After an ambiguous commit, reload coverage first"; one attempt for each stream; the retention check after the wait for a publication; no attempt after a lost lease (ADR 0039) |
 | [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
-| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits |
+| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits; the estimate that refuses a query (ADR 0039) is a lower bound |
 
 ### State, steps and concurrency
 
@@ -69,7 +69,8 @@ catalog in `lifecycle_two_archivers`.
 **sharedread.** State: callers (idle, missed the cache, waiting for an
 abandoned flight to drain, counted on a flight, leaving, returned), each
 caller's context, the flights (key, waiter count, canceled, done, in the map,
-result) and the cache. Steps: the cache lookup, one iteration of the shared
+result) and the cache. Steps: the cache lookup, a read ahead (join, start or skip),
+one iteration of the shared
 read loop, the flight's read, a waiter's select returning, its deferred
 decrement, context cancellation, eviction and the next call.
 
@@ -130,7 +131,7 @@ generation of `b.changed` and possibly a pacing timer, holding a permit, body
 open, done) and context, the in-flight and queued counters, the FIFO queue, the
 generation of `b.changed`, the pacing deadline and the clock. Steps: the start
 of `acquire`, a wake-up with the next loop iteration, the base round trip,
-`Body.Close`, a second `Close`, cancellation, an SDK retry and a clock tick.
+`Body.Close`, a second `Close`, cancellation, an SDK retry, an estimate and a clock tick.
 
 ### External dependencies
 
@@ -243,6 +244,7 @@ future edit of the model, not of the code.
 | s3budget | `OpenBodiesHoldPermits` | Every open response body has a permit in the budget's holdings map, even with no other attempts in flight. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
 | s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
+| s3budget | `EstimateIsLowerBound` | The n-th admission after an estimate is not earlier than the estimate says. |
 | s3budget | `NoLostWakeup` | The queue head is never blocked on the current `b.changed` without a timer while a permit is free. |
 | s3budget | `QueueConsistent`, `PermitsBelongToLiveAttempts` | By construction: the queue holds exactly the blocked attempts, and only a running request or an open body holds a permit. That SDK retries share the budget is also built in: a retry can only start a new `acquire`, as every attempt goes through the one `budgetTransport` of the process's HTTP client. |
 
@@ -293,6 +295,8 @@ retirement order control. See the CI logs for the current state counts.
 |---|---|---|---|---|
 | `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 19,944,289 distinct states, no violation |
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
+| `sharedread_ahead` `Safety` (added with ADR 0039) | pass | | not run | 6,170,900 distinct states, no violation |
+| `s3budget_estimate` `Safety` (added with ADR 0039) | pass | | not run | 8,640,638 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `groups_impl` `Safety` | pass | no violation | not run | 10,971 distinct states, no violation |
 | `workers_impl` `Safety` | pass | no violation | not run | 17,272,823 distinct states, no violation |
@@ -401,10 +405,12 @@ reuse.
 | `s3budget_fast_path_ignores_queue` | `NoOvertaking` | One attempt waits for its pacing timer at the head of the queue; the timer fires, and before the head runs, a new attempt is admitted by the fast path. | `len(b.queue) == 0` in the fast path | none: forcing a new attempt into that window needs a scheduling hook |
 | `s3budget_release_every_close` | `InFlightMatchesPermits` | A second `Close` releases again and the counter drops below the permits held. | `sync.Once` in `admitLocked` | `TestRequestBudgetCancellationAndQueueOverflow` (`release()` twice) |
 | `s3budget_no_pacing` | `PacingRespected` | Two attempts are admitted in the same tick. | `admitLocked` sets `b.next` | `TestRequestBudgetFIFOAndPacing` |
+| `s3budget_estimate_one_more` | `EstimateIsLowerBound` | An idle budget admits a request at once, but the estimate says one interval later. | `n-1` intervals in `requestBudget.earliest` | `TestEarliestRequestIsALowerBound` |
 | `sharedread_join_abandoned` | `NoSpuriousCancellation` | The last waiter leaves and cancels the flight; a new caller joins it and receives the cancellation error. | `flight.waiters == 0` sends the caller to wait for the drain | `TestSharedReadTraceAbandonedFlightIsNotJoined` |
 | `sharedread_cancel_on_every_leave` | `LiveWaitersNotCanceled` | A caller joins while the creator is leaving; the creator's departure cancels the read the joiner still waits for. | Only `waiters == 0` cancels | `TestSharedReadCancellationAndFailureDoNotPoisonRetry/leader-cancel` |
 | `sharedread_cache_before_verify` | `CacheVerified` | Corrupt bytes enter the cache before the checksum comparison. | `pack.Sum` before `cachePut` | `TestCacheChecksumIdentityAndCorruption` |
 | `sharedread_ctx_checked_once` | `NoReadForCanceledCaller` | See above. | The context check on every iteration | `TestSharedReadTraceCanceledWaiterStartsNoRead` |
+| `sharedread_ahead_unbounded` | `AheadLeavesRoom` | Two reads ahead use both flights, and a call that needs its result is refused. | The limit in `Reader.startAhead` | `TestReadsAheadLeaveSharedReads` |
 | `admission_check_then_add` | `UsedWithinLimit` | Two requests read the same `used` and both add. | The CompareAndSwap loop in `queryMemory.reserve` | `TestAdmissionTraceConcurrentReservationsStayWithinLimit`: a stress test that catches it in every run with the race detector (`make race`, `make check`, CI) and in about 2 of 10 runs without |
 | `admission_leak_on_error` | `FinishedReleased` | A failed backend search keeps its reservation. | The deferred `reserved.close()` in `API.search` | `TestAdmissionErrorAndCancellationRelease` |
 | `admission_close_drops_error` | `NoTruncatedSuccess` | The deadline fires after the backend returned; the `AfterFunc` drops the blocks without an error and the server reports a shorter result as success. | `iterator.close` records `lease.ctx.Err()` | `TestAdmissionIteratorDeadlineReleasesAbandonedResults` |

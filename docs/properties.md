@@ -348,6 +348,19 @@ One caller's timeout or cancellation never fails another caller's read, and a ca
 - Tests: `TestSharedReadTraceAbandonedFlightIsNotJoined`, `TestSharedReadTraceCanceledWaiterStartsNoRead`
 - Assumes: A-GO-1
 
+### S-SHARE-3 ReadsAheadLeaveRoom
+
+Reads ahead never take the shared reads that other calls need: a call that waits for its result is refused only if such calls alone use all but the share of the reads ahead. A read ahead itself is never refused.
+
+- Status: **checked**
+- Formal statement: `AheadLeavesRoom` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
+- Code: `startAhead` (`internal/cold/ahead.go`), `readsAhead` (`internal/cold/ahead.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestReadsAheadLeaveSharedReads`, `TestIndexesAreReadAhead`, `TestFailedQueryAbandonsReadsAhead`
+- Code mutants that a suite must detect through it: `reads-ahead-use-every-slot` (reads)
+- Assumes: A-GO-1
+- Note: The model has two flights, of which reads ahead may use one, and counts abandoned reads. The limit by the requests in flight of the budget and by the jobs of the disk cache is tested or read from the code, not modeled.
+
 ### S-ADM-2 NoTruncatedSuccess
 
 Every response that the client accepts as complete carries every block: a deadline or cancellation during streaming never reaches the client as a shorter success.
@@ -369,6 +382,19 @@ The S3 budget admits attempts in arrival order, never two less than the pacing i
 - Checked by: `model-checking`, `unit-test`
 - Tests: `TestBudgetTraceCanceledHeadWakesNextWaiter`, `TestBudgetTraceQueuedAdmissionWakesNextWaiter`
 - Assumes: A-GO-1
+
+### S-BUD-3 RefusedQueryCannotFinish
+
+A query that is refused for the request budget could not send the requests that it needs before its deadline: the budget admits the n-th request after an estimate no earlier than the estimate says, and a query counts only objects that are neither cached nor being read.
+
+- Status: **checked**
+- Formal statement: `EstimateIsLowerBound` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
+- Code: `earliest` (`internal/objectstore/budget.go`), `checkRequests` (`internal/cold/ahead.go`), `missingIndexes` (`internal/cold/ahead.go`), `blockRequests` (`internal/cold/ahead.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestEarliestRequestIsALowerBound`, `TestQueryBeyondTheRequestBudget`
+- Code mutants that a suite must detect through it: `cached-index-counts-as-request` (reads), `estimate-one-interval-more` (budget)
+- Assumes: A-GO-1
+- Note: The model checks the estimate. That a query counts only what it needs is tested. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished.
 
 ### T-TIME-1 ExportComplete
 
