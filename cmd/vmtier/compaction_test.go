@@ -13,6 +13,7 @@ import (
 	"github.com/yuuki/vmtier/internal/archive"
 	"github.com/yuuki/vmtier/internal/catalog"
 	"github.com/yuuki/vmtier/internal/config"
+	"github.com/yuuki/vmtier/internal/pack"
 )
 
 type stubCompactionRunner struct {
@@ -160,6 +161,15 @@ func TestCompactingWorkerWaitsAfterFailureWithBacklog(t *testing.T) {
 	w = &compactingWorker{nextWorker: &stubArchiveRunner{}, compactor: comp, interval: time.Hour, stats: &stats}
 	if _, err := w.RunPass(ctx, time.Now()); !errors.Is(err, catalog.ErrLeaseLost) {
 		t.Fatalf("err=%v, want the lost lease", err)
+	}
+}
+
+// The service and the command build compactors that write packs as the archiver does.
+func TestCompactorsUseTheConfiguredPacks(t *testing.T) {
+	c := &config.Config{MaxPackBlocks: 7, MaxBlockRows: 1024, ArchiveIndexEncoding: "json"}
+	got := newCompactor(c, nil, nil)
+	if want := (pack.Limits{MaxBlocks: 7, MaxBlockRows: 1024}); got.PackLimits != want || got.IndexEncoding != pack.IndexEncodingJSON {
+		t.Fatalf("%+v, index encoding %v", got.PackLimits, got.IndexEncoding)
 	}
 }
 

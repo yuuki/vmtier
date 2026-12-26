@@ -223,16 +223,8 @@ func archiveWorkers(c *config.Config, blobs objectstore.BlobStore, stats *servic
 		cfg.Memory = &stats.archiveMemory
 		var runner archivePassRunner = &archive.Archiver{Store: blobs, Catalog: repo, Config: cfg, RetryInterval: c.ArchiveInterval(), WindowTimeout: c.ArchiveTimeout(), Workers: c.ArchiveWorkers(), OnWindowFailure: stats.windowFailures.record, OnWindowCommitted: stats.observeWindow}
 		if compInterval > 0 {
-			compactor := &archive.Compactor{
-				Store:         blobs,
-				Catalog:       repo,
-				TargetWindow:  compWindow,
-				MinAge:        compMinAge,
-				PackLimits:    cfg.PackLimits,
-				IndexEncoding: cfg.IndexEncoding,
-				SpanTimeout:   c.ArchiveTimeout(),
-				Memory:        &stats.archiveMemory,
-			}
+			compactor := newCompactor(c, blobs, repo)
+			compactor.TargetWindow, compactor.MinAge, compactor.Memory = compWindow, compMinAge, &stats.archiveMemory
 			runner = &compactingWorker{nextWorker: runner, compactor: compactor, interval: compInterval, stats: &stats.compaction}
 		}
 		if gcInterval == 0 {

@@ -17,7 +17,7 @@ import (
 
 // ErrNotNormalizable reports that a window was read completely, but that its
 // normalized form was not built: a sample has no lossless encoding, a series
-// would need more blocks than its export has, or the normalized blocks do not
+// would need more blocks than its export has (before MaxBlockRows divides them), or the normalized blocks do not
 // fit the pack bounds. The builder decides this before it emits a pack. The
 // caller can archive the same window with BuildPacks, which keeps the
 // exported blocks unchanged.
@@ -75,8 +75,8 @@ type NormalizerObserver struct {
 // returns ErrNotNormalizable has therefore emitted nothing. A series must not
 // need more normalized blocks than it has exported blocks with a row inside
 // the window, so that the normalized form of a series never has more rows or
-// more blocks than its exported form. Only a MaxBlockRows below the default adds
-// blocks: at most one for each full block of that size.
+// more blocks than its exported form. A MaxBlockRows below the default divides these
+// blocks after that decision, and adds at most one block for each full block of that size.
 //
 // The bounds apply to what is retained and not to what is read. VictoriaMetrics
 // exports whole blocks, so most rows of an export can lie outside the window.
@@ -336,10 +336,9 @@ func (w *normalizedWindow) normalize(keys []string) error {
 
 // encode builds the normalized blocks of a series from its samples.
 func (w *normalizedWindow) encode(s *normalizedSeries, samples []DecimalSample) error {
-	budget := normalizedBlockBudget(len(s.payloads), len(samples), w.limits.MaxBlockRows)
-	blocks, err := encodeLosslessBlocks(samples, w.limits, budget)
+	blocks, err := encodeLosslessBlocks(samples, w.limits, len(s.payloads))
 	if errors.Is(err, errBlockBudget) {
-		return notNormalizable(fmt.Errorf("a series needs more normalized blocks than its %d exported blocks and %d full blocks", len(s.payloads), budget-len(s.payloads)))
+		return notNormalizable(fmt.Errorf("a series needs more normalized blocks than its %d exported blocks", len(s.payloads)))
 	}
 	if err != nil {
 		return notNormalizable(fmt.Errorf("encode normalized series: %w", err))
@@ -353,18 +352,6 @@ func (w *normalizedWindow) encode(s *normalizedSeries, samples []DecimalSample) 
 		return notNormalizable(errNormalizedBytes)
 	}
 	return nil
-}
-
-// normalizedBlockBudget returns the most normalized blocks of a series. With blocks
-// of the default size it is the number of exported blocks. A lower limit of rows
-// divides each of these blocks again: the parts that have the limit are at most
-// samples/rows, and each block has at most one other part. So a series that is
-// normalizable with the default is normalizable with every limit.
-func normalizedBlockBudget(exported, samples, rows int) int {
-	if rows >= defaultBlockRows {
-		return exported
-	}
-	return exported + samples/rows
 }
 
 // release drops the exported blocks of a series.

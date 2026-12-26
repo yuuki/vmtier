@@ -414,7 +414,12 @@ has no Cold tier. The comparison has no tolerance:
 python3 scripts/e2e_normalization.py --workdir .cache/normalization-local
 python3 scripts/e2e_normalization.py --pack-max-blocks 4 \
   --workdir .cache/normalization-multipack
+python3 scripts/e2e_normalization.py --pack-max-blocks 4 --block-rows 128 \
+  --workdir .cache/normalization-rows
 ```
+
+`--block-rows` sets `max_block_rows`, and the suite checks that the dense series fills
+blocks of that size.
 
 Both clusters have two storage nodes with a replication factor of two. In
 addition to the shared fixture (counters, stale markers, special values,

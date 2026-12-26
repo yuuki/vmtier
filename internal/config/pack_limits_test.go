@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/yuuki/vmtier/internal/archive"
@@ -41,6 +42,10 @@ func TestBlockRowsPolicy(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("invalid limit of %d rows accepted", n)
 		}
+	}
+	var c Config
+	if err := json.Unmarshal([]byte(`{"max_block_rows": 1024}`), &c); err != nil || c.MaxBlockRows != 1024 {
+		t.Fatalf("max_block_rows sets %d: %v", c.MaxBlockRows, err)
 	}
 }
 

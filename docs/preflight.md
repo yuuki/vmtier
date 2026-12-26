@@ -45,7 +45,7 @@ estimate. No coverage is published in either case.
 - `policy`, `hot_retention_ms`, `safety_margin_ms`, and `attempt_budget_ms` describe
   the selected stream contract and available attempt time.
 - `pack_limits` reports effective payload, index, input, series, blocks, record,
-  and metric-name bounds, and the bounds of the whole export for the normalized
+  and metric-name bounds, the row limit of the blocks that vmtier encodes (`MaxBlockRows`), and the bounds of the whole export for the normalized
   form (`MaxReadBytes`, `MaxReadRows`); `max_packs_per_window`,
   `max_physical_samples`, `max_samples`, and `max_raw_response_bytes` report
   independent bounds of one attempt and of its verifier. `max_samples` bounds the samples that

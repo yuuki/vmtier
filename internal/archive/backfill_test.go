@@ -290,6 +290,42 @@ func TestBackfillAddsSamplesAndKeepsEverythingElse(t *testing.T) {
 	}
 }
 
+// The limit of rows reaches the packs that the archiver and the backfiller publish.
+func TestArchiverAndBackfillerKeepTheRowLimit(t *testing.T) {
+	server, source := newMutableSource(t)
+	cfg := baseConfig(server.URL)
+	cfg.PackLimits.MaxBlockRows = 128
+	start, end := cfg.CoverageStart, cfg.CoverageStart+time.Hour.Milliseconds()
+	for i := range int64(300) {
+		source.set("a", start+i*1000, i)
+	}
+	a, _ := newSQLiteArchiver(t, cfg)
+	requireBlocks := func(want ...int) {
+		t.Helper()
+		got, windows := coldRows(t, a, start, end)
+		if !reflect.DeepEqual(got, source.rows(start, end)) || len(windows) != 1 || len(windows[0].Packs) != 1 {
+			t.Fatalf("Cold differs from the source: %+v", windows)
+		}
+		var rows []int
+		for _, block := range publishedIndex(t, a.Store, windows[0].Packs[0]).Series[0].Blocks {
+			rows = append(rows, block.Rows)
+		}
+		if !reflect.DeepEqual(rows, want) {
+			t.Fatalf("blocks of %v rows, want %v", rows, want)
+		}
+	}
+	if result, err := a.RunPass(t.Context(), testNow); err != nil || result.NormalizedWindows != 1 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	requireBlocks(128, 128, 44)
+	source.set("a", start+500, 7)
+	b := &Backfiller{Store: a.Store, Catalog: a.Catalog, Config: cfg, Tenant: "7:3", SourceID: "hot-a", Start: start, End: end, now: func() time.Time { return testNow }}
+	if result, err := b.Run(t.Context()); err != nil || result.ReplacedWindows != 1 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	requireBlocks(128, 128, 45)
+}
+
 func TestBackfillNeverRemovesOrChangesStoredSamples(t *testing.T) {
 	f := newBackfillFixture(t)
 	ctx := context.Background()

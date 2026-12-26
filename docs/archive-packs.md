@@ -93,8 +93,8 @@ can change at any restart and applies to windows archived afterwards.
 Without it, the archiver still archives some windows with their exported
 blocks unchanged. It decides that after the export has ended and before it
 uploads anything for the window. The cases are: a series would need more
-normalized blocks than it has exported blocks and, below the default `max_block_rows`,
-full blocks; a value has no lossless
+normalized blocks than it has exported blocks, before a lower `max_block_rows` divides
+them; a value has no lossless
 encoding; or the normalized blocks do not fit the pack bounds below or the
 input limit. The archiver then exports the window again, unless its export
 exceeds the limits of the exported form: such a window fails.
@@ -138,16 +138,26 @@ immutable window contract; the same limit is used by capacity preflight. Lower
 values increase object and request counts, and do not increase window capacity.
 
 The optional top-level `max_block_rows` (128 to 8,192; `0` or omission means 8,192) limits
-the rows of each block that normalization or [compaction](serve.md#window-compaction)
-encodes. A query pays 32 bytes for each row of a whole block, so with long windows a
+the rows of each block that normalization, [compaction](serve.md#window-compaction) or
+[manual backfill](operations.md#manual-backfill) encodes. A query pays 32 bytes for each row of a whole block, so with long windows a
 lower limit lets a short query return more series. Each additional block adds 64 bytes to
 the binary index, which every query that reads the pack pays, also to find one series.
 With a 24-hour window and a sample every 15 seconds, 1,024 rows let a one-hour query return
-about 3,100 series instead of 670 in 128 MiB, and the index grows from 92 to 412 bytes for
-each series ([measurements](adr/0039-archive-streams-with-millions-of-series.md#7-use-long-windows-with-smaller-blocks)).
-It does not change the results of queries. It has no effect on blocks in the exported form
-or on published windows, and every release with the same VictoriaMetrics pin reads the
-blocks.
+1,840 series or more instead of 670 in 128 MiB, about 3,100 on average over its start, and
+the index grows from 92 to 412 bytes for each series ([measurements](adr/0039-archive-streams-with-millions-of-series.md#7-use-long-windows-with-smaller-blocks)).
+
+Smaller blocks also count toward the bounds of a pack and of a window: 256 bytes for each
+block toward the 16 MiB bound of the index of a pack, 192 bytes toward the input limit, and
+one toward `max_pack_blocks`. A low value can therefore need more packs, and more requests,
+and in a window that is already close to a bound it can lead to the exported form or, if that
+does not fit either, to a failure. Run [preflight](preflight.md) on the busiest windows with
+the new value first, above all together with a low `max_pack_blocks`. One query reads fewer
+than 100,000 blocks, whatever its `max_query_bytes` is.
+
+The setting does not change the results of queries. It has no effect on blocks in the
+exported form, nor on published windows until compaction or backfill rewrites them. Every
+release with the same VictoriaMetrics pin reads the blocks, but one without the setting
+rejects the key, so remove it before such a downgrade.
 
 One attempt is also limited to 1,024 packs and `service.archive_timeout` (two
 minutes by default). The other bounds apply to one export: of the whole window, or
@@ -237,7 +247,8 @@ depend on this.
 - The reader charges 32 bytes for each row of every block that a query touches,
   and a block can span the whole window. With the default `max_query_bytes` of 128
   MiB, one query of a 24-hour window with a sample every 15 seconds reads fewer
-  than about 700 series, also when it asks for one hour. `vmtier preflight`
+  than about 700 series, also when it asks for one hour. A lower
+  [`max_block_rows`](#pack-rotation-and-limits) helps the short query. `vmtier preflight`
   reports the charge as `full_window_query_bytes`.
 - [Manual backfill](operations.md#manual-backfill) refuses a window with more than
   about 2.5 million samples, however it was archived.

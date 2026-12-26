@@ -51,8 +51,8 @@ the exported rows of that series inside the window:
 - The rows of a series are stored in ascending order in blocks of at most
   `max_block_rows` rows (8,192 by default) that do not overlap. With the default a
   series never has more blocks than it has exported blocks with a row inside the
-  window. A lower limit adds at most one block for each full block of that size, so it
-  leaves no window to the exported form that the default normalizes
+  window. A lower limit divides these blocks after that check, and keeps their
+  scale: it adds at most one block for each full block of that size
   ([ADR 0039](0039-archive-streams-with-millions-of-series.md), item 7). Series are stored in the order
   of their canonical labels. Each series keeps the native metric name bytes
   that the source exported, because their tag order is the wire identity of
@@ -134,8 +134,7 @@ places every block in a dry run before it emits the first pack. It returns
 `pack.ErrNotNormalizable`, and has emitted nothing, when:
 
 - a series would need more normalized blocks than it has exported blocks with
-  a row inside the window, plus its number of rows divided by `max_block_rows` if that
-  is below 8,192. Two exported blocks whose scales have no common
+  a row inside the window, before a lower `max_block_rows` divides them. Two exported blocks whose scales have no common
   exact scale, with timestamps that alternate, would otherwise become one
   block for each sample: more index bytes and more query work than the
   exported form;
@@ -308,7 +307,8 @@ full-history stock cluster.
   otherwise coverage stops. Run `vmtier preflight` with that setting first. The
   same holds for a downgrade.
 - **Downgrade.** A release without this change rejects the unknown key
-  `archive_normalization`, so remove the key first. With the same
+  `archive_normalization`, and one without ADR 0039 item 7 rejects `max_block_rows`, so remove
+  the keys first. With the same
   VictoriaMetrics pin it reads normalized windows without a migration and
   archives new windows in the exported form.
 - **Existing windows.** They keep the exported form. Opt-in
