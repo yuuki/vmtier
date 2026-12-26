@@ -972,11 +972,13 @@
    "id": "S-ARCH-1",
    "name": "NormalizedWindowExact",
    "class": "safety",
-   "statement": "The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window.",
+   "statement": "The packs of a normalized window hold, for each series, exactly the samples that the pinned 1 ms deduplication returns for the exported rows inside the window. Clipping a block when it arrives changes no decimal pair and no order of the rows inside the window. No block has more rows than the configured limit, and a lower limit does not make a window use the exported form.",
    "formal": [],
    "code": [
     "internal/pack/normalize.go:BuildNormalizedPacks",
     "internal/pack/normalize.go:clipBlock",
+    "internal/pack/normalize.go:normalizedBlockBudget",
+    "internal/pack/compact.go:encodeLosslessBlocks",
     "internal/archive/pipeline.go:checkNormalizedRows"
    ],
    "methods": [
@@ -986,6 +988,9 @@
     "internal/pack:TestClipBlockKeepsDecimalPairs",
     "internal/pack:TestNormalizerRetainsOnlyRowsInsideTheWindow",
     "internal/pack:TestNormalizedPacksReturnTheSamplesOfPhysicalPacks",
+    "internal/pack:TestNormalizedBlocksKeepTheRowLimit",
+    "internal/pack:TestNormalizedBlockBudget",
+    "internal/archive:TestCompactorKeepsTheRowLimit",
     "internal/pack:FuzzBuildNormalizedPacks"
    ],
    "assumes": [],
