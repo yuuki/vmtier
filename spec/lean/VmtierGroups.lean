@@ -314,8 +314,8 @@ theorem namesOf_bounds {Name : Type} {le : Name → Name → Bool} (o : Order le
           · rename_i h'; exact o.trans _ _ _ hu h'
           · exact hu
 
-/-- A pack that is left out has no series with one of the known names. -/
-theorem left_out_pack_holds_no_match {Name : Type} {le : Name → Name → Bool} (o : Order le)
+/-- A pack whose range excludes the known names has no series with one of them. -/
+theorem range_excludes {Name : Type} {le : Name → Name → Bool} (o : Order le)
     (names known : List Name) (out : rangeMayHold le (namesOf le names) known = false) :
     ∀ n ∈ names, n ∉ known := by
   intro n hn hk
@@ -326,5 +326,53 @@ theorem left_out_pack_holds_no_match {Name : Type} {le : Name → Name → Bool}
     have ⟨hl, hu⟩ := namesOf_bounds o names lo hi h n hn
     simp only [h, rangeMayHold, List.any_eq_false] at out
     exact out n hk (by simp [hl, hu])
+
+/-- `catalog.NamesOf` with its limit: a pack with a name that is too long has no
+recorded range. -/
+def recorded {Name : Type} (le : Name → Name → Bool) (short : Name → Bool)
+    (names : List Name) : Option (Name × Name) :=
+  if names.all short then namesOf le names else none
+
+/-- `queryNames`: an alternative lists its names or not (`none`). The names of a query
+are known only if it has alternatives and each of them lists its names. -/
+def queryNames {Name : Type} (query : List (Option (List Name))) : Option (List Name) :=
+  if query.all (·.isSome) && !query.isEmpty then some (query.flatMap (·.getD [])) else none
+
+/-- `leaveOutPacks` for one pack. -/
+def packMayHold {Name : Type} (le : Name → Name → Bool) (range : Option (Name × Name))
+    (query : List (Option (List Name))) : Bool :=
+  match queryNames query with
+  | none => true
+  | some known => rangeMayHold le range known
+
+/-- If a pack is left out, every alternative of the query lists its names, and no
+series of the pack has one of them. That a series that an alternative matches has one
+of its listed names is a premise about the matcher, which is tested. -/
+theorem left_out_pack_holds_no_match {Name : Type} {le : Name → Name → Bool} (o : Order le)
+    (short : Name → Bool) (names : List Name) (query : List (Option (List Name)))
+    (out : packMayHold le (recorded le short names) query = false) :
+    ∀ alternative ∈ query, ∃ known, alternative = some known ∧ ∀ n ∈ names, n ∉ known := by
+  intro alternative ha
+  unfold packMayHold queryNames at out
+  split at out
+  · simp at out
+  · rename_i known hq
+    split at hq
+    · rename_i hall
+      simp only [Option.some.injEq] at hq
+      subst hq
+      simp only [Bool.and_eq_true, List.all_eq_true] at hall
+      obtain ⟨listed, rfl⟩ := Option.isSome_iff_exists.mp (hall.1 alternative ha)
+      refine ⟨listed, rfl, fun n hn hk => ?_⟩
+      unfold recorded at out
+      split at out
+      · exact range_excludes o names _ out n hn (List.mem_flatMap.mpr ⟨_, ha, hk⟩)
+      · simp [rangeMayHold] at out
+    · simp at hq
+
+/-- An alternative that does not list its names keeps every pack. -/
+example : packMayHold Nat.ble (recorded Nat.ble (fun _ => true) [2, 3]) [some [5], none] = true ∧
+    packMayHold Nat.ble (recorded Nat.ble (fun _ => true) [2, 3]) [some [5], some [1]] = false := by
+  decide
 
 end VmtierGroups
