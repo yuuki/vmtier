@@ -40,7 +40,10 @@ The directory estimate is structural accounting, not a Go allocator measurement.
 An index is capped at 16 MiB encoded before parsing and validated afterward; JSON
 decoder scratch, temporary maps during validation and allocator size classes
 remain outside this estimate. At most one such parse is active per admitted
-query. Queries also have independent plan (up to 16 MiB), block (100,000), series
+query. The plan is outside the estimate too: a query that lists its metric names
+can use all of its plan limit, because its pack limit counts only the
+[packs that remain](serve.md#packs-that-a-query-reads).
+Queries also have independent plan (up to 16 MiB), block (100,000), series
 (100,000) and serialized response (128 MiB) limits. Result names must be charged
 per block: a long name stored once in a directory can otherwise be copied into
 thousands of tiny result blocks.

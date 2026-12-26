@@ -425,7 +425,7 @@ func (w *windowAudit) readIndexes(ctx context.Context, stream Source, window cat
 		if err != nil {
 			return fmt.Errorf("index %s: %w", ref.IndexKey, err)
 		}
-		if idx.Tenant != w.tenant || idx.Start != window.Start || idx.End != window.End || idx.SHA256 != ref.DataSHA256 {
+		if !indexAgrees(idx, w.tenant, window, ref) {
 			return fmt.Errorf("index %s disagrees with the catalog", ref.IndexKey)
 		}
 		for _, s := range idx.Series {

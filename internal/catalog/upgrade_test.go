@@ -368,9 +368,20 @@ var (
 	sqliteSchema3 string
 	//go:embed testdata/postgres-schema4.sql
 	postgresSchema4 string
+	// The DDL before the name ranges, as of v0.1.0-rc.8.
+	//go:embed testdata/sqlite-schema5.sql
+	sqliteSchema5 string
+	//go:embed testdata/postgres-schema6.sql
+	postgresSchema6 string
 )
 
 func createReleasedSQLite3(t *testing.T, dir, id string, c Contract) {
+	createReleasedSQLiteTotals(t, dir, id, c, sqliteSchema3, 3)
+}
+
+// createReleasedSQLiteTotals writes a catalog of an earlier schema that has stream
+// totals, with one published window of one pack.
+func createReleasedSQLiteTotals(t *testing.T, dir, id string, c Contract, schema string, version int) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -392,8 +403,8 @@ func createReleasedSQLite3(t *testing.T, dir, id string, c Contract) {
 		query string
 		args  []any
 	}{
-		{sqliteSchema3, nil},
-		{`INSERT INTO catalog_state VALUES(1,?,?,?,?,?,?,0)`, []any{3, id, pack.VMVersion, 1, string(cb), string(bb)}},
+		{schema, nil},
+		{`INSERT INTO catalog_state VALUES(1,?,?,?,?,?,?,0)`, []any{version, id, pack.VMVersion, 1, string(cb), string(bb)}},
 		{`INSERT INTO coverage VALUES(?,?,?,?,1,?,?)`, []any{c.Tenants[0], c.Sources[0].ID, p.End, c.CoverageStart, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
 		{`INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES(?,?,?,?,?,?,?)`, []any{p.Tenant, p.SourceID, p.Start, p.End, 1, 1, digest}},
 		{`INSERT INTO packs VALUES(1,0,?,?,?,?,?,?)`, []any{p.Packs[0].DataKey, p.Packs[0].IndexKey, p.Packs[0].DataSHA256, p.Packs[0].IndexSHA256, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
@@ -626,6 +637,10 @@ func TestPostgresUpgradeOfReleasedSchema3(t *testing.T) {
 }
 
 func createReleasedPostgres4(t *testing.T, ctx context.Context, db *sql.DB, id string, c Contract) {
+	createReleasedPostgresTotals(t, ctx, db, id, c, postgresSchema4, 4)
+}
+
+func createReleasedPostgresTotals(t *testing.T, ctx context.Context, db *sql.DB, id string, c Contract, ddl string, version int) {
 	t.Helper()
 	var schema string
 	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
@@ -644,8 +659,8 @@ func createReleasedPostgres4(t *testing.T, ctx context.Context, db *sql.DB, id s
 		query string
 		args  []any
 	}{
-		{strings.ReplaceAll(postgresSchema4, "%[1]s", quoted), nil},
-		{`INSERT INTO catalog_state VALUES(1,4,$1,$2,1,$3,$4,0)`, []any{id, pack.VMVersion, string(cb), string(bb)}},
+		{strings.ReplaceAll(ddl, "%[1]s", quoted), nil},
+		{`INSERT INTO catalog_state VALUES(1,$5,$1,$2,1,$3,$4,0)`, []any{id, pack.VMVersion, string(cb), string(bb), version}},
 		{`INSERT INTO coverage VALUES($1,$2,$3,$4,1,$5,$6)`, []any{c.Tenants[0], c.Sources[0].ID, p.End, c.CoverageStart, p.Packs[0].DataBytes, p.Packs[0].IndexBytes}},
 		{`INSERT INTO windows(tenant,source_id,start_ms,end_ms,generation,pack_count,digest) VALUES($1,$2,$3,$4,1,1,$5)`, []any{p.Tenant, p.SourceID, p.Start, p.End, digest}},
 		{`INSERT INTO object_keys SELECT k, id FROM windows, unnest(ARRAY[$1,$2]) AS k`, []any{p.Packs[0].DataKey, p.Packs[0].IndexKey}},

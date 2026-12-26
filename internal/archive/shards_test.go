@@ -96,17 +96,19 @@ func TestShardsPublishEverySeriesOnce(t *testing.T) {
 	}
 }
 
-// recordingRepository keeps the sources of the last plan.
+// recordingRepository keeps the sources and the packs of the last plan.
 type recordingRepository struct {
 	catalog.Repository
 	sources []string
+	packs   []catalog.PackRef
 }
 
 func (r *recordingRepository) Select(ctx context.Context, sel catalog.Selection) (catalog.QueryPlan, error) {
 	plan, err := r.Repository.Select(ctx, sel)
-	r.sources = nil
+	r.sources, r.packs = nil, nil
 	for _, w := range plan.Windows {
 		r.sources = append(r.sources, strings.TrimPrefix(w.SourceID, "hot.000"))
+		r.packs = append(r.packs, w.Packs...)
 	}
 	return plan, err
 }

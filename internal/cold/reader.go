@@ -19,7 +19,6 @@ import (
 	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/querylimit"
-	"github.com/yuuki/vmtier/internal/seriesgroup"
 )
 
 type Reader struct {
@@ -705,12 +704,8 @@ func (r *Reader) selectPacks(ctx context.Context, tenant string, sq *storage.Sea
 	if start >= end {
 		return nil, repositoryCoverage(state)[tenant], nil
 	}
-	var query []seriesgroup.Values // selects every source
-	if len(state.Contract.ShardedSources) > 0 {
-		query = matcher.KnownValues()
-	}
 	plan, err := r.Repository.Select(ctx, catalog.Selection{
-		Tenant: tenant, Query: query, Start: start, End: end, MaxPlanBytes: min(limit, 16<<20),
+		Tenant: tenant, Query: matcher.KnownValues(), Start: start, End: end, MaxPlanBytes: min(limit, 16<<20),
 	})
 	if err != nil {
 		return nil, 0, err

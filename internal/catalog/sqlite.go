@@ -73,6 +73,8 @@ CREATE TABLE packs (
  index_sha256 TEXT NOT NULL,
  data_bytes INTEGER NOT NULL CHECK (data_bytes >= 0 AND data_bytes <= 67108864),
  index_bytes INTEGER NOT NULL CHECK (index_bytes > 0 AND index_bytes <= 16777216),
+ ` + sqliteMinNameColumn + `,
+ ` + sqliteMaxNameColumn + `,
  PRIMARY KEY (window_id, ordinal)
 ) WITHOUT ROWID;
 ` + sqlitePendingSchema
@@ -112,6 +114,19 @@ const sqliteObjectBytesUpgrade = `ALTER TABLE pending_objects ADD COLUMN ` + sql
 // sqliteUploadIDUpgrade adds the multipart upload ID column of schema 5 to an
 // earlier ledger; existing keys keep no upload ID.
 const sqliteUploadIDUpgrade = `ALTER TABLE pending_objects ADD COLUMN ` + sqliteUploadIDColumn + `;`
+
+// The columns of schema 6 hold the range of the metric names of a pack. NULL means
+// that it is not recorded, as for every pack before schema 6.
+const (
+	sqliteMinNameColumn = `min_name BLOB CHECK (min_name IS NULL OR (typeof(min_name) = 'blob' AND length(min_name) <= 256))`
+	sqliteMaxNameColumn = `max_name BLOB CHECK ((max_name IS NULL) = (min_name IS NULL) AND (max_name IS NULL OR (typeof(max_name) = 'blob' AND length(max_name) <= 256 AND max_name >= min_name)))`
+)
+
+// sqliteNameRangeUpgrade adds the name ranges of schema 6; existing packs keep none.
+const sqliteNameRangeUpgrade = `
+ALTER TABLE packs ADD COLUMN ` + sqliteMinNameColumn + `;
+ALTER TABLE packs ADD COLUMN ` + sqliteMaxNameColumn + `;
+`
 
 // sqliteStreamTotalsUpgrade adds the stream totals of schema 3 to the
 // coverage of an older schema; the upgrade then fills them from the packs.
@@ -489,6 +504,8 @@ func checkSQLitePublishPreconditions(ctx context.Context, tx *sql.Tx, state Stat
 	return nil
 }
 
+const sqliteInsertPack = `INSERT INTO packs(window_id,ordinal,` + packColumns + `) VALUES(?,?,?,?,?,?,?,?,?,?)`
+
 func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next uint64, digest string) error {
 	for _, ref := range p.Packs {
 		for _, key := range []string{ref.DataKey, ref.IndexKey} {
@@ -506,7 +523,7 @@ func writeSQLitePublication(ctx context.Context, tx *sql.Tx, p Publication, next
 		return err
 	}
 	for i, ref := range p.Packs {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO packs VALUES(?,?,?,?,?,?,?,?)`, id, i, ref.DataKey, ref.IndexKey, ref.DataSHA256, ref.IndexSHA256, ref.DataBytes, ref.IndexBytes); err != nil {
+		if _, err = tx.ExecContext(ctx, sqliteInsertPack, append([]any{id, i}, ref.columns()...)...); err != nil {
 			return err
 		}
 	}
@@ -585,7 +602,7 @@ func (s *SQLite) selectWindows(ctx context.Context, plan *planReader, selStart, 
 	return plan.tx.QueryContext(ctx, sqliteWindowQuery, plan.sel.Tenant, selStart, upper, string(sources), plan.windowLimit())
 }
 
-const sqlitePackQuery = `SELECT window_id,ordinal,data_key,index_key,data_sha256,index_sha256,data_bytes,index_bytes FROM packs WHERE window_id IN (SELECT value FROM json_each(?1)) ORDER BY window_id,ordinal LIMIT ?2`
+const sqlitePackQuery = `SELECT window_id,ordinal,` + packColumns + ` FROM packs WHERE window_id IN (SELECT value FROM json_each(?1)) ORDER BY window_id,ordinal LIMIT ?2`
 
 // selectPacks reads the pack references of the selected windows. It reads one row
 // more than they have, so that a surplus one is detected.

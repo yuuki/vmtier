@@ -2,8 +2,8 @@
 
 ## Status
 
-Proposed, except for items 1 to 5 and the selection of shards of item 6, which are
-implemented. The [work items](#work-items) are
+Proposed, except for items 1 to 5 and the selection of shards and packs of item 6,
+which are implemented. The [work items](#work-items) are
 separate pull requests, each with its own model change and checks. The numbers
 marked "derived" are arithmetic, not measurements, and the design must pass the
 [qualification](#qualification) before anyone relies on it.
@@ -444,18 +444,23 @@ Without a change, a query reads the index of every pack in its range.
   leaves out a shard if the listed values of every group contradict its conditions.
   This holds for every label by which the tree divides, not only for `__name__`,
   because the proof is the same and a tree divides a large metric by another label.
-- **Packs.** The catalog records the smallest and largest native `__name__` of
+- **Packs** (implemented). The catalog records the smallest and largest native `__name__` of
   each pack. The reader does not read a pack whose range cannot match. This needs
   new schemas (SQLite 6, PostgreSQL 7).
 - The range decides results, so it is protected like the other pack fields: it is
   covered by the publication digest, and absent from the digest of older windows.
   It is stored as bytes and compared in Go, because a name can hold bytes that a
   PostgreSQL `TEXT` rejects and its collation is not byte order. An unrecorded
-  range is different from an empty name, and its pack is always read. Compaction
+  range is different from an empty name, and its pack is always read. So is a pack
+  with a name above 256 bytes, which has no recorded range. Compaction
   and backfill write it, and backup, restore and import carry it.
 - Packs are left out after the rows of a window have been loaded and its count
   and digest checked. The plan byte limit bounds the loaded rows, and the limit
-  of 4,096 packs the packs that remain.
+  of 4,096 packs the packs that remain. A row of a pack takes about 700 bytes of it, so
+  the 16 MiB of a query are enough for about 24,000 packs (14,700 with the longest names).
+- With 80,000 series of 160 metrics in one window of a stock cluster, a query of one
+  metric needs 1 pack of 8, with 8 shards and without shards (counted from the recorded
+  ranges).
 - Leaving out a pack or shard must be provably safe: any other filter selects
   everything. For shards this is `left_out_holds_no_match` in
   `spec/lean/VmtierGroups.lean`. The decision uses the tree in the contract of the

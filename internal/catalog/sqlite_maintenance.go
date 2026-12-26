@@ -20,7 +20,7 @@ const backupMetadataFile = "metadata.json"
 
 // backupMetadataVersion 2 adds the retention fields of Status. Version 1
 // backups, of schema 1 catalogs, remain readable. Version 2 backups hold
-// schemas 2 to 5: the metadata did not change with schemas 3, 4, or 5.
+// schemas 2 to 6: the metadata did not change with schemas 3 to 6.
 const backupMetadataVersion = 2
 const maxBackupMetadataBytes = 4 << 20
 
@@ -346,7 +346,7 @@ func checkRestoredWindow(ctx context.Context, tx *sql.Tx, rows *sql.Rows, status
 
 // readRestoredPacks returns the pack references of a window in ordinal order.
 func readRestoredPacks(ctx context.Context, tx *sql.Tx, windowID int64) ([]PackRef, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT ordinal, data_key, index_key, data_sha256, index_sha256, data_bytes, index_bytes FROM packs WHERE window_id=? ORDER BY ordinal LIMIT ?", windowID, SQLiteMaxPacksPerWindow+1)
+	rows, err := tx.QueryContext(ctx, "SELECT ordinal, "+packColumns+" FROM packs WHERE window_id=? ORDER BY ordinal LIMIT ?", windowID, SQLiteMaxPacksPerWindow+1)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +355,7 @@ func readRestoredPacks(ctx context.Context, tx *sql.Tx, windowID int64) ([]PackR
 	for rows.Next() {
 		var ordinal int
 		var p PackRef
-		if err := rows.Scan(&ordinal, &p.DataKey, &p.IndexKey, &p.DataSHA256, &p.IndexSHA256, &p.DataBytes, &p.IndexBytes); err != nil {
+		if err := rows.Scan(append([]any{&ordinal}, p.targets()...)...); err != nil {
 			return nil, err
 		}
 		if ordinal != len(packs) {

@@ -59,6 +59,13 @@
       "env": {},
       "when": "expected",
       "what": "passes with several workers whose exports overlap, with a lost reply, a slow publication, a lost lease and a cancellation; the simulations have one worker. It runs only on the mutants that expect a detection of it"
+    },
+    "names": {
+      "package": "./internal/archive",
+      "run": "^TestQueriesReadTheirPacks$",
+      "env": {},
+      "when": "expected",
+      "what": "queries of a source whose packs have different metric names; the simulations have one name and run no such queries. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -1319,6 +1326,51 @@
       ],
       "expect": {
         "workers": "S-WORK-3"
+      }
+    },
+    {
+      "id": "names-of-first-series",
+      "class": "a condition is left out",
+      "description": "The recorded range of a pack has only the name of its first series.",
+      "file": "internal/catalog/names.go",
+      "edits": [
+        {
+          "find": "r.Min, r.Max = min(r.Min, name), max(r.Max, name)",
+          "replace": "_ = name"
+        }
+      ],
+      "expect": {
+        "names": "S-READ-6"
+      }
+    },
+    {
+      "id": "names-end-excluded",
+      "class": "a bound is off by one",
+      "description": "A pack is left out for the largest name of its range.",
+      "file": "internal/catalog/names.go",
+      "edits": [
+        {
+          "find": "names[i] <= r.Max",
+          "replace": "names[i] < r.Max"
+        }
+      ],
+      "expect": {
+        "names": "S-READ-6"
+      }
+    },
+    {
+      "id": "names-of-known-alternatives",
+      "class": "a condition is left out",
+      "description": "An alternative that does not list its names is ignored.",
+      "file": "internal/catalog/names.go",
+      "edits": [
+        {
+          "find": "\t\t\treturn nil, false\n",
+          "replace": "\t\t\tcontinue\n"
+        }
+      ],
+      "expect": {
+        "names": "S-READ-6"
       }
     }
   ]

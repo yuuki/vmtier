@@ -162,6 +162,8 @@ func (p *Postgres) ReleaseLease(ctx context.Context, lease Lease) error {
 // catalog state and coverage locks.
 func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, coverageStart int64) error {
 	switch version {
+	case 6:
+		// Only the name ranges below are missing.
 	case 5, 4, 3:
 		// Every ledger writer reads the catalog state before the ledger, so
 		// this lock, taken after the state lock, cannot deadlock with one.
@@ -199,6 +201,9 @@ func (p *Postgres) upgradeFrom(ctx context.Context, tx *sql.Tx, version int, cov
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresStreamTotalsUpgrade, p.schema)); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(postgresNameRangeUpgrade, p.schema)); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, streamTotalsBackfillSQL(p.table("coverage"), p.table("windows"), p.table("packs")))
 	return err
@@ -240,7 +245,7 @@ func (p *fencedPostgres) PublishWindow(ctx context.Context, expected uint64, pub
 
 func (p *fencedPostgres) Close() error { return nil }
 
-// UpgradePostgres explicitly upgrades schema 1, 2, 3, 4 or 5 to schema 6. Stop
+// UpgradePostgres explicitly upgrades schema 1 to 6 to schema 7. Stop
 // legacy writers first. The state lock waits for an in-flight publication,
 // then atomically adds ownership metadata (schema 2), the object ledger and
 // the retention columns (schema 3), the ledger's object sizes and the stream

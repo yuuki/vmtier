@@ -1132,7 +1132,7 @@
    "id": "S-READ-2",
    "name": "PlanComplete",
    "class": "safety",
-   "statement": "A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out. When the catalog lacks such a window, the selection is an error.",
+   "statement": "A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out, and every pack of these windows except those that S-READ-6 leaves out. When the catalog lacks such a window, the selection is an error.",
    "formal": [
     {
      "tool": "quint",
@@ -1144,7 +1144,9 @@
     "internal/catalog/sqlite.go:Select",
     "internal/catalog/postgres.go:Select",
     "internal/catalog/coverage.go:checkCoverage",
-    "internal/catalog/repository.go:checkSources"
+    "internal/catalog/repository.go:checkSources",
+    "internal/catalog/repository.go:checkPacks",
+    "internal/catalog/repository.go:leaveOutPacks"
    ],
    "methods": [
     "model-checking",
@@ -1157,19 +1159,20 @@
     "internal/catalog:TestSelectionsOfManySources",
     "internal/cold:TestReaderRefusesMissingWindows",
     "cmd/vmtier:TestVerifyRefusesMissingWindow",
-    "internal/catalog:TestSelectLeavesOutShards"
+    "internal/catalog:TestSelectLeavesOutShards",
+    "internal/catalog:TestSelectLeavesOutPacks"
    ],
    "assumes": [
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards; TestSelectLeavesOutShards checks the exception."
+   "note": "The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards and one object for each window: the part of the statement about packs is not model-checked. TestSelectLeavesOutShards and TestSelectLeavesOutPacks check the exceptions."
   },
   {
    "id": "S-READ-3",
    "name": "SuccessFresh",
    "class": "safety",
-   "statement": "A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out.",
+   "statement": "A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out and the packs that S-READ-6 leaves out.",
    "formal": [
     {
      "tool": "quint",
@@ -1185,13 +1188,14 @@
     "unit-test"
    ],
    "tests": [
-    "internal/archive:TestQueriesReadTheirShards"
+    "internal/archive:TestQueriesReadTheirShards",
+    "internal/archive:TestQueriesReadTheirPacks"
    ],
    "assumes": [
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The model has no shards; TestQueriesReadTheirShards checks the exception."
+   "note": "The model has no shards and one object for each window; TestQueriesReadTheirShards and TestQueriesReadTheirPacks check the exceptions."
   },
   {
    "id": "S-READ-4",
@@ -1250,6 +1254,56 @@
    ],
    "status": "checked",
    "note": "The race of garbage collection against readers. The simulation does not run readers yet (roadmap)."
+  },
+  {
+   "id": "S-READ-6",
+   "name": "LeftOutPackHasNoMatch",
+   "class": "safety",
+   "statement": "A pack that a query does not read has no series that the query matches. The query leaves it out only because the recorded range of the metric names of the pack excludes every name that the alternatives of the query list. The publication digest covers the range, a pack without one is always read, and a query leaves out packs only after it checked the number of packs and the digest of their window.",
+   "formal": [
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "namesOf_bounds"
+    },
+    {
+     "tool": "lean",
+     "spec": "spec/lean/VmtierGroups.lean",
+     "name": "left_out_pack_holds_no_match"
+    }
+   ],
+   "code": [
+    "internal/catalog/names.go:NamesOf",
+    "internal/catalog/names.go:mayHold",
+    "internal/catalog/names.go:queryNames",
+    "internal/catalog/repository.go:leaveOutPacks",
+    "internal/gateway/matcher.go:KnownValues",
+    "internal/archive/pipeline.go:uploadPackReadBack"
+   ],
+   "methods": [
+    "proof",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/catalog:TestNamesOf",
+    "internal/catalog:TestQueryNames",
+    "internal/catalog:TestSelectLeavesOutPacks",
+    "internal/catalog:TestNamesSurviveCopiesAndCompaction",
+    "internal/catalog:TestUpgradeAddsNameRanges",
+    "internal/gateway:TestKnownValues",
+    "internal/gateway:FuzzMatcher",
+    "internal/archive:TestQueriesReadTheirPacks",
+    "internal/archive:TestRecordedNamesMustAgreeWithTheIndex",
+    "internal/archive:TestCompactorEndToEndReadParityAndDeferredDeletion",
+    "internal/archive:TestBackfillAddsSamplesAndKeepsEverythingElse",
+    "cmd/vmtier:TestVerifyComparesRecordedNames"
+   ],
+   "assumes": [
+    "A-CAT-1"
+   ],
+   "status": "checked",
+   "note": "The proof covers the range with its limit on long names, the names of a query with several alternatives, and the decision, for a model that was written by hand after the Go code. It holds for any total order of the names; that the byte order of Go strings is one is a premise. The code finds the name in a sorted list, which the model does not do. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested."
   },
   {
    "id": "S-CACHE-1",

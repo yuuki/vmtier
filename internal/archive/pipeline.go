@@ -383,6 +383,7 @@ func uploadPackReadBack(ctx context.Context, blobs objectstore.BlobStore, hooks 
 		DataKey: prefix + ".pack", IndexKey: prefix + suffix,
 		DataSHA256: pack.Sum(data), IndexSHA256: pack.Sum(indexData),
 		DataBytes: int64(len(data)), IndexBytes: int64(len(indexData)),
+		Names: catalog.NamesOf(idx.Series),
 	}
 	if hooks.recordPending == nil {
 		return ref, nil, nil, errors.New("record pending objects: missing object ledger")

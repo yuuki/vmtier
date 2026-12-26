@@ -279,27 +279,27 @@ A successful query returned the verified content of every window in its plan and
 
 ### S-READ-2 PlanComplete
 
-A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out. When the catalog lacks such a window, the selection is an error.
+A plan holds every window of its range between the start and the coverage end that it reports, except those of shards that S-SHARD-2 leaves out, and every pack of these windows except those that S-READ-6 leaves out. When the catalog lacks such a window, the selection is an error.
 
 - Status: **checked**
 - Formal statement: `PlanComplete` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
-- Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`), `checkSources` (`internal/catalog/repository.go`)
+- Code: `Select` (`internal/catalog/sqlite.go`), `Select` (`internal/catalog/postgres.go`), `checkCoverage` (`internal/catalog/coverage.go`), `checkSources` (`internal/catalog/repository.go`), `checkPacks` (`internal/catalog/repository.go`), `leaveOutPacks` (`internal/catalog/repository.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestSelectionsOfManySources`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`, `TestSelectLeavesOutShards`
+- Tests: `TestSelectRefusesMissingWindows`, `TestSelectRefusesMissingWindowsOfOneStream`, `TestSelectAcceptsCompleteCoverage`, `TestSelectionsOfManySources`, `TestReaderRefusesMissingWindows`, `TestVerifyRefusesMissingWindow`, `TestSelectLeavesOutShards`, `TestSelectLeavesOutPacks`
 - Assumes: A-CAT-1
-- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards; TestSelectLeavesOutShards checks the exception.
+- Note: The coldread_damaged_catalog* configurations remove or shorten a window row outside vmtier while the coverage stays (ADR 0037). The model states the check over whole base windows; the Go tests check the interval arithmetic of the code. The model has no shards and one object for each window: the part of the statement about packs is not model-checked. TestSelectLeavesOutShards and TestSelectLeavesOutPacks check the exceptions.
 
 ### S-READ-3 SuccessFresh
 
-A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out.
+A successful query includes every window of its range that was published when it began and is still published, except those of shards that S-SHARD-2 leaves out and the packs that S-READ-6 leaves out.
 
 - Status: **checked**
 - Formal statement: `SuccessFresh` in [`specs/coldread.qnt`](../specs/coldread.qnt) (quint)
 - Code: `Search` (`internal/cold/reader.go`)
 - Checked by: `model-checking`, `unit-test`
-- Tests: `TestQueriesReadTheirShards`
+- Tests: `TestQueriesReadTheirShards`, `TestQueriesReadTheirPacks`
 - Assumes: A-CAT-1
-- Note: The model has no shards; TestQueriesReadTheirShards checks the exception.
+- Note: The model has no shards and one object for each window; TestQueriesReadTheirShards and TestQueriesReadTheirPacks check the exceptions.
 
 ### S-READ-4 SuccessPlannedFromCatalog
 
@@ -323,6 +323,19 @@ While a query may still read, every object of its plan that no outside fault tou
 - Tests: `TestRetirementTraceCatalogClockJump`, `TestRetiredKeysAgeFromAfterTheCommit`
 - Assumes: A-CLOCK-1, A-CAT-1
 - Note: The race of garbage collection against readers. The simulation does not run readers yet (roadmap).
+
+### S-READ-6 LeftOutPackHasNoMatch
+
+A pack that a query does not read has no series that the query matches. The query leaves it out only because the recorded range of the metric names of the pack excludes every name that the alternatives of the query list. The publication digest covers the range, a pack without one is always read, and a query leaves out packs only after it checked the number of packs and the digest of their window.
+
+- Status: **checked**
+- Formal statement: `namesOf_bounds` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean); `left_out_pack_holds_no_match` in [`spec/lean/VmtierGroups.lean`](../spec/lean/VmtierGroups.lean) (lean)
+- Code: `NamesOf` (`internal/catalog/names.go`), `mayHold` (`internal/catalog/names.go`), `queryNames` (`internal/catalog/names.go`), `leaveOutPacks` (`internal/catalog/repository.go`), `KnownValues` (`internal/gateway/matcher.go`), `uploadPackReadBack` (`internal/archive/pipeline.go`)
+- Checked by: `proof`, `mutation`, `unit-test`
+- Tests: `TestNamesOf`, `TestQueryNames`, `TestSelectLeavesOutPacks`, `TestNamesSurviveCopiesAndCompaction`, `TestUpgradeAddsNameRanges`, `TestKnownValues`, `FuzzMatcher`, `TestQueriesReadTheirPacks`, `TestRecordedNamesMustAgreeWithTheIndex`, `TestCompactorEndToEndReadParityAndDeferredDeletion`, `TestBackfillAddsSamplesAndKeepsEverythingElse`, `TestVerifyComparesRecordedNames`
+- Code mutants that a suite must detect through it: `names-of-first-series` (names), `names-end-excluded` (names), `names-of-known-alternatives` (names)
+- Assumes: A-CAT-1
+- Note: The proof covers the range with its limit on long names, the names of a query with several alternatives, and the decision, for a model that was written by hand after the Go code. It holds for any total order of the names; that the byte order of Go strings is one is a premise. The code finds the name in a sorted list, which the model does not do. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested.
 
 ### S-SHARE-1 SharedReadsIsolated
 

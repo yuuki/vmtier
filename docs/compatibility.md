@@ -228,7 +228,7 @@ compare queries during an upgrade.
 | S3 request budget | A process shares admission across archive/compaction/query/multipart traffic and retries. SQLite assumes a sole client; PostgreSQL divides explicit aggregate limits by the operator-enforced maximum client count. |
 | Old S3 catalog | No automatic compatibility or migration; initialize the independent authority explicitly. |
 
-The service supports SQLite schema 5 or PostgreSQL schema 6, upgraded explicitly
+The service supports SQLite schema 6 or PostgreSQL schema 7, upgraded explicitly
 from earlier schemas with `catalog upgrade`. Both use pack/native format v1 with
 the pinned VM identity. The
 [PostgreSQL importer](postgres-migration.md) copies a stopped SQLite catalog under

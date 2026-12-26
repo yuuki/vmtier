@@ -139,7 +139,9 @@ def snapshot(path):
         state = dict(db.execute('SELECT * FROM catalog_state').fetchone())
         coverage = [dict(row) for row in db.execute('SELECT * FROM coverage ORDER BY tenant,source_id')]
         windows = [dict(row) for row in db.execute('SELECT * FROM windows ORDER BY tenant,source_id,start_ms')]
-        packs = [dict(row) for row in db.execute('SELECT * FROM packs ORDER BY window_id,ordinal')]
+        # The names as PostgreSQL writes bytes in JSON.
+        packs = [{key: '\\x' + value.hex() if isinstance(value, bytes) else value for key, value in dict(row).items()}
+                 for row in db.execute('SELECT * FROM packs ORDER BY window_id,ordinal')]
         return {'state': state, 'coverage': coverage, 'windows': windows, 'packs': packs}
 
 

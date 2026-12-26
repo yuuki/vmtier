@@ -57,12 +57,13 @@ columns, schema 4 the object sizes of the ledger
 ([ADR 0011](adr/0011-object-sizes-in-the-ledger.md)) and the stream totals
 ([ADR 0012](adr/0012-stream-totals.md)), schema 5 the `windows_end` index
 for multi-window compaction and retention
-([ADR 0015](adr/0015-window-compaction.md)), and schema 6 the ledger's
-multipart `upload_id` column ([ADR 0018](adr/0018-s3-multipart-upload.md)).
+([ADR 0015](adr/0015-window-compaction.md)), schema 6 the ledger's
+multipart `upload_id` column ([ADR 0018](adr/0018-s3-multipart-upload.md)), and
+schema 7 the [range of the metric names of each pack](serve.md#packs-that-a-query-reads).
 The schema upgrade
 requires an already compatible VM pin; it does not convert catalogs or packs
 from an older VM pin, such as v1.155.0, to v1.156.0. Stop writers of the older schema before an explicit upgrade,
-which moves schema 1, 2, 3, 4 or 5 to 6 in one transaction:
+which moves schema 1 to 6 to schema 7 in one transaction:
 
 ```sh
 .bin/vmtier catalog upgrade -config postgres.json

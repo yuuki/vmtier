@@ -25,7 +25,7 @@ which does not meet the stated checks is not accepted.
 | Existing | Tool | Covers | Did not cover |
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
-| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group and that a query leaves out only groups without a series that has its known label values (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector; that every series that a query matches has the known values |
+| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group and that a query leaves out only groups and packs without a series that has its known label values (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector; that every series that a query matches has the known values |
 | [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series, the workers of an archive pass | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
@@ -447,7 +447,16 @@ passes with several workers whose exports overlap.
 | `pass-ends-before-its-workers` | RunPass returns when the first of its workers has ended. | `workers_no_drain` | must name S-WORK-4: does |
 | `worker-hides-lease-loss` | A lease that is lost while a window is built counts as a failure of that stream only. | `workers_go_on_without_lease` | must name S-WORK-3: does |
 
-All 73 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the metric names of packs. Another suite archives a source whose packs
+have different names and runs queries that leave out some of them.
+
+| Mutant | Defect | Model variant | Test of the names |
+| --- | --- | --- | --- |
+| `names-of-first-series` | The recorded range of a pack has only the name of its first series. | none | must name S-READ-6: does |
+| `names-end-excluded` | A pack is left out for the largest name of its range. | none | must name S-READ-6: does |
+| `names-of-known-alternatives` | An alternative that does not list its names is ignored. | none | must name S-READ-6: does |
+
+All 76 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

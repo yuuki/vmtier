@@ -127,7 +127,7 @@ func verifyCatalogPack(ctx context.Context, blobs objectstore.BlobStore, window 
 	if err != nil {
 		return err
 	}
-	if idx.Tenant.String() != window.Tenant || idx.Start != window.Start || idx.End != window.End || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 {
+	if idx.Tenant.String() != window.Tenant || idx.Start != window.Start || idx.End != window.End || idx.Size != ref.DataBytes || idx.SHA256 != ref.DataSHA256 || !ref.Names.Agree(idx.Series) {
 		return errors.New("index disagrees with catalog descriptor")
 	}
 	return verifyPackData(ctx, blobs, ref.DataKey, idx)

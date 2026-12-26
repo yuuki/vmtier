@@ -1,5 +1,5 @@
 {
- "description": "The verdict of the TLA+ trace validation (scripts/specular.py mutants) on the run that a simulation suite keeps as its failure, for every deliberate defect of specs/mutants.json. 'rejected' and 'violation': the search rejects the run or finds a broken property. 'accepted': the failing run is a behavior of the TLA+ model, so this check cannot see the defect; the suite that kept the run detects it. 'no run kept': the simulation passes, because its windows have one series and are never split, and it has no shards and one worker; the suites 'groups', 'shards' and 'workers' detect the defect. See docs/specular.md.",
+ "description": "The verdict of the TLA+ trace validation (scripts/specular.py mutants) on the run that a simulation suite keeps as its failure, for every deliberate defect of specs/mutants.json. 'rejected' and 'violation': the search rejects the run or finds a broken property. 'accepted': the failing run is a behavior of the TLA+ model, so this check cannot see the defect; the suite that kept the run detects it. 'no run kept': the simulation passes, because its windows have one series and are never split, and it has no shards and one worker; the suites 'groups', 'shards', 'names' and 'workers' detect the defect. See docs/specular.md.",
  "verdicts": {
   "backfill-changes-bounds": {
    "suite": "dst",
@@ -165,6 +165,18 @@
    "suite": "mbt",
    "verdict": "accepted",
    "detail": "canonical"
+  },
+  "names-end-excluded": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "names-of-first-series": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "names-of-known-alternatives": {
+   "suite": "dst",
+   "verdict": "no run kept"
   },
   "no-generation-check": {
    "suite": "mbt",

@@ -351,7 +351,7 @@ func TestPostgresUpgradeAddsObjectLedger(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE pending_objects; DROP INDEX windows_start; DROP INDEX windows_end; ALTER TABLE catalog_state DROP COLUMN retired_windows; ALTER TABLE coverage DROP COLUMN start_ms; ALTER TABLE coverage DROP COLUMN committed_packs; ALTER TABLE coverage DROP COLUMN committed_data_bytes; ALTER TABLE coverage DROP COLUMN committed_index_bytes; UPDATE catalog_state SET schema_version=2`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP TABLE pending_objects; DROP INDEX windows_start; DROP INDEX windows_end; ALTER TABLE catalog_state DROP COLUMN retired_windows; ALTER TABLE coverage DROP COLUMN start_ms; ALTER TABLE coverage DROP COLUMN committed_packs; ALTER TABLE coverage DROP COLUMN committed_data_bytes; ALTER TABLE coverage DROP COLUMN committed_index_bytes; ALTER TABLE packs DROP COLUMN max_name; ALTER TABLE packs DROP COLUMN min_name; UPDATE catalog_state SET schema_version=2`); err != nil {
 		t.Fatal(err)
 	}
 	if old, err := OpenPostgres(ctx, dsn, "test"); err == nil {
@@ -452,7 +452,7 @@ func TestSQLiteUpgradeAddsObjectLedger(t *testing.T) {
 }
 
 // sqliteDowngrade turns a current catalog into the schema 1 shape.
-const sqliteDowngrade = `DROP TABLE pending_objects; DROP INDEX windows_start; DROP INDEX windows_end; ALTER TABLE catalog_state DROP COLUMN retired_windows; ALTER TABLE coverage DROP COLUMN start_ms; ALTER TABLE coverage DROP COLUMN committed_packs; ALTER TABLE coverage DROP COLUMN committed_data_bytes; ALTER TABLE coverage DROP COLUMN committed_index_bytes; UPDATE catalog_state SET schema_version=1`
+const sqliteDowngrade = `DROP TABLE pending_objects; DROP INDEX windows_start; DROP INDEX windows_end; ALTER TABLE catalog_state DROP COLUMN retired_windows; ALTER TABLE coverage DROP COLUMN start_ms; ALTER TABLE coverage DROP COLUMN committed_packs; ALTER TABLE coverage DROP COLUMN committed_data_bytes; ALTER TABLE coverage DROP COLUMN committed_index_bytes; ALTER TABLE packs DROP COLUMN max_name; ALTER TABLE packs DROP COLUMN min_name; UPDATE catalog_state SET schema_version=1`
 
 // downgradeSQLite closes s and turns its file into the schema 1 shape.
 func downgradeSQLite(t *testing.T, s *SQLite) {
@@ -527,7 +527,7 @@ func TestSQLiteRestoreKeepsLedgerAndUpgradesSchema1Backups(t *testing.T) {
 
 // writeReleasedBackup writes a backup of a catalog of an earlier schema as
 // the release of that schema did: a database image and metadata of version 1
-// for schema 1, of version 2 for schema 2.
+// for schema 1, of version 2 for later ones.
 func writeReleasedBackup(t *testing.T, stateDir, backupDir, id string, schema int) {
 	t.Helper()
 	ctx := context.Background()
