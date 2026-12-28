@@ -1312,6 +1312,64 @@
    "note": "The proof covers the range with its limit on long names, the names of a query with several alternatives, and the decision, for a model that was written by hand after the Go code. It holds for any total order of the names; that the byte order of Go strings is one is a premise. The code finds the name in a sorted list, which the model does not do. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested."
   },
   {
+   "id": "S-READ-7",
+   "name": "WorkAheadKeepsTheOutcome",
+   "class": "safety",
+   "statement": "A query that reads its next packs ahead ends exactly as one that takes one pack after another: with the same blocks in the same order, the same refusal for its limit, or the error of the same pack. Its charges never exceed its limit, and the blocks and ranges of later packs leave the current range the room for its gaps.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/readahead.qnt",
+     "name": "SameOutcome"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/readahead.qnt",
+     "name": "ChargesMatch"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/readahead.qnt",
+     "name": "ChargesWithinLimit"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/readahead.qnt",
+     "name": "GapRoomKept"
+    }
+   ],
+   "code": [
+    "internal/cold/ahead.go:workAhead",
+    "internal/cold/ahead.go:selectAhead",
+    "internal/cold/ahead.go:takeArrived",
+    "internal/cold/ahead.go:startRanges",
+    "internal/cold/ahead.go:releasePack",
+    "internal/cold/ahead.go:abandonAhead",
+    "internal/cold/ahead.go:exceeds",
+    "internal/cold/reader.go:readPack",
+    "internal/cold/reader.go:selectPack",
+    "internal/cold/reader.go:nextGroup"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/cold:TestWorkAheadKeepsTheOutcome",
+    "internal/cold:TestLaterFailureWaitsForItsTurn",
+    "internal/cold:TestWorkAheadLeavesRoomForGaps",
+    "internal/cold:TestBlocksAreReadAhead",
+    "internal/cold:TestFullRequestQueueDoesNotFailBlocksAhead",
+    "internal/cold:TestReadsAheadYieldToTheirQuery"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The model has three packs with one range each and limits of a few units. The order of the blocks, packs with several ranges and the real sizes are tested, with random limits and damaged objects against a reader without work ahead. A deadline is outside the property: work ahead changes when a query ends. The number of selected blocks and the estimate of the request budget are not modeled."
+  },
+  {
    "id": "S-CACHE-1",
    "name": "CacheVerified",
    "class": "invariant",
@@ -1463,7 +1521,7 @@
    ],
    "code": [
     "internal/cold/cache.go:sharedRead",
-    "internal/cold/ahead.go:startAhead"
+    "internal/cold/ahead.go:tryFlight"
    ],
    "methods": [
     "model-checking",
@@ -1527,6 +1585,7 @@
     }
    ],
    "code": [
+    "internal/cold/ahead.go:tryFlight",
     "internal/cold/ahead.go:startAhead",
     "internal/cold/ahead.go:readsAhead"
    ],
@@ -1538,6 +1597,8 @@
    "tests": [
     "internal/cold:TestReadsAheadLeaveSharedReads",
     "internal/cold:TestIndexesAreReadAhead",
+    "internal/cold:TestBlocksAreReadAhead",
+    "internal/cold:TestFullRequestQueueDoesNotFailBlocksAhead",
     "internal/cold:TestFailedQueryAbandonsReadsAhead",
     "internal/cold:TestFullRequestQueueDoesNotFailReadsAhead",
     "internal/cold:TestReadsAheadWithTheS3Budget",

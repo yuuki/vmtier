@@ -337,13 +337,26 @@ A pack that a query does not read has no series that the query matches. The quer
 - Assumes: A-CAT-1
 - Note: The proof covers the range with its limit on long names, the names of a query with several alternatives, and the decision, for a model that was written by hand after the Go code. It holds for any total order of the names; that the byte order of Go strings is one is a premise. The code finds the name in a sorted list, which the model does not do. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested.
 
+### S-READ-7 WorkAheadKeepsTheOutcome
+
+A query that reads its next packs ahead ends exactly as one that takes one pack after another: with the same blocks in the same order, the same refusal for its limit, or the error of the same pack. Its charges never exceed its limit, and the blocks and ranges of later packs leave the current range the room for its gaps.
+
+- Status: **checked**
+- Formal statement: `SameOutcome` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `ChargesMatch` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `ChargesWithinLimit` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `GapRoomKept` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint)
+- Code: `workAhead` (`internal/cold/ahead.go`), `selectAhead` (`internal/cold/ahead.go`), `takeArrived` (`internal/cold/ahead.go`), `startRanges` (`internal/cold/ahead.go`), `releasePack` (`internal/cold/ahead.go`), `abandonAhead` (`internal/cold/ahead.go`), `exceeds` (`internal/cold/ahead.go`), `readPack` (`internal/cold/reader.go`), `selectPack` (`internal/cold/reader.go`), `nextGroup` (`internal/cold/reader.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestWorkAheadKeepsTheOutcome`, `TestLaterFailureWaitsForItsTurn`, `TestWorkAheadLeavesRoomForGaps`, `TestBlocksAreReadAhead`, `TestFullRequestQueueDoesNotFailBlocksAhead`, `TestReadsAheadYieldToTheirQuery`
+- Code mutants that a suite must detect through it: `work-ahead-is-not-given-up` (ahead), `work-ahead-takes-gap-room` (ahead), `later-failure-ends-query` (ahead)
+- Assumes: A-GO-1
+- Note: The model has three packs with one range each and limits of a few units. The order of the blocks, packs with several ranges and the real sizes are tested, with random limits and damaged objects against a reader without work ahead. A deadline is outside the property: work ahead changes when a query ends. The number of selected blocks and the estimate of the request budget are not modeled.
+
 ### S-SHARE-1 SharedReadsIsolated
 
 One caller's timeout or cancellation never fails another caller's read, and a caller whose context ended starts no backend read.
 
 - Status: **checked**
 - Formal statement: `LiveWaitersNotCanceled` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint); `NoSpuriousCancellation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint); `NoReadForCanceledCaller` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `sharedRead` (`internal/cold/cache.go`), `startAhead` (`internal/cold/ahead.go`)
+- Code: `sharedRead` (`internal/cold/cache.go`), `tryFlight` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
 - Tests: `TestSharedReadTraceAbandonedFlightIsNotJoined`, `TestSharedReadTraceCanceledWaiterStartsNoRead`, `TestReadAheadStartsOnlyWhatItMay`
 - Code mutants that a suite must detect through it: `read-ahead-joins-canceled-read` (reads)
@@ -355,9 +368,9 @@ Reads ahead never take the shared reads that other calls need: a call that waits
 
 - Status: **checked**
 - Formal statement: `AheadLeavesRoom` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `startAhead` (`internal/cold/ahead.go`), `readsAhead` (`internal/cold/ahead.go`)
+- Code: `tryFlight` (`internal/cold/ahead.go`), `startAhead` (`internal/cold/ahead.go`), `readsAhead` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestReadsAheadLeaveSharedReads`, `TestIndexesAreReadAhead`, `TestFailedQueryAbandonsReadsAhead`, `TestFullRequestQueueDoesNotFailReadsAhead`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
+- Tests: `TestReadsAheadLeaveSharedReads`, `TestIndexesAreReadAhead`, `TestBlocksAreReadAhead`, `TestFullRequestQueueDoesNotFailBlocksAhead`, `TestFailedQueryAbandonsReadsAhead`, `TestFullRequestQueueDoesNotFailReadsAhead`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
 - Code mutants that a suite must detect through it: `reads-ahead-use-every-slot` (reads)
 - Assumes: A-GO-1
 - Note: The model has two flights, of which reads ahead may use one, and counts abandoned reads until their backend unwinds. The limits by the requests in flight and the queue of the budget and by the jobs of the disk cache are tested, not modeled.

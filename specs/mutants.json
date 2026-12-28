@@ -74,6 +74,13 @@
       "when": "expected",
       "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
     },
+    "ahead": {
+      "package": "./internal/cold",
+      "run": "^(TestWorkAheadKeepsTheOutcome|TestLaterFailureWaitsForItsTurn|TestWorkAheadLeavesRoomForGaps)$",
+      "env": {},
+      "when": "expected",
+      "what": "queries that read the blocks of their next packs ahead, compared with queries that take one pack after another, for random limits and damaged objects; the simulations compare no such queries. It runs only on the mutants that expect a detection of it"
+    },
     "budget": {
       "package": "./internal/objectstore",
       "run": "^TestEarliestRequestIsALowerBound$",
@@ -1461,6 +1468,54 @@
       ],
       "expect": {
         "reads": "S-BUD-3"
+      }
+    },
+    {
+      "id": "work-ahead-is-not-given-up",
+      "class": "a step is left out",
+      "description": "A query is refused for its limit while its work ahead uses it.",
+      "file": "internal/cold/ahead.go",
+      "model": "readahead_no_yield",
+      "edits": [
+        {
+          "find": "\ts.abandonAhead()\n\ts.aheadLimit = 0\n",
+          "replace": ""
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "work-ahead-takes-gap-room",
+      "class": "a bound is missing",
+      "description": "A later pack is selected ahead without room for the gaps of a range.",
+      "file": "internal/cold/ahead.go",
+      "model": "readahead_takes_gap_room",
+      "edits": [
+        {
+          "find": "s.limit-maxCombinedRangeBytes-s.work.used()",
+          "replace": "s.limit-s.work.used()"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "later-failure-ends-query",
+      "class": "a step is out of order",
+      "description": "A query reports the failure of a later pack at once.",
+      "file": "internal/cold/reader.go",
+      "model": "readahead_fail_at_once",
+      "edits": [
+        {
+          "find": "\t\tgroup, raw, gaps, err := s.nextGroup(ctx, key, p)\n",
+          "replace": "\t\tfor _, later := range s.packs {\n\t\t\tif later.err != nil {\n\t\t\t\treturn nil, later.err\n\t\t\t}\n\t\t}\n\t\tgroup, raw, gaps, err := s.nextGroup(ctx, key, p)\n"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
       }
     }
   ]

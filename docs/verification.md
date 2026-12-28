@@ -468,7 +468,16 @@ the estimate with the admissions of the budget (`budget`).
 | `estimate-one-interval-more` | The estimate waits one pacing interval before the first request too. | `s3budget_estimate_one_more` | `budget` must name S-BUD-3: does |
 | `estimate-adds-up-held-gaps` | The estimate of the requests takes the gaps of all ranges from the room of one range. | none | `reads` must name S-BUD-3: does |
 
-All 81 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the work ahead of a query. A suite compares queries that read the blocks of
+their next packs ahead with queries that take one pack after another (`ahead`).
+
+| Mutant | Defect | Model variant | Test |
+| --- | --- | --- | --- |
+| `work-ahead-is-not-given-up` | A query is refused for its limit while its work ahead uses it. | `readahead_no_yield` | `ahead` must name S-READ-7: does |
+| `work-ahead-takes-gap-room` | A later pack is selected ahead without room for the gaps of a range. | `readahead_takes_gap_room` | `ahead` must name S-READ-7: does |
+| `later-failure-ends-query` | A query reports the failure of a later pack at once. | `readahead_fail_at_once` | `ahead` must name S-READ-7: does |
+
+All 84 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
