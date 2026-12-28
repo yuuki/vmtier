@@ -274,12 +274,13 @@ reads only the packs that can have one of its names.
   have no range, so every query reads them, until [compaction](#window-compaction) or a
   backfill replaces them. So does a pack with a metric name above 256 bytes.
 
-While a query uses one pack, it reads the indexes of the next ones ahead: up to 8 reads of
-all queries at a time, at most half of `store.max_concurrent_requests` and of
+While a query uses one pack, it reads the indexes and the selected blocks of the next ones
+ahead: up to 8 reads of all queries at a time, at most half of `store.max_concurrent_requests` and of
 `store.max_queued_requests`, and with a [persistent index cache](#persistent-index-cache)
 at most `max_io` less `max_fills`. These limits, and the one below, use the share of one
 process: the configured budget divided by `service.max_replicas`. The limit includes the pack
-in use, so a process needs a share of at least 4 requests in flight to read ahead.
+in use, so a process needs a share of at least 4 requests in flight to read ahead. Blocks are
+read ahead only while 8 MiB of `max_query_bytes` remain for the query.
 
 A query that needs more object requests than `store.requests_per_second` admits before its
 deadline is refused at once with the reason `request_budget`. With the default of 80 requests

@@ -505,8 +505,37 @@ Without a change, a query reads the index of every pack in its range.
     (`s3budget_estimate` in `specs/s3budget.qnt`). So a query that is not refused can
     still time out, and one that is refused could finish only if another query read the
     same objects for it.
-- Blocks are still read one pack after another. A query that reads blocks of every pack
-  gains less: 5.3 s instead of 10.2 s at 50 ms in the measurement above.
+- **Blocks of the next packs are read ahead too** (implemented, [#175](https://github.com/yuuki/vmtier/issues/175)).
+  With only the indexes ahead, a query that reads blocks of every pack still waited for
+  one block range after another.
+  - While a query waits for the blocks of one pack, it selects the blocks of the next
+    packs whose indexes have arrived, and starts to read their ranges. It does so in the
+    order of the packs, and takes the results in that order.
+  - Such a query ends exactly as one that takes one pack after another, except for its
+    deadline, which it meets more often: with the same blocks, the same refusal, or the
+    error of the same pack. A failure of a later pack is reported in the turn of that
+    pack. A later pack that does not fit into the limit waits for its turn, and a query
+    that needs the room gives up all its work ahead. The model is
+    `specs/readahead.qnt`; its pack has one range.
+  - A later pack is selected only if 4 MiB of `max_query_bytes` remain, and a range is
+    started ahead only if 8 MiB remain. So the current range has the room for its gaps, and
+    needs no more requests. A query whose limit is nearly used reads one pack after
+    another, as before.
+  - The ranges share the limits of the indexes above, so all queries together still read
+    at most 8 objects ahead.
+  - The parsed indexes of several packs can be held at a time. Each is charged until the
+    query has read the blocks of its pack.
+  - Measured with the server and the budget above, 100 packs with one block each, and no
+    cache, so 200 requests, of which the rate alone allows the last after 2.5 s:
+
+    | Latency | Only indexes ahead | Blocks ahead too |
+    | ---: | ---: | ---: |
+    | 20 ms | 3.0 s | 2.6 s |
+    | 50 ms | 5.9 s | 3.2 s |
+    | 100 ms | 10.9 s | 5.6 s |
+
+    At 100 ms the 8 requests in flight are the limit, not the rate. The latency of real S3
+    and the effect on a process with several queries were not measured.
 
 ### 7. Use long windows, with smaller blocks
 

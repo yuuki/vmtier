@@ -25,15 +25,16 @@ cache hits and misses:
 
 | Component | Charge and lifetime |
 | --- | --- |
-| Encoded indexes and selected payload | Cumulative byte lengths over the complete query, including indexes of packs whose labels do not match. An index that is read ahead is charged when its read starts. If the query then needs the bytes, it gives up its reads ahead before it fails. A query whose indexes alone exceed the limit fails before the first read |
-| Gaps between selected blocks | The bytes that the current range reads between selected blocks, at most 256 KiB for each gap. They are charged only while the range is held, and all gaps of a query together are at most `max_query_bytes`. Without room the query reads the blocks with more requests, and does not fail |
-| Parsed index | Current directory only: 256-byte base, 128 bytes per series slice capacity, native-name capacity, 128-byte map base plus 96 bytes per label and label strings, 128 bytes per block slice capacity plus checksum strings |
+| Encoded indexes and selected payload | Cumulative byte lengths over the complete query, including indexes of packs whose labels do not match. An index that is read ahead is charged when its read starts. The payload of a later pack is charged when its blocks are selected ahead. If the query then needs the bytes, it gives up its work ahead before it fails. A query whose indexes alone exceed the limit fails before the first read |
+| Gaps between selected blocks | The bytes that the current range reads between selected blocks, at most 256 KiB for each gap, and those of the ranges that are read ahead. They are charged only while the range is held, and all gaps of a query together are at most `max_query_bytes`. Without room the query reads the blocks with more requests, and does not fail |
+| Parsed index | Only the directories of the current pack and of the next packs whose blocks the query already selected: 256-byte base, 128 bytes per series slice capacity, native-name capacity, 128-byte map base plus 96 bytes per label and label strings, 128 bytes per block slice capacity plus checksum strings |
 | Decoded samples | 32 bytes per selected physical row, before clipping/deduplication; this allows for portable timestamp/value arrays and retained VM timestamp/value arrays |
 | Result/selection bookkeeping | Twice the native-name length plus 512 bytes per selected block, including every repeated name across blocks |
 
 The limit applies to cumulative read, sample and result charges **plus the
-current parsed directory**. The parsed-directory charge is released between
-packs. An unrelated directory from an earlier hour is not counted as retained
+parsed directories that the query holds**: the current one, and those of the next
+packs, fewer than 8, whose blocks are read ahead. The charge of a directory is
+released when the query has read the blocks of its pack. An unrelated directory from an earlier hour is not counted as retained
 memory when reading the next hour. Cumulative index I/O still bounds 24-hour
 selectors even if they select only one series.
 

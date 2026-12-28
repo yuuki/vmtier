@@ -7,6 +7,7 @@ import (
 
 	"github.com/yuuki/vmtier/internal/cold/indexdisk"
 	"github.com/yuuki/vmtier/internal/objectstore"
+	"github.com/yuuki/vmtier/internal/pack"
 	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
@@ -42,12 +43,115 @@ func (r *Reader) readsAhead() int {
 	return limit
 }
 
+// packWork is what a query holds of a pack whose index it has.
+type packWork struct {
+	// data is the index until the query selected from it. Its size is charged as read
+	// ahead until then.
+	data []byte
+	// err is the failure of the pack, which the query reports in the turn of the pack.
+	err error
+	// late is set if the pack did not fit into the limit ahead of its turn.
+	late bool
+
+	// idx is the selection, with the blocks in the order of their offsets, and charged
+	// what they cost.
+	idx     *pack.Index
+	blocks  []selectedBlock
+	charged queryWork
+	// next is the first block without a read, and ranges are the reads of the blocks
+	// before it that the query did not use yet.
+	next   int
+	ranges []blockRange
+}
+
+// blockRange is a range that a query started to read before it waits for it, or a
+// cached block, which has its bytes and no flight.
+type blockRange struct {
+	group  []selectedBlock
+	raw    []byte
+	flight *sharedRead
+	gaps   int64
+}
+
+// workAhead starts reads whose results the query will need, in the order in which it
+// needs them: the blocks of the current pack, those of the next packs whose indexes
+// have arrived, and further indexes. It never waits, and changes neither the result
+// nor the error of the query (specs/readahead.qnt).
+func (s *packSearch) workAhead(ctx context.Context) {
+	if s.aheadLimit <= 0 {
+		return
+	}
+	more := s.current == nil || s.startRanges(ctx, s.selected[s.turn].Ref.DataKey, s.current)
+	for i := s.turn + 1; more && s.current != nil && i < min(len(s.selected), s.turn+s.aheadLimit); i++ {
+		if !s.selectAhead(ctx, i) {
+			break
+		}
+		more = s.startRanges(ctx, s.selected[i].Ref.DataKey, s.packs[i])
+	}
+	s.readAhead(ctx, s.turn)
+}
+
+// workWhileWaiting returns when a read that the query waits for has ended, or its
+// context. Until then it works ahead whenever another of its reads ends.
+func (s *packSearch) workWhileWaiting(ctx context.Context, flight *sharedRead) {
+	for {
+		other := s.unfinished()
+		if other == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-flight.done:
+			return
+		case <-other.done:
+			s.workAhead(ctx)
+		}
+	}
+}
+
+// unfinished returns the first read ahead that did not end yet, or nil.
+func (s *packSearch) unfinished() *sharedRead {
+	running := func(flight *sharedRead) bool {
+		if flight == nil {
+			return false
+		}
+		select {
+		case <-flight.done:
+			return false
+		default:
+			return true
+		}
+	}
+	for i := s.turn; i < min(len(s.selected), s.turn+s.aheadLimit); i++ {
+		if read := s.ahead[i]; read != nil && running(read.flight) {
+			return read.flight
+		}
+		p := s.packs[i]
+		if i == s.turn {
+			p = s.current
+		}
+		if p == nil {
+			continue
+		}
+		for _, started := range p.ranges {
+			if running(started.flight) {
+				return started.flight
+			}
+		}
+	}
+	return nil
+}
+
 // readAhead starts to read the indexes of the pack whose turn it is and of the next
 // packs, in their order. It charges their bytes, and stops at the first that does
 // not fit.
 func (s *packSearch) readAhead(ctx context.Context, turn int) {
 	for s.aheadEnd = max(s.aheadEnd, turn); s.aheadEnd < min(len(s.selected), turn+s.aheadLimit); s.aheadEnd++ {
 		size := s.selected[s.aheadEnd].Ref.IndexBytes
+		if s.packs[s.aheadEnd] != nil {
+			continue
+		}
 		if size > s.limit-s.work.used() {
 			return
 		}
@@ -62,44 +166,151 @@ func (s *packSearch) readAhead(ctx context.Context, turn int) {
 	}
 }
 
-// startAhead joins the read of an index or starts one. It never waits, and never
-// takes a shared read that another query could need: it reports false if it can do
-// neither now, and returns no read if the index is cached.
+// startAhead joins the read of an index or starts one, as tryFlight does. It returns
+// no read if the index is cached.
 func (r *Reader) startAhead(ctx context.Context, entry selectedPack, diskBudget time.Duration, limit int) (*aheadRead, bool) {
-	ck := r.indexCacheKey(entry)
+	ck, ref := r.indexCacheKey(entry), entry.Ref
 	read := &aheadRead{granted: diskBudget, remaining: diskBudget}
 	var budget *time.Duration
 	if r.Disk != nil {
 		budget = &read.remaining
 	}
+	var ok bool
+	read.flight, read.leave, ok = r.tryFlight(ctx, ck, budget, limit, r.objectRead(ck, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey))
+	if read.flight == nil {
+		return nil, ok
+	}
+	r.CacheMisses.Add(1)
+	return read, true
+}
+
+// tryFlight joins a shared read or starts one. It never waits, and never takes a
+// shared read that another query could need: it reports false if it can do neither
+// now, and returns no flight if the bytes are cached.
+func (r *Reader) tryFlight(ctx context.Context, ck string, budget *time.Duration, limit int, read flightFunc) (*sharedRead, func(), bool) {
 	r.cache.mu.Lock()
 	defer r.cache.mu.Unlock()
 	if r.cache.entries[ck] != nil {
-		return nil, true
+		return nil, nil, true
 	}
 	flight := r.cache.flights[ck]
+	var leave func()
 	switch {
 	case ctx.Err() != nil:
-		return nil, false
+		return nil, nil, false
 	case flight != nil && flight.waiters == 0:
-		return nil, false
+		return nil, nil, false
 	case flight != nil:
 		if budget != nil {
-			read.leave = flight.disk.Join(ctx, budget)
+			leave = flight.disk.Join(ctx, budget)
 		}
 	case len(r.cache.flights) >= limit:
-		return nil, false
+		return nil, nil, false
 	default:
 		var err error
-		ref := entry.Ref
-		if flight, read.leave, err = r.startFlightLocked(ctx, ck, budget, r.objectRead(ck, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey)); err != nil {
-			return nil, false
+		if flight, leave, err = r.startFlightLocked(ctx, ck, budget, read); err != nil {
+			return nil, nil, false
 		}
 	}
 	flight.waiters++
-	read.flight = flight
-	r.CacheMisses.Add(1)
-	return read, true
+	return flight, leave, true
+}
+
+// selectAhead selects the blocks of a later pack if its index has arrived. It reports
+// false if the pack must wait, which also holds for all packs after it.
+func (s *packSearch) selectAhead(ctx context.Context, turn int) bool {
+	p := s.packs[turn]
+	if p == nil {
+		if p = s.takeArrived(ctx, turn); p == nil {
+			return false
+		}
+		s.packs[turn] = p
+	}
+	if p.idx != nil {
+		return true
+	}
+	if p.err != nil || p.late {
+		return false
+	}
+	before := s.work
+	s.work.ahead -= s.selected[turn].Ref.IndexBytes
+	s.tentative = true
+	err := s.selectPack(ctx, turn, p)
+	s.tentative = false
+	if err == nil {
+		return true
+	}
+	// The query reports a failure in the turn of this pack, because one before it can
+	// fail first. A refusal is decided again then: without the work ahead of other
+	// packs the query may have enough room.
+	before.peak, before.indexPeak = s.work.peak, s.work.indexPeak
+	s.work, p.charged = before, queryWork{}
+	if querylimit.Reason(err) != "" {
+		p.late = true
+	} else {
+		p.err = err
+	}
+	return false
+}
+
+// takeArrived returns the index of a later pack, or its error, if the query need not
+// wait for it. Its bytes stay charged as read ahead.
+func (s *packSearch) takeArrived(ctx context.Context, turn int) *packWork {
+	size := s.selected[turn].Ref.IndexBytes
+	if read := s.ahead[turn]; read != nil {
+		select {
+		case <-read.flight.done:
+		default:
+			return nil
+		}
+		data, taken, err := s.takeAhead(ctx, turn)
+		if !taken {
+			return nil
+		}
+		s.work.ahead += size
+		return &packWork{data: data, err: err}
+	}
+	if size > s.limit-s.work.used() {
+		return nil
+	}
+	data, hit := s.r.cacheGet(s.r.indexCacheKey(s.selected[turn]))
+	if !hit {
+		return nil
+	}
+	s.r.CacheHits.Add(1)
+	s.work.ahead += size
+	return &packWork{data: data}
+}
+
+// startRanges starts to read the blocks of a selected pack, and reports whether it
+// started all of them. It leaves the room that ranges need for their gaps: a range
+// that is started ahead is the one that the query would read in its turn, and the
+// blocks that the query waits for need no more requests than without work ahead.
+func (s *packSearch) startRanges(ctx context.Context, key string, p *packWork) bool {
+	r := s.r
+	for p.next < len(p.blocks) {
+		b := p.blocks[p.next].ref
+		if raw, hit := r.cacheGet(blockCacheKey(key, b)); hit {
+			r.CacheHits.Add(1)
+			p.ranges = append(p.ranges, blockRange{group: p.blocks[p.next : p.next+1], raw: raw})
+			p.next++
+			continue
+		}
+		if s.limit-s.work.used() < 2*maxCombinedRangeBytes || r.CacheStats().Inflight >= s.aheadLimit {
+			return false
+		}
+		last, length, gaps := r.combinedRange(key, p.blocks, p.next, s.gapRoom())
+		group := p.blocks[p.next:last]
+		flight, _, ok := r.tryFlight(ctx, rangeCacheKey(key, group, length), nil, s.aheadLimit, r.rangeRead(key, group, b.Offset, length))
+		if !ok || flight == nil {
+			return false
+		}
+		r.CacheMisses.Add(uint64(len(group)))
+		s.chargeGaps(gaps)
+		p.ranges = append(p.ranges, blockRange{group: group, flight: flight, gaps: gaps})
+		p.next = last
+	}
+	return true
 }
 
 // takeAhead waits for the read ahead of a pack, or reports false if there is none.
@@ -134,7 +345,8 @@ func (s *packSearch) chargeDisk(wait time.Duration, end time.Time) {
 	}
 }
 
-// abandonAhead gives up the reads that the query did not take.
+// abandonAhead gives up the work for the packs after the current one, and returns what
+// it charged.
 func (s *packSearch) abandonAhead() {
 	for turn, read := range s.ahead {
 		s.r.releaseFlight(read.flight, read.leave)
@@ -142,11 +354,45 @@ func (s *packSearch) abandonAhead() {
 		s.aheadEnd = min(s.aheadEnd, turn)
 		delete(s.ahead, turn)
 	}
+	for turn, p := range s.packs {
+		if p.idx == nil {
+			s.work.ahead -= s.selected[turn].Ref.IndexBytes
+		} else {
+			s.work.read -= p.charged.read
+			s.work.decoded -= p.charged.decoded
+			s.work.result -= p.charged.result
+			s.pending -= len(p.blocks)
+		}
+		s.releasePack(p)
+		s.aheadEnd = min(s.aheadEnd, turn)
+		delete(s.packs, turn)
+	}
+	// The query may need the indexes that it gave up again.
+	s.indexRequests = len(s.selected)
 }
 
-// exceeds reports whether the query cannot charge more bytes. It gives up its reads
-// ahead first, so they never make a query fail, and starts no more of them.
+// releasePack gives up the reads of a pack that the query did not use, and returns
+// what the query charges only while it holds the pack.
+func (s *packSearch) releasePack(p *packWork) {
+	for _, started := range p.ranges {
+		if started.flight != nil {
+			s.r.releaseFlight(started.flight, nil)
+		}
+		s.work.gaps -= started.gaps
+	}
+	p.ranges = nil
+	s.work.index -= p.charged.index
+	p.charged.index = 0
+}
+
+// exceeds reports whether the query cannot charge more bytes. It gives up its work
+// ahead first, so that never makes a query fail, and starts no more of it. While the
+// query selects from a later pack it gives up nothing, and leaves the room for the
+// gaps of one range.
 func (s *packSearch) exceeds(more int64) bool {
+	if s.tentative {
+		return more > s.limit-maxCombinedRangeBytes-s.work.used()
+	}
 	if more <= s.limit-s.work.used() {
 		return false
 	}
@@ -198,7 +444,7 @@ func (s *packSearch) checkRequests(ctx context.Context, turn int, key string, bl
 func (s *packSearch) missingIndexes(turn int) (n int) {
 	r := s.r
 	for i := turn; i < len(s.selected); i++ {
-		if s.ahead[i] != nil {
+		if s.ahead[i] != nil || s.packs[i] != nil {
 			continue
 		}
 		entry := s.selected[i]
