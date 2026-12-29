@@ -280,7 +280,8 @@ ahead: up to 8 reads of all queries at a time, at most half of `store.max_concur
 at most `max_io` less `max_fills`. These limits, and the one below, use the share of one
 process: the configured budget divided by `service.max_replicas`. The limit includes the pack
 in use, so a process needs a share of at least 4 requests in flight to read ahead. Blocks are
-read ahead only while 8 MiB of `max_query_bytes` remain for the query.
+read ahead only while 8 MiB of `max_query_bytes` remain for the query. The queries that run
+at the same time divide the reads ahead, and each may have at least one.
 
 A query that needs more object requests than `store.requests_per_second` admits before its
 deadline is refused at once with the reason `request_budget`. With the default of 80 requests
@@ -641,7 +642,7 @@ results.
 | Allocation | Accounting and lifetime |
 | --- | --- |
 | Downloaded index/payload bytes and physical decoded timestamp/value pairs | Charged to the reader's per-query allowance, including cache hits and rows before clipping. A [normalized window](archive-packs.md#normalized-windows) holds no row outside its interval and no replica copy, so its physical rows are its samples |
-| Parsed index and validation scratch | A structural estimate for the current parsed index is charged to query work, alongside pack/index limits (16 MiB encoded index, 10,000 series, 100,000 blocks by default); decoder scratch and allocator overhead still require measured headroom |
+| Parsed index and validation scratch | A structural estimate for the parsed indexes that the query holds, of the current pack and of the next ones whose blocks are read ahead, is charged to query work, alongside pack/index limits (16 MiB encoded index, 10,000 series, 100,000 blocks by default); decoder scratch and allocator overhead still require measured headroom |
 | Materialized sample results | Physical rows, copied native names and block bookkeeping are charged before payload reads; the reservation remains through iterator close/deadline and the gateway also enforces response, block, and series limits |
 | Metadata results | Reservation covers conversion; the pinned upstream API returns slices without a serialization-completion callback, so serialization occurs after release under the RPC concurrency limit |
 | Immutable cache | Independent `cache_bytes` allowance, up to 256 MiB; shared between admitted queries |

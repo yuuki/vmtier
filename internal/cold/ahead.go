@@ -3,6 +3,7 @@ package cold
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/yuuki/vmtier/internal/cold/indexdisk"
@@ -50,8 +51,6 @@ type packWork struct {
 	data []byte
 	// err is the failure of the pack, which the query reports in the turn of the pack.
 	err error
-	// late is set if the pack did not fit into the limit ahead of its turn.
-	late bool
 
 	// idx is the selection, with the blocks in the order of their offsets, and charged
 	// what they cost.
@@ -95,8 +94,9 @@ func (s *packSearch) workAhead(ctx context.Context) {
 // context. Until then it works ahead whenever another of its reads ends.
 func (s *packSearch) workWhileWaiting(ctx context.Context, flight *sharedRead) {
 	for {
-		other := s.unfinished()
-		if other == nil {
+		running := s.runningAhead()
+		other := slices.IndexFunc(running, func(f *sharedRead) bool { return f != flight })
+		if other < 0 {
 			return
 		}
 		select {
@@ -104,43 +104,31 @@ func (s *packSearch) workWhileWaiting(ctx context.Context, flight *sharedRead) {
 			return
 		case <-flight.done:
 			return
-		case <-other.done:
+		case <-running[other].done:
 			s.workAhead(ctx)
 		}
 	}
 }
 
-// unfinished returns the first read ahead that did not end yet, or nil.
-func (s *packSearch) unfinished() *sharedRead {
-	running := func(flight *sharedRead) bool {
-		if flight == nil {
-			return false
-		}
+// runningAhead returns the reads ahead of the query that did not end yet.
+func (s *packSearch) runningAhead() []*sharedRead {
+	s.flying = slices.DeleteFunc(s.flying, func(flight *sharedRead) bool {
 		select {
 		case <-flight.done:
-			return false
-		default:
 			return true
+		default:
+			return false
 		}
-	}
-	for i := s.turn; i < min(len(s.selected), s.turn+s.aheadLimit); i++ {
-		if read := s.ahead[i]; read != nil && running(read.flight) {
-			return read.flight
-		}
-		p := s.packs[i]
-		if i == s.turn {
-			p = s.current
-		}
-		if p == nil {
-			continue
-		}
-		for _, started := range p.ranges {
-			if running(started.flight) {
-				return started.flight
-			}
-		}
-	}
-	return nil
+	})
+	return s.flying
+}
+
+// mayStart reports whether the query may start one more read ahead. The running
+// queries divide the reads ahead, so that one with many packs does not hold them all
+// while the others read one object after another.
+func (s *packSearch) mayStart() bool {
+	share := s.aheadLimit / int(max(1, s.r.searches.Load()))
+	return len(s.runningAhead()) < max(1, share)
 }
 
 // readAhead starts to read the indexes of the pack whose turn it is and of the next
@@ -155,12 +143,16 @@ func (s *packSearch) readAhead(ctx context.Context, turn int) {
 		if size > s.limit-s.work.used() {
 			return
 		}
+		if !s.mayStart() {
+			return
+		}
 		read, ok := s.r.startAhead(ctx, s.selected[s.aheadEnd], s.diskBudget, s.aheadLimit)
 		if !ok {
 			return
 		}
 		if read != nil {
 			s.ahead[s.aheadEnd] = read
+			s.flying = append(s.flying, read.flight)
 			s.work.ahead += size
 		}
 	}
@@ -229,7 +221,7 @@ func (s *packSearch) selectAhead(ctx context.Context, turn int) bool {
 	if p.idx != nil {
 		return true
 	}
-	if p.err != nil || p.late {
+	if p.err != nil || s.full {
 		return false
 	}
 	before := s.work
@@ -242,11 +234,12 @@ func (s *packSearch) selectAhead(ctx context.Context, turn int) bool {
 	}
 	// The query reports a failure in the turn of this pack, because one before it can
 	// fail first. A refusal is decided again then: without the work ahead of other
-	// packs the query may have enough room.
+	// packs the query may have enough room. As the room shrinks from pack to pack, the
+	// query selects no more ahead, and so decodes at most one index twice.
 	before.peak, before.indexPeak = s.work.peak, s.work.indexPeak
 	s.work, p.charged = before, queryWork{}
 	if querylimit.Reason(err) != "" {
-		p.late = true
+		s.full = true
 	} else {
 		p.err = err
 	}
@@ -283,9 +276,9 @@ func (s *packSearch) takeArrived(ctx context.Context, turn int) *packWork {
 }
 
 // startRanges starts to read the blocks of a selected pack, and reports whether it
-// started all of them. It leaves the room that ranges need for their gaps: a range
-// that is started ahead is the one that the query would read in its turn, and the
-// blocks that the query waits for need no more requests than without work ahead.
+// started all of them. It leaves the room that one more range needs for its gaps, so
+// the ranges of later packs take none from the pack that the query reads. Indexes that
+// are only read ahead can still take that room.
 func (s *packSearch) startRanges(ctx context.Context, key string, p *packWork) bool {
 	r := s.r
 	for p.next < len(p.blocks) {
@@ -296,7 +289,7 @@ func (s *packSearch) startRanges(ctx context.Context, key string, p *packWork) b
 			p.next++
 			continue
 		}
-		if s.limit-s.work.used() < 2*maxCombinedRangeBytes || r.CacheStats().Inflight >= s.aheadLimit {
+		if s.limit-s.work.used() < 2*maxCombinedRangeBytes || r.CacheStats().Inflight >= s.aheadLimit || !s.mayStart() {
 			return false
 		}
 		last, length, gaps := r.combinedRange(key, p.blocks, p.next, s.gapRoom())
@@ -307,6 +300,7 @@ func (s *packSearch) startRanges(ctx context.Context, key string, p *packWork) b
 		}
 		r.CacheMisses.Add(uint64(len(group)))
 		s.chargeGaps(gaps)
+		s.flying = append(s.flying, flight)
 		p.ranges = append(p.ranges, blockRange{group: group, flight: flight, gaps: gaps})
 		p.next = last
 	}
@@ -429,7 +423,7 @@ func (s *packSearch) checkRequests(ctx context.Context, turn int, key string, bl
 	if !late(s.indexRequests + len(blocks)) {
 		return nil
 	}
-	n := s.r.blockRequests(key, blocks, s.gapRoom())
+	n := s.r.blockRequests(key, blocks, s.roomInTurn())
 	if !late(s.indexRequests + n) {
 		return nil
 	}
@@ -512,4 +506,15 @@ func (r *Reader) objectRead(ck, key string, offset, length int64, sum string, ma
 		r.cachePut(ck, data)
 		return data, nil
 	}
+}
+
+// roomInTurn is the room for gaps without the work ahead and the ranges that the query
+// holds: when it reads the next range, it can have used these ranges, and work ahead
+// must not make the estimate of the requests stricter.
+func (s *packSearch) roomInTurn() gapRoom {
+	used := s.work.used() - s.work.ahead - s.work.gaps
+	for _, p := range s.packs {
+		used -= p.charged.read + p.charged.decoded + p.charged.result + p.charged.index
+	}
+	return gapRoom{total: s.limit - s.gapBytes + s.work.gaps, held: s.limit - used}
 }

@@ -48,8 +48,10 @@ type Reader struct {
 	// JSON first, then binary. indexNanos is the time that the searches
 	// spent to decode and select from them, without object I/O.
 	indexReads, indexNanos [2]atomic.Uint64
-	CacheHits              atomic.Uint64
-	CacheMisses            atomic.Uint64
+	// searches is the number of queries that run.
+	searches    atomic.Int64
+	CacheHits   atomic.Uint64
+	CacheMisses atomic.Uint64
 	// CorruptReads counts object reads whose bytes are not the recorded
 	// object: a SHA-256 or a length that differs from the catalog or the pack
 	// directory, an object larger than its recorded size, or a directory whose
@@ -271,6 +273,8 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 		return nil, fmt.Errorf("unarchived required interval [%d,%d)", coverage, required)
 	}
 	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit, selected: selected, aheadLimit: r.readsAhead(), ahead: map[int]*aheadRead{}, packs: map[int]*packWork{}, indexRequests: len(selected)}
+	r.searches.Add(1)
+	defer r.searches.Add(-1)
 	defer r.recordWork(&search.work)
 	defer search.abandonAhead()
 	if r.Disk != nil {
@@ -320,10 +324,13 @@ type packSearch struct {
 	turn    int
 	current *packWork
 	packs   map[int]*packWork
-	// pending counts the selected blocks of packs, and tentative is set while the query
-	// selects them.
+	// pending counts the selected blocks of current and packs. tentative is set while the
+	// query selects from a later pack, and full once one did not fit.
 	pending   int
 	tentative bool
+	full      bool
+	// flying are the reads ahead of the query, of which some may have ended.
+	flying []*sharedRead
 	// diskCharged is the end of the disk waits that reads ahead were charged for.
 	diskCharged time.Time
 	// gapBytes counts the bytes that lie between selected blocks and were read with
@@ -374,13 +381,13 @@ func (s *packSearch) readPack(ctx context.Context, turn int) error {
 	} else if err := s.checkRequests(ctx, turn+1, key, p.blocks[p.next:]); err != nil {
 		return err
 	}
-	s.pending -= len(p.blocks)
 	s.current = p
 	defer func() { s.current = nil }()
 	decoded, err := s.readBlocks(ctx, key, p)
 	if err != nil {
 		return err
 	}
+	s.pending -= len(p.blocks)
 	s.result = append(s.result, decoded...)
 	return nil
 }
@@ -429,6 +436,11 @@ func (s *packSearch) selectPack(ctx context.Context, turn int, p *packWork) erro
 	return nil
 }
 
+// maxParsedRatio bounds pack.IndexMemoryEstimate of a JSON index by its encoded size.
+// A label has the least text for its estimate: at least 8 bytes in the object and 5 in
+// the native name, for 98.
+const maxParsedRatio = 16
+
 // decodeIndex decodes the directory of a selected pack, charging both its bytes
 // and its decoded size, and checks it against the catalog. For a binary index
 // it returns only the series that can match the query.
@@ -447,12 +459,19 @@ func (s *packSearch) decodeIndex(ctx context.Context, data []byte, entry selecte
 	var idx *pack.Index
 	var err error
 	encoding, started := indexEncoding(data), time.Now()
+	// The decoder of a JSON index needs the memory before the query can charge it, so
+	// it runs ahead only if the largest result fits.
+	if s.tentative && encoding != 1 && s.exceeds(maxParsedRatio*int64(len(data))) {
+		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
+	}
 	if encoding == 1 {
 		idx, err = s.selectSeries(ctx, data, entry)
 	} else {
 		idx, err = s.parseIndex(data, entry)
 	}
-	s.r.indexReads[encoding].Add(1)
+	if !s.tentative || querylimit.Reason(err) == "" {
+		s.r.indexReads[encoding].Add(1)
+	}
 	s.r.indexNanos[encoding].Add(uint64(time.Since(started)))
 	if err != nil {
 		return nil, err
