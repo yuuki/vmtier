@@ -482,7 +482,18 @@ their next packs ahead with queries that take one pack after another (`ahead`).
 | `work-ahead-tightens-estimate` | The estimate of the requests counts the room that the work ahead of the query holds. | none | `reads` must name S-BUD-3: does |
 | `one-query-takes-every-read-ahead` | A query starts reads ahead without regard to the other queries. | none | `reads` must name S-SHARE-3: does |
 
-All 89 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the order of requests that wait for the S3 budget
+([ADR 0042](adr/0042-order-of-waiting-s3-requests.md)).
+
+| Mutant | Defect | Model variant | Test |
+| --- | --- | --- | --- |
+| `waiting-requests-in-order-of-arrival` | Waiting requests go in the order of arrival, whatever their queries have sent. | `s3budget_arrival_order` | `budget` and `reads` must name S-BUD-2: do |
+| `oldest-request-passed-forever` | Requests of queries with fewer requests pass the oldest one without a limit. | `s3budget_unlimited_passes` | `budget` must name S-BUD-4: does |
+| `query-passes-request-without-query` | Requests of queries pass one of the archiver that is the oldest. | `s3budget_queries_pass_others` | `budget` must name S-BUD-2: does |
+| `joined-read-keeps-its-turn` | A read ahead of a long query keeps its place when a short query begins to wait for it. | `s3budget_ignore_joined` | `reads` must name S-BUD-2: does |
+| `first-query-decides-turn` | Only the query that started a read decides its place in the queue. | `s3budget_ignore_joined` | `budget` and `reads` must name S-BUD-2: do |
+
+All 94 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

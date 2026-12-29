@@ -69,10 +69,10 @@
     },
     "reads": {
       "package": "./internal/cold",
-      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget|TestGapsInRequestEstimateOfAQuery|TestWorkAheadKeepsTheRequestEstimate|TestBlocksAreReadWhileAQueryWaits)$",
+      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget|TestGapsInRequestEstimateOfAQuery|TestWorkAheadKeepsTheRequestEstimate|TestBlocksAreReadWhileAQueryWaits|TestShortQueryPassesALongOne|TestJoinedReadGetsTheTurnOfTheShortQuery)$",
       "env": {},
       "when": "expected",
-      "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
+      "what": "queries that read indexes ahead and queries near the limit of the request budget, and a short query beside a long one; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
     },
     "ahead": {
       "package": "./internal/cold",
@@ -83,10 +83,10 @@
     },
     "budget": {
       "package": "./internal/objectstore",
-      "run": "^TestEarliestRequestIsALowerBound$",
+      "run": "^(TestEarliestRequestIsALowerBound|TestBudgetAdmitsQueryWithFewestRequestsFirst|TestBudgetPassesOldestRequestThreeTimes|TestBudgetKeepsTurnOfRequestWithoutQuery|TestBudgetCountsQueryThatJoins|TestBudgetWaitIsBounded)$",
       "env": {},
       "when": "expected",
-      "what": "the estimate of the request budget against its admissions. It runs only on the mutants that expect a detection of it"
+      "what": "the estimate of the request budget against its admissions, and the order in which it admits waiting requests. It runs only on the mutants that expect a detection of it"
     }
   },
   "mutants": [
@@ -1597,6 +1597,88 @@
       ],
       "expect": {
         "reads": "S-SHARE-3"
+      }
+    },
+    {
+      "id": "waiting-requests-in-order-of-arrival",
+      "class": "an order is wrong",
+      "description": "Waiting requests go in the order of arrival, whatever their queries have sent.",
+      "file": "internal/objectstore/budget.go",
+      "model": "s3budget_arrival_order",
+      "edits": [
+        {
+          "find": "if b.queue[0].owners == nil || b.passes >= maxPasses {",
+          "replace": "if b.queue[0].owners == nil || b.passes >= 0 {"
+        }
+      ],
+      "expect": {
+        "budget": "S-BUD-2",
+        "reads": "S-BUD-2"
+      }
+    },
+    {
+      "id": "oldest-request-passed-forever",
+      "class": "a bound is missing",
+      "description": "Requests of queries with fewer requests pass the oldest one without a limit.",
+      "file": "internal/objectstore/budget.go",
+      "model": "s3budget_unlimited_passes",
+      "edits": [
+        {
+          "find": "\tb.passes++\n",
+          "replace": ""
+        }
+      ],
+      "expect": {
+        "budget": "S-BUD-4"
+      }
+    },
+    {
+      "id": "query-passes-request-without-query",
+      "class": "a check is missing",
+      "description": "Requests of queries pass one of the archiver that is the oldest.",
+      "file": "internal/objectstore/budget.go",
+      "model": "s3budget_queries_pass_others",
+      "edits": [
+        {
+          "find": "\tif b.queue[0].owners == nil || b.passes >= maxPasses {\n\t\treturn 0\n\t}\n\tturn, fewest := 0, b.queue[0].owners.fewest()\n",
+          "replace": "\tif b.passes >= maxPasses {\n\t\treturn 0\n\t}\n\tturn, fewest := 0, int64(math.MaxInt64)\n\tif b.queue[0].owners != nil {\n\t\tfewest = b.queue[0].owners.fewest()\n\t}\n"
+        }
+      ],
+      "expect": {
+        "budget": "S-BUD-2"
+      }
+    },
+    {
+      "id": "joined-read-keeps-its-turn",
+      "class": "a step is missing",
+      "description": "A read ahead of a long query keeps its place when a short query begins to wait for it.",
+      "file": "internal/cold/cache.go",
+      "model": "s3budget_ignore_joined",
+      "edits": [
+        {
+          "find": "\tf.owners.Join(ctx)\n",
+          "replace": ""
+        }
+      ],
+      "expect": {
+        "reads": "S-BUD-2"
+      }
+    },
+    {
+      "id": "first-query-decides-turn",
+      "class": "a check is missing",
+      "description": "Only the query that started a read decides its place in the queue.",
+      "file": "internal/objectstore/owners.go",
+      "model": "s3budget_ignore_joined",
+      "edits": [
+        {
+          "find": "range o.queries {",
+          "replace": "range o.queries[:1] {"
+        }
+      ],
+      "expect": {
+        "budget": "S-BUD-2",
+        "reads": "S-BUD-2"
       }
     }
   ]
