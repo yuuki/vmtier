@@ -406,8 +406,10 @@ Enforce paced requests/s and in-flight limits at the HTTP transport, across GET,
 Range GET, PUT, verification, metadata, and **every SDK retry attempt**. Acquire an
 in-flight slot before sending and release it when the response body closes, not
 when headers arrive. Waiting consumes the caller's deadline. Keep retries finite,
-honor retry delays, and expose wait time and attempts. One bounded FIFO admission
-path is sufficient; no distributed limiter or priority scheduler is needed.
+honor retry delays, and expose wait time and attempts. One bounded admission
+path is sufficient; no distributed limiter is needed. Waiting requests of the query
+that has sent the fewest go first, within a bound
+([ADR 0042](adr/0042-order-of-waiting-s3-requests.md)).
 
 Initial conservative profile candidates are 80 requests/s with eight in flight
 for the standard plan, and eight requests/s with one in flight for the archive
@@ -420,7 +422,7 @@ lower values and must check current provider limits. Provider links are in
 For SQLite S3 configurations, omitting all three budget values selects 80
 `requests_per_second`, eight `max_concurrent_requests`, and 64
 `max_queued_requests`. An explicit profile must supply all three positive values.
-The implementation uses a bounded FIFO queue; cancellation removes queued work,
+The implementation uses a bounded queue; cancellation removes queued work,
 overflow returns an error, and an in-flight slot lasts until the response body is
 closed. See [service configuration and metrics](serve.md) for operational details.
 

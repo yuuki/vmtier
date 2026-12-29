@@ -39,7 +39,7 @@ with `make test-tla`.
 | [`groups.qnt`](groups.qnt) | `buildVerifiedPacks` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
 | [`workers.qnt`](workers.qnt) | `Archiver.RunPass`, `archivePass` (`internal/archive/sqlite.go`) | "After an ambiguous commit, reload coverage first"; one attempt for each stream; the retention check after the wait for a publication; no attempt after a lost lease (ADR 0039) |
 | [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
-| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits; the estimate that refuses a query (ADR 0039) is a lower bound |
+| [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits; the estimate that refuses a query (ADR 0039) is a lower bound; the order of the queue (ADR 0042) |
 
 ### State, steps and concurrency
 
@@ -136,10 +136,13 @@ into schedules that `TestLifecycleTraces` replays against the code.
 
 **s3budget.** State: per attempt its program counter (idle, waiting on a
 generation of `b.changed` and possibly a pacing timer, holding a permit, body
-open, done) and context, the in-flight and queued counters, the FIFO queue, the
+open, done) and context, the queries that wait for it, the requests that each query
+has sent, the in-flight and queued counters, the queue in the order of arrival, how
+often its oldest attempt was passed, the
 generation of `b.changed`, the pacing deadline and the clock. Steps: the start
 of `acquire`, a wake-up with the next loop iteration, the base round trip,
-`Body.Close`, a second `Close`, cancellation, an SDK retry, an estimate and a clock tick.
+`Body.Close`, a second `Close`, cancellation, a query that joins a queued attempt, an
+SDK retry, an estimate and a clock tick.
 
 ### External dependencies
 
@@ -256,7 +259,9 @@ future edit of the model, not of the code.
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `OpenBodiesHoldPermits` | Every open response body has a permit in the budget's holdings map, even with no other attempts in flight. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
-| s3budget | `NoOvertaking`, `PacingRespected` | FIFO admission; no two admissions less than the pacing interval apart. |
+| s3budget | `NoOvertaking`, `PacingRespected` | An arriving attempt is never admitted past a queue; no two admissions less than the pacing interval apart. |
+| s3budget | `FewestRequestsFirst` | An admission from the queue goes to the query that has sent the fewest requests, the older attempt first, unless the oldest attempt keeps its turn: it belongs to no query, or `MAX_PASSES` others passed it (ADR 0042). |
+| s3budget | `WaitIsBounded` | An attempt that finds k others in the queue is admitted after at most `k * (MAX_PASSES + 1) + MAX_PASSES` others. |
 | s3budget | `EstimateIsLowerBound` | The n-th admission after an estimate is not earlier than the estimate says. |
 | s3budget | `NoLostWakeup` | The queue head is never blocked on the current `b.changed` without a timer while a permit is free. |
 | s3budget | `QueueConsistent`, `PermitsBelongToLiveAttempts` | By construction: the queue holds exactly the blocked attempts, and only a running request or an open body holds a permit. That SDK retries share the budget is also built in: a retry can only start a new `acquire`, as every attempt goes through the one `budgetTransport` of the process's HTTP client. |
