@@ -19,21 +19,25 @@ Every query reads the whole index of each pack that it selects. ADR 0022 rejecte
 reads, because the index of its measurement had one block for each series. Since then
 [ADR 0039](0039-archive-streams-with-millions-of-series.md#7-use-long-windows-with-smaller-blocks)
 recommends a window of 24 hours with smaller blocks (`max_block_rows`), so a series has
-several blocks. The label part does not grow with them, but the directory does. Sizes for
-one pack of 10,000 series:
+several blocks. The label part does not grow with them, but the directory does. Bytes for
+each series, and the most series that one pack of the archiver had:
 
-| Labels | Blocks for each series | Index | Label part | Block directory |
-| --- | ---: | ---: | ---: | ---: |
-| of Kubernetes objects | 1 | 1.92 MB | 1.28 MB | 0.64 MB (33%) |
-| | 6 | 5.13 MB | 1.29 MB | 3.84 MB (75%) |
-| | 12 | 8.97 MB | 1.29 MB | 7.68 MB (86%) |
-| of node metrics | 1 | 1.07 MB | 0.43 MB | 0.64 MB (60%) |
-| | 6 | 4.28 MB | 0.44 MB | 3.84 MB (90%) |
-| | 12 | 8.12 MB | 0.44 MB | 7.68 MB (95%) |
+| Labels | Blocks for each series | Index | Label part | Block directory | Series in a pack |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| of Kubernetes objects | 1 | 192 | 128 | 64 (33%) | 10,000 |
+| | 6 | 513 | 129 | 384 (75%) | 7,743 |
+| | 12 | 897 | 129 | 768 (86%) | 4,532 |
+| of node metrics | 1 | 107 | 43 | 64 (60%) | 10,000 |
+| | 6 | 428 | 44 | 384 (90%) | 9,479 |
+| | 12 | 812 | 44 | 768 (95%) | 5,076 |
+
+The bytes come from the encoder with 10,000 series. A pack has fewer series with more blocks,
+because the archiver counts 256 bytes for each block toward the 16 MiB bound of an index. The packs of node metrics were
+measured with similar labels, not with the same ones.
 
 Six blocks are a day of samples at 15 s with 1,024 rows. The index bytes count against
 `max_query_bytes`, so they limit the size of a metric in which a query can find one series:
-about 260,000 series for one day at 128 MiB with the first labels and six blocks.
+about 260,000 series, in 34 packs, for one day at 128 MiB with the first labels and six blocks.
 
 [CloudTS](https://www.usenix.org/conference/fast26/presentation/zhang-kai) (FAST 2026) also
 separates the data that finds series from the data that locates their samples. It is the
@@ -53,8 +57,8 @@ change.
   series entries keep the number of the first block and the block count, so a reader
   computes which parts it needs.
 
-A part of 1,024 records has 64 KiB. A pack of 10,000 series with six blocks each then has 59
-parts, and their list takes less than 3 KB.
+A part of 1,024 records has 64 KiB. A pack of 7,743 series with six blocks each then has 46
+parts, and their list takes about 2 KB.
 
 ### Reads
 
@@ -72,7 +76,11 @@ The chain has one more link: the catalog has the SHA-256 of the index, the index
 each part, and a part has that of each block. Every byte is verified before it is used or
 cached, as today. A missing or damaged part is an error, never an empty result. The catalog
 already records the size and the SHA-256 of the whole data object, which now include the
-directory. So no new catalog schema is expected.
+directory.
+
+Both catalog schemas refuse a data object above 64 MiB, and today the payload alone may have
+that size. So the archiver must count the directory toward the 64 MiB when it closes a pack.
+With that rule no new catalog schema is expected.
 
 The rule that blocks cover every byte of the pack exactly once becomes: the blocks and then
 the directory cover every byte of the data object exactly once. The complete decoder needs
@@ -85,21 +93,27 @@ reads both objects back and compares them before the publication, as today.
   the last release, not only an argument.
 - New packs use v2 only when a configuration key says so. The default changes one release
   after the readers, so that a rollback by one release can read every pack.
-- Compaction and backfill write the configured version. So compaction converts old windows.
+- Compaction and backfill write the configured version. But compaction rewrites only spans of
+  two or more windows, never a window that already has the target width. So windows of 24
+  hours, the main case of this proposal, stay v1 unless a separate conversion is added.
+- A pack whose names the binary encoding cannot store, or an archiver with the setting
+  `"json"`, keeps a v1 pack with a JSON index. The proposal has no JSON form of v2.
 - `vmtier verify`, the audit, compaction and backfill read the whole directory.
 
 ## Consequences
 
-Derived from the table, for a query that matches few series in a pack with six blocks for each:
+Derived from the table, for a query that matches few series in the largest pack with six blocks
+for each series:
 
 | Labels | Bytes read to find the blocks, today | Proposed |
 | --- | ---: | ---: |
-| of Kubernetes objects | 5.13 MB | about 1.4 MB |
-| of node metrics | 4.28 MB | about 0.6 MB |
+| of Kubernetes objects | 3.97 MB | about 1.1 MB |
+| of node metrics | 4.06 MB | about 0.5 MB |
 
 - The metric in which a query can find one series for one day at 128 MiB grows from about
-  260,000 to about 1 million series with the first labels.
-- The memory and disk caches hold the label part of at least four times as many packs with six blocks for each series.
+  260,000 to about 0.9 million series with the first labels, if the packs have the same size.
+- The memory and disk caches hold the label part of up to about four times as many packs with
+  the first labels and six blocks for each series, less the parts of directories that they hold.
 - **A pack with a match needs one more request** before its blocks. The latency of a query
   that matches in every pack grows, and so does its use of the request budget. A query that
   selects all series reads the same bytes with more requests.
@@ -135,7 +149,9 @@ Derived from the table, for a query that matches few series in a pack with six b
    explains.
 2. Measure the index sizes with the labels of the qualification of
    [#163](https://github.com/yuuki/vmtier/issues/163).
-3. Decide the number of records in a part, and the size up to which a directory is read as a
+3. Decide whether the builder still counts 256 bytes for each block toward the bound of the
+   index. Without this a pack can have more series, and a query needs fewer packs.
+4. Decide the number of records in a part, and the size up to which a directory is read as a
    whole, from these measurements.
 
 ## Verification with the implementation
