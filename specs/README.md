@@ -138,7 +138,7 @@ into schedules that `TestLifecycleTraces` replays against the code.
 generation of `b.changed` and possibly a pacing timer, holding a permit, body
 open, done) and context, the queries that wait for it, the requests that each query
 has sent, the in-flight and queued counters, the queue in the order of arrival, how
-often its oldest attempt was passed, the
+often the oldest attempt was passed, the
 generation of `b.changed`, the pacing deadline and the clock. Steps: the start
 of `acquire`, a wake-up with the next loop iteration, the base round trip,
 `Body.Close`, a second `Close`, cancellation, a query that joins a queued attempt, an
@@ -210,8 +210,9 @@ step. In short:
   reload, which the model does not require.
 - **s3budget**: each critical section of `b.mu`. A wake-up merges the select
   returning with the next loop iteration under `b.mu`. This is sound because the
-  loop does not use which case woke it and every condition the select waits for
-  (a closed channel, a done context, a fired timer) stays true once true: an
+  loop reads the state again and every condition the select waits for
+  (its own admission, a closed channel, a done context, a fired timer) stays true once
+  true. An admission by the oldest attempt gives the permit in that step already. So an
   interleaving in which other steps run between the select and the lock is the
   same as one in which the wake-up happens later.
 
@@ -316,6 +317,9 @@ retirement order control. See the CI logs for the current state counts.
 | `sharedread_ahead` `Safety` (added with ADR 0039) | pass | | not run | 6,170,900 distinct states, no violation |
 | `readahead_impl` `Safety` (added with ADR 0039) | pass | | not run | 8,394,880 distinct states, no violation |
 | `s3budget_estimate` `Safety` (added with ADR 0039) | pass | | not run | 8,640,638 distinct states, no violation |
+| `s3budget_queries` `Safety` (added with ADR 0042) | pass | | not run | 30,752,312 distinct states, no violation |
+| `s3budget_queries_two_permits` `Safety` (added with ADR 0042) | pass | | not run | 31,480,515 distinct states, no violation |
+| `s3budget_queries_wait` `Safety` (added with ADR 0042) | pass | | not run | 13,040,110 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `groups_impl` `Safety` | pass | no violation | not run | 10,971 distinct states, no violation |
 | `workers_impl` `Safety` | pass | no violation | not run | 17,272,823 distinct states, no violation |
@@ -346,7 +350,7 @@ Apalache directly, instead of Quint to TLA+ to TLC); the exhaustive TLC runs
 carry the results.
 
 The instances are small: four budget attempts with two permits and a queue of
-two; two callers, two keys and room for one flight; three requests with a pool
+two (with queries, three to five attempts, of which one can pass the oldest one); two callers, two keys and room for one flight; three requests with a pool
 for two; one stream of two windows (two streams of one window in
 `coldread_impl_streams`), one query that runs twice, a request cap of 2 ticks
 and a retired minimum age of 3 ticks. The time units are scaled; only their
@@ -425,6 +429,15 @@ reuse.
 | `s3budget_release_every_close` | `InFlightMatchesPermits` | A second `Close` releases again and the counter drops below the permits held. | `sync.Once` in `admitLocked` | `TestRequestBudgetCancellationAndQueueOverflow` (`release()` twice) |
 | `s3budget_no_pacing` | `PacingRespected` | Two attempts are admitted in the same tick. | `admitLocked` sets `b.next` | `TestRequestBudgetFIFOAndPacing` |
 | `s3budget_estimate_one_more` | `EstimateIsLowerBound` | An idle budget admits a request at once, but the estimate says one interval later. | `n-1` intervals in `requestBudget.earliest` | `TestEarliestRequestIsALowerBound` |
+| `s3budget_arrival_order` | `FewestRequestsFirst` | The oldest attempt goes, although a query with fewer requests waits. | `turnLocked` | `TestBudgetAdmitsQueryWithFewestRequestsFirst` |
+| `s3budget_unlimited_passes` | `WaitIsBounded` | Two attempts of a query with fewer requests pass the oldest one. | `maxPasses` in `turnLocked` | `TestBudgetPassesOldestRequestThreeTimes` |
+| `s3budget_wait_unlimited` | `WaitBehindOthersIsBounded` | The same, for an attempt that waits behind the oldest one. | `maxPasses` in `turnLocked` | `TestBudgetPassesOldestRequestThreeTimes` |
+| `s3budget_queries_pass_others` | `FewestRequestsFirst` | An attempt of a query passes the oldest one, which belongs to no query. | `owners == nil` in `turnLocked` | `TestBudgetKeepsTurnOfRequestWithoutQuery` |
+| `s3budget_ignore_joined` | `FewestRequestsFirst` | A query with few requests joins an attempt, which keeps the place of the query that sent it. | `RequestOwners.fewest`, `sharedRead.join` | `TestBudgetCountsQueryThatJoins` |
+| `s3budget_charge_first` | `FewestRequestsFirst` | An admission does not count for a query that joined, which then has a better place than it should. | `RequestOwners.count` | `TestBudgetCountsSharedReadForEveryQuery` |
+| `s3budget_admit_canceled` | `FewestRequestsFirst` | The oldest attempt admits one whose context has ended. | `ended` in `turnLocked` | `TestBudgetSkipsCanceledRequest` |
+| `s3budget_keep_passes` | `FewestRequestsFirst` | The oldest attempt is passed and canceled; the next one goes before a query with fewer requests. | `passed` of each waiter | `TestBudgetPassesEndWithCanceledRequest` |
+| `s3budget_no_timer_after_pass` | `NoLostWakeup` | Another attempt passes the oldest one, which then waits without a timer beside a free permit. | the interval that `admitDueLocked` returns | `TestBudgetOldestWaitsForTimerAfterPass` |
 | `sharedread_join_abandoned` | `NoSpuriousCancellation` | The last waiter leaves and cancels the flight; a new caller joins it and receives the cancellation error. | `flight.waiters == 0` sends the caller to wait for the drain | `TestSharedReadTraceAbandonedFlightIsNotJoined` |
 | `sharedread_cancel_on_every_leave` | `LiveWaitersNotCanceled` | A caller joins while the creator is leaving; the creator's departure cancels the read the joiner still waits for. | Only `waiters == 0` cancels | `TestSharedReadCancellationAndFailureDoNotPoisonRetry/leader-cancel` |
 | `sharedread_cache_before_verify` | `CacheVerified` | Corrupt bytes enter the cache before the checksum comparison. | `pack.Sum` before `cachePut` | `TestCacheChecksumIdentityAndCorruption` |

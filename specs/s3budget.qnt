@@ -18,9 +18,10 @@
  * Order (ADR 0042). When an admission is due, the oldest queued attempt decides
  * who gets it: the attempt of the query that has sent the fewest requests so far,
  * and the older one of two equal ones. An attempt that several queries wait for
- * counts as one of the query with the fewest. The oldest attempt takes the
- * admission itself if it belongs to no query, such as one of the archiver, or if
- * MAX_PASSES others passed it in a row. The oldest attempt, and not the chosen
+ * counts as one of the query with the fewest, and its admission counts for all of
+ * them. The oldest attempt takes the admission itself if it belongs to no query,
+ * such as one of the archiver, or if MAX_PASSES others passed it. An attempt whose
+ * context has ended leaves the queue and gets no admission. The oldest attempt, and not the chosen
  * one, holds the timer, because the choice can change while they wait.
  *
  * Atomicity. Each step below is one critical section of b.mu, or one event
@@ -62,10 +63,18 @@ module s3budget {
   const MAX_PASSES: int
   // How many requests query 0 can have sent before the run begins.
   const SENT_BEFORE: Set[int]
-  // Whether attempts belong to queries, which can join queued attempts of each other.
+  // Whether attempts belong to queries.
   // Without queries the queue keeps the order of arrival, and the model leaves out the
   // counts and the bound of the wait, which makes the other checks much faster.
   const WITH_QUERIES: bool
+  // Whether queries join queued attempts of each other.
+  const JOINS: bool
+  // When the budget can admit the first attempt: 0, or later after an earlier request.
+  const FIRST_AT: int
+  // The attempts whose context can end while they run.
+  const CANCELABLE: Set[int]
+  // How a request can end: "error", "no-body" or "body".
+  const OUTCOMES: Set[str]
   // Bounds that keep the state space finite.
   const MAX_TIME: int
   const MAX_RETRIES: int
@@ -93,6 +102,15 @@ module s3budget {
   // An attempt counts for every query that waits for it, and not only for the
   // query that sent it.
   const COUNT_JOINED: bool
+  // An admission counts for every query that waits for the attempt, and not only for
+  // the query that sent it.
+  const CHARGE_JOINED: bool
+  // The attempt after a canceled oldest one starts with no passes.
+  const PASSES_END_WITH_CANCEL: bool
+  // An attempt whose context has ended is not chosen.
+  const SKIP_CANCELED: bool
+  // The oldest attempt sets its timer again after another one passed it.
+  const TIMER_AFTER_PASS: bool
   // Whether a run takes an estimate. It changes nothing else, so the checks of the
   // other properties leave it out.
   const ESTIMATE: bool
@@ -120,13 +138,16 @@ module s3budget {
     queue: List[int],        // b.queue, in the order of arrival
     waiters: int -> Set[int], // the queries that wait for the attempt
     sent: int -> int,        // the requests that each query has sent
-    passes: int,             // b.passes: admissions in a row that passed the oldest attempt
+    passed: int -> int,      // budgetWaiter.passed: how many passed the attempt while it was the oldest
     gen: int,                // generation of b.changed
     next: int,               // b.next: earliest time of the next admission
     now: int,
     retries: int,
     overtaken: bool,         // ghost: an arriving attempt was admitted past the queue
     wrongTurn: bool,         // ghost: an admission from the queue broke the order
+    used: int -> int,        // ghost: admissions of attempts that each query waited for
+    behind: int -> int,      // ghost: admissions of younger attempts while this one was the oldest
+    found: int -> int,       // ghost: how many others were in the queue when the attempt came
     left: int -> int,        // ghost: how many others may still be admitted first, or 0 for one that is not queued
     doubleRelease: bool,     // ghost: a permit was released twice
     lastAdmit: int,          // ghost: time of the last admission
@@ -158,46 +179,62 @@ module s3budget {
     counts.fold(1000, (least, n) => if (n < least) n else least)
   }
 
+  // Ghost: the same for the requirement, from the count that the switches do not change.
+  def fewestUsed(s: Budget, a: int): int = {
+    val counts = s.waiters.get(a).map(q => s.used.get(q))
+    counts.fold(1000, (least, n) => if (n < least) n else least)
+  }
+
   def rank(s: Budget, a: int): int =
     if (COUNT_JOINED) fewest(s, a) else s.sent.get(QUERY.get(a))
 
   // requestBudget.turn: the queued attempt that gets the admission that is due.
   def turn(s: Budget): int = {
     val oldest = s.queue.head()
-    if (not(WITH_QUERIES) or not(FEWEST_FIRST) or (LIMIT_PASSES and s.passes >= MAX_PASSES)) oldest
+    if (not(WITH_QUERIES) or not(FEWEST_FIRST) or (LIMIT_PASSES and s.passed.get(oldest) >= MAX_PASSES)) oldest
     else if (OTHERS_KEEP_TURN and not(ofQuery(oldest))) oldest
     else s.queue.tail().foldl(oldest, (best, a) =>
-      if (not(ofQuery(a))) best
+      if (not(ofQuery(a)) or (SKIP_CANCELED and s.canceled.get(a))) best
       else if (not(ofQuery(best)) or rank(s, a) < rank(s, best)) a
       else best)
   }
 
   // Ghost: whether attempt a may get the next admission from the queue. This is
-  // the requirement, stated without the search that turn does.
+  // the requirement, stated without the search that turn does and with its own counts.
   def mayGo(s: Budget, a: int): bool = if (not(WITH_QUERIES)) a == s.queue.head() else {
     val oldest = s.queue.head()
-    val rivals = s.queue.indices().map(i => s.queue[i]).filter(x => ofQuery(x))
-    if (a == oldest)
-      or {
-        not(ofQuery(a)),
-        s.passes >= MAX_PASSES,
-        rivals.forall(x => fewest(s, a) <= fewest(s, x)),
-      }
-    else and {
-      ofQuery(oldest),
-      ofQuery(a),
-      s.passes < MAX_PASSES,
-      rivals.forall(x => fewest(s, a) <= fewest(s, x)),
-      // Of two equal ones the older one goes.
-      s.queue.indices().forall(i => s.queue.indices().forall(j =>
-        (s.queue[j] == a and i < j and ofQuery(s.queue[i])) implies fewest(s, a) < fewest(s, s.queue[i]))),
+    val rivals = s.queue.indices().map(i => s.queue[i]).filter(x => ofQuery(x) and not(s.canceled.get(x)))
+    and {
+      not(s.canceled.get(a)),
+      if (a == oldest)
+        or {
+          not(ofQuery(a)),
+          s.behind.get(a) >= MAX_PASSES,
+          rivals.forall(x => fewestUsed(s, a) <= fewestUsed(s, x)),
+        }
+      else and {
+        ofQuery(oldest),
+        ofQuery(a),
+        s.behind.get(oldest) < MAX_PASSES,
+        rivals.forall(x => fewestUsed(s, a) <= fewestUsed(s, x)),
+        // Of two equal ones the older one goes.
+        s.queue.indices().forall(i => s.queue.indices().forall(j =>
+          (s.queue[j] == a and i < j and s.queue[i].in(rivals)) implies fewestUsed(s, a) < fewestUsed(s, s.queue[i]))),
+      },
     }
   }
 
   // admitLocked: count the permit and the request, and set the pacing deadline.
   def admit(s: Budget, a: int): Budget = {
     ...s,
-    sent: if (not(WITH_QUERIES)) s.sent else s.sent.keys().mapBy(q => if (q == QUERY.get(a)) s.sent.get(q) + 1 else s.sent.get(q)),
+    sent: if (not(WITH_QUERIES)) s.sent else s.sent.keys().mapBy(q =>
+      if (q == QUERY.get(a) or (CHARGE_JOINED and q.in(s.waiters.get(a)))) s.sent.get(q) + 1 else s.sent.get(q)),
+    used: if (not(WITH_QUERIES)) s.used else s.used.keys().mapBy(q =>
+      if (q.in(s.waiters.get(a))) s.used.get(q) + 1 else s.used.get(q)),
+    // What the attempt was while it waited does not matter any more.
+    passed: if (not(WITH_QUERIES)) s.passed else s.passed.set(a, 0),
+    behind: if (not(WITH_QUERIES)) s.behind else s.behind.set(a, 0),
+    found: if (not(WITH_QUERIES)) s.found else s.found.set(a, 0),
     left: if (not(WITH_QUERIES)) s.left else ATTEMPTS.mapBy(x => if (x != a and isWaiting(s.pc.get(x))) s.left.get(x) - 1 else 0),
     pc: s.pc.set(a, Holding),
     holds: s.holds.set(a, true),
@@ -228,6 +265,11 @@ module s3budget {
       notifyIf({ ...s,
         pc: s.pc.set(a, Done(false)),
         left: if (not(WITH_QUERIES)) s.left else s.left.set(a, 0),
+        passed: if (not(WITH_QUERIES)) s.passed
+          else if (PASSES_END_WITH_CANCEL or not(isHead(s, a)) or s.queue.length() < 2) s.passed.set(a, 0)
+          else s.passed.set(a, 0).set(s.queue[1], s.passed.get(a)),
+        behind: if (not(WITH_QUERIES)) s.behind else s.behind.set(a, 0),
+        found: if (not(WITH_QUERIES)) s.found else s.found.set(a, 0),
         queue: s.queue.select(x => x != a),
         queued: s.queued - 1,
       }, NOTIFY_ON_CANCEL)
@@ -236,7 +278,8 @@ module s3budget {
       val rest = { ...s,
         queue: s.queue.select(x => x != c),
         queued: s.queued - 1,
-        passes: if (c == a) 0 else s.passes + 1,
+        passed: if (c == a) s.passed else s.passed.set(a, s.passed.get(a) + 1),
+        behind: if (c == a) s.behind else s.behind.set(a, s.behind.get(a) + 1),
         wrongTurn: s.wrongTurn or not(mayGo(s, c)),
       }
       val admitted = admit(rest, c)
@@ -245,7 +288,7 @@ module s3budget {
         // The oldest attempt stays, and waits for the next admission.
         { ...admitted, pc: admitted.pc.set(a, Waiting({
             gen: admitted.gen,
-            timerAt: if (admitted.inFlight < MAX_IN_FLIGHT) admitted.next else -1,
+            timerAt: if (TIMER_AFTER_PASS and admitted.inFlight < MAX_IN_FLIGHT) admitted.next else -1,
         })) }
     }
     else if (isHead(s, a) and s.inFlight < MAX_IN_FLIGHT)
@@ -262,6 +305,7 @@ module s3budget {
 
   def enqueued(s: Budget, a: int): Budget =
     { ...s,
+      found: if (not(WITH_QUERIES)) s.found else s.found.set(a, s.queue.length()),
       queue: s.queue.append(a),
       queued: s.queued + 1,
       // Each older attempt goes after at most MAX_PASSES others, and so does a.
@@ -290,16 +334,19 @@ module s3budget {
       queue: [],
       waiters: ATTEMPTS.mapBy(a => Set(QUERY.get(a)).filter(q => q >= 0)),
       sent: QUERIES.mapBy(q => if (q == 0) before else 0),
-      passes: 0,
+      passed: ATTEMPTS.mapBy(_ => 0),
+      used: QUERIES.mapBy(q => if (q == 0) before else 0),
+      behind: ATTEMPTS.mapBy(_ => 0),
+      found: ATTEMPTS.mapBy(_ => 0),
       gen: 0,
-      next: 0,
+      next: FIRST_AT,
       now: 0,
       retries: 0,
       overtaken: false,
       wrongTurn: false,
       left: ATTEMPTS.mapBy(_ => 0),
       doubleRelease: false,
-      lastAdmit: -INTERVAL,
+      lastAdmit: FIRST_AT - INTERVAL,
       paceBroken: false,
       retriedSlot: -1,
       retryAdmitted: false,
@@ -343,7 +390,7 @@ module s3budget {
   // Another query needs the object that a queued attempt reads, and waits for it too
   // (joinFlight in internal/cold).
   action join(a: int): bool = all {
-    WITH_QUERIES,
+    JOINS,
     isWaiting(b.pc.get(a)),
     ofQuery(a),
     nondet q = QUERIES.oneOf()
@@ -358,7 +405,7 @@ module s3budget {
   // response whose body the caller must close.
   action transmit(a: int): bool = all {
     b.pc.get(a) == Holding,
-    nondet outcome = Set("error", "no-body", "body").oneOf()
+    nondet outcome = OUTCOMES.oneOf()
     all {
       b' = if (outcome != "body")
           { ...release(b, a), pc: b.pc.set(a, Done(false)) }
@@ -393,6 +440,7 @@ module s3budget {
 
   // The request context ends: deadline, caller cancellation or shutdown.
   action cancel(a: int): bool = all {
+    a.in(CANCELABLE),
     not(isDone(b.pc.get(a))),
     not(b.canceled.get(a)),
     b' = { ...b, canceled: b.canceled.set(a, true) },
@@ -490,6 +538,11 @@ module s3budget {
   // k * (MAX_PASSES + 1) + MAX_PASSES others, unless it is canceled.
   val WaitIsBounded = ATTEMPTS.forall(a => isWaiting(b.pc.get(a)) implies b.left.get(a) >= 0)
 
+  // The part of WaitIsBounded for attempts that found others in the queue, to show that
+  // it can fail for them.
+  val WaitBehindOthersIsBounded =
+    ATTEMPTS.forall(a => (isWaiting(b.pc.get(a)) and b.found.get(a) > 0) implies b.left.get(a) >= 0)
+
   // A permit is released at most once.
   val ReleaseOnce = not(b.doubleRelease)
 
@@ -535,9 +588,11 @@ module s3budget {
   val NeverCanceledWhileQueued = lastStep != "cancel-queued"
   val NeverAdmittedFromQueue = lastStep != "admit-queued"
   val NeverPassed = lastStep != "admit-past"
-  // The oldest attempt goes because others passed it, not because it is its turn.
-  val NeverPassesUsedUp = not(b.queue.length() > 1 and b.passes >= MAX_PASSES and isWaiting(b.pc.get(b.queue.head())) and
-    b.queue.indices().exists(i => ofQuery(b.queue[i]) and ofQuery(b.queue.head()) and fewest(b, b.queue[i]) < fewest(b, b.queue.head())))
+  // The oldest attempt goes because others passed it, although another query has sent fewer.
+  val NeverPassesUsedUp = not(b.queue.length() > 1 and b.passed.get(b.queue.head()) >= MAX_PASSES and
+    b.queue.indices().exists(i => ofQuery(b.queue[i]) and fewest(b, b.queue[i]) < fewest(b, b.queue.head())))
+  // An attempt that found another one waits as long as WaitIsBounded allows.
+  val NeverLongestWait = not(ATTEMPTS.exists(a => isWaiting(b.pc.get(a)) and b.found.get(a) > 0 and b.left.get(a) == 0))
   val NeverPacedWait = lastStep != "wait-pacing"
   val NeverRetryAdmitted = not(b.retryAdmitted)
   // An attempt leaves the queue exactly at the time of the estimate.
@@ -551,8 +606,10 @@ module s3budget {
 module s3budget_impl {
   import s3budget(
     ATTEMPTS = 0.to(3),
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     MAX_IN_FLIGHT = 2,
     MAX_QUEUED = 2,
     INTERVAL = 1,
@@ -572,7 +629,10 @@ module s3budget_impl {
 module s3budget_release_on_return {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = false,
     NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -582,7 +642,10 @@ module s3budget_release_on_return {
 module s3budget_no_notify_on_cancel {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     NOTIFY_ON_CANCEL = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -592,7 +655,10 @@ module s3budget_no_notify_on_cancel {
 module s3budget_no_notify_on_admit {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     NOTIFY_ON_ADMIT = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -602,7 +668,10 @@ module s3budget_no_notify_on_admit {
 module s3budget_fast_path_ignores_queue {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     FAST_PATH_NEEDS_EMPTY_QUEUE = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -612,7 +681,10 @@ module s3budget_fast_path_ignores_queue {
 module s3budget_release_every_close {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     RELEASE_ONCE = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -622,7 +694,10 @@ module s3budget_release_every_close {
 module s3budget_no_pacing {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     PACE = false,
     ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
@@ -634,7 +709,10 @@ module s3budget_no_pacing {
 module s3budget_estimate {
   import s3budget(
     ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
-    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     ESTIMATE = true, ESTIMATE_FROM_NEXT = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true,
@@ -646,7 +724,10 @@ module s3budget_estimate {
 module s3budget_estimate_one_more {
   import s3budget(
     ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
-    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, JOINS = false, FIRST_AT = 0,
+    CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     ESTIMATE = true, ESTIMATE_FROM_NEXT = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true,
@@ -658,8 +739,10 @@ module s3budget_estimate_one_more {
 module s3budget_queries {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -670,8 +753,10 @@ module s3budget_queries {
 module s3budget_arrival_order {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = false, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -681,8 +766,10 @@ module s3budget_arrival_order {
 module s3budget_unlimited_passes {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = true, LIMIT_PASSES = false, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -692,8 +779,10 @@ module s3budget_unlimited_passes {
 module s3budget_queries_pass_others {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = false, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -703,8 +792,103 @@ module s3budget_queries_pass_others {
 module s3budget_ignore_joined {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true, FIRST_AT = 0,
+    CANCELABLE = 0.to(3), OUTCOMES = Set("error", "no-body", "body"),
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = false,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// Two permits: after an admission another permit can be free. Queries and an SDK retry.
+module s3budget_queries_two_permits {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
+    QUERY = 0.to(2).mapBy(a => if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true,
+    FIRST_AT = 1, CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// The oldest attempt waits for a notification after another one passed it.
+module s3budget_no_timer_after_pass {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
+    QUERY = 0.to(2).mapBy(a => if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true,
+    FIRST_AT = 1, CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = false,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// An admission counts only for the query that sent the attempt: a read that several
+// queries with many requests wait for keeps the place of a short query.
+module s3budget_charge_first {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
+    QUERY = 0.to(2).mapBy(a => if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true,
+    FIRST_AT = 1, CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = false, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// An attempt whose context has ended is chosen and uses the admission.
+module s3budget_admit_canceled {
+  import s3budget(
+    ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
+    QUERY = 0.to(2).mapBy(a => if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true, JOINS = true,
+    FIRST_AT = 1, CANCELABLE = 0.to(2), OUTCOMES = Set("error", "no-body", "body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = false, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// Five attempts that end at once, of which the first two can be canceled, so that an attempt can wait as long as the bound of
+// WaitIsBounded allows behind another one.
+module s3budget_queries_wait {
+  import s3budget(
+    ATTEMPTS = 0.to(4), MAX_IN_FLIGHT = 1, MAX_QUEUED = 5, INTERVAL = 1, MAX_TIME = 4, MAX_RETRIES = 0,
+    QUERY = 0.to(4).mapBy(a => if (a < 2) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(4), WITH_QUERIES = true, JOINS = false,
+    FIRST_AT = 1, CANCELABLE = Set(0, 1), OUTCOMES = Set("no-body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// The oldest attempt can be passed forever, seen from an attempt behind it.
+module s3budget_wait_unlimited {
+  import s3budget(
+    ATTEMPTS = 0.to(4), MAX_IN_FLIGHT = 1, MAX_QUEUED = 5, INTERVAL = 1, MAX_TIME = 4, MAX_RETRIES = 0,
+    QUERY = 0.to(4).mapBy(a => if (a < 2) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(4), WITH_QUERIES = true, JOINS = false,
+    FIRST_AT = 1, CANCELABLE = Set(0, 1), OUTCOMES = Set("no-body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = false, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = true, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
+    HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
+    RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
+  ).*
+}
+
+// The passes of a canceled oldest attempt count for the next one.
+module s3budget_keep_passes {
+  import s3budget(
+    ATTEMPTS = 0.to(4), MAX_IN_FLIGHT = 1, MAX_QUEUED = 5, INTERVAL = 1, MAX_TIME = 4, MAX_RETRIES = 0,
+    QUERY = 0.to(4).mapBy(a => if (a < 2) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(4), WITH_QUERIES = true, JOINS = false,
+    FIRST_AT = 1, CANCELABLE = Set(0, 1), OUTCOMES = Set("no-body"),
+    FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    CHARGE_JOINED = true, PASSES_END_WITH_CANCEL = false, SKIP_CANCELED = true, TIMER_AFTER_PASS = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
