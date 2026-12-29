@@ -11,7 +11,7 @@ import (
 type queryKey struct{}
 type ownersKey struct{}
 
-// queryRequests counts the requests that the budget admitted for one query.
+// queryRequests counts the requests that the budget admitted for reads of one query.
 type queryRequests struct{ sent atomic.Int64 }
 
 // WithQuery returns a context for the reads of one query. The request budget admits
@@ -22,8 +22,7 @@ func WithQuery(ctx context.Context) context.Context {
 
 // RequestOwners are the queries that need one read. A nil value has none.
 type RequestOwners struct {
-	mu sync.Mutex
-	// queries begins with the query that started the read, which its requests count for.
+	mu      sync.Mutex
 	queries []*queryRequests
 }
 
@@ -63,9 +62,15 @@ func (o *RequestOwners) fewest() int64 {
 	return least
 }
 
-// count records an admitted request.
+// count records an admitted request for every owner. If it counted for one of them only,
+// a read that two long queries share would keep the turn of a short one.
 func (o *RequestOwners) count() {
-	if o != nil {
-		o.queries[0].sent.Add(1)
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, q := range o.queries {
+		q.sent.Add(1)
 	}
 }

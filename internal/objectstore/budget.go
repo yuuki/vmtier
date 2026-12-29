@@ -37,12 +37,11 @@ type requestBudget struct {
 	maxQueued   int
 	next        time.Time
 	queue       []*budgetWaiter // in the order of arrival
-	passes      int             // admissions in a row that passed the oldest waiter
 	changed     chan struct{}
 	stats       BudgetSnapshot
 }
 
-// maxPasses is how many others the budget can admit in a row before the oldest waiter.
+// maxPasses is how many others the budget can admit before the oldest waiter.
 // It bounds the wait of a query with many requests: a request that finds k others in
 // the queue goes after at most 4k + 3 others.
 const maxPasses = 3
@@ -50,8 +49,20 @@ const maxPasses = 3
 type budgetWaiter struct {
 	queuedAt time.Time
 	owners   *RequestOwners // nil for a request without a query
+	canceled <-chan struct{}
+	passed   int // how many others were admitted while this was the oldest waiter
 	// admitted gets the release when the oldest waiter admits this one.
 	admitted chan func()
+}
+
+// ended reports whether the context of the request has ended.
+func (w *budgetWaiter) ended() bool {
+	select {
+	case <-w.canceled:
+		return true
+	default:
+		return false
+	}
 }
 
 func newRequestBudget(rate float64, concurrent, queued int) (*requestBudget, error) {
@@ -144,7 +155,7 @@ func (b *requestBudget) acquire(ctx context.Context) (func(), error) {
 		b.mu.Unlock()
 		return nil, ErrRequestQueueFull
 	}
-	waiter := &budgetWaiter{queuedAt: now, owners: owners, admitted: make(chan func(), 1)}
+	waiter := &budgetWaiter{queuedAt: now, owners: owners, canceled: ctx.Done(), admitted: make(chan func(), 1)}
 	b.queue = append(b.queue, waiter)
 	b.stats.WaitedRequests++
 	b.stats.QueuedRequests++
@@ -189,14 +200,15 @@ func (b *requestBudget) cancelWaiterLocked(waiter *budgetWaiter) {
 // turnLocked returns the place in the queue of the waiter that gets the next admission:
 // the one of the query that has sent the fewest requests, and the older one of two equal
 // ones. The oldest waiter keeps its turn if it belongs to no query, such as a request of
-// the archiver, or if maxPasses others passed it.
+// the archiver, or if maxPasses others passed it. A canceled request leaves the queue
+// itself, and gets no admission until then.
 func (b *requestBudget) turnLocked() int {
-	if b.queue[0].owners == nil || b.passes >= maxPasses {
+	if b.queue[0].owners == nil || b.queue[0].passed >= maxPasses {
 		return 0
 	}
 	turn, fewest := 0, b.queue[0].owners.fewest()
 	for i, waiter := range b.queue[1:] {
-		if waiter.owners == nil {
+		if waiter.owners == nil || waiter.ended() {
 			continue
 		}
 		if sent := waiter.owners.fewest(); sent < fewest {
@@ -223,11 +235,10 @@ func (b *requestBudget) admitDueLocked(waiter *budgetWaiter) time.Duration {
 	b.stats.WaitNanoseconds += uint64(now.Sub(next.queuedAt))
 	next.admitted <- b.admitLocked(now, next.owners)
 	if turn == 0 {
-		b.passes = 0
 		b.notifyLocked()
 		return 0
 	}
-	b.passes++
+	waiter.passed++
 	if b.stats.InFlightRequests >= b.maxInFlight {
 		return 0
 	}
