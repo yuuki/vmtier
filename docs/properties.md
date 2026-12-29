@@ -388,16 +388,16 @@ Every response that the client accepts as complete carries every block: a deadli
 
 ### S-BUD-2 BudgetOrderAndPacing
 
-The S3 budget never admits two attempts less than the pacing interval apart, never admits an arriving attempt past a queue, and never leaves the oldest queued attempt asleep while a permit is free. From the queue it admits the attempt of the query that has sent the fewest requests, and the older one of two equal ones, unless the oldest attempt keeps its turn: it belongs to no query, or three others passed it in a row. An attempt that several queries wait for has the place of the one with the fewest.
+The S3 budget never admits two attempts less than the pacing interval apart, never admits an arriving attempt past a queue, and never leaves the oldest queued attempt asleep while a permit is free. From the queue it admits the attempt of the query that has sent the fewest requests, and the older one of two equal ones, unless the oldest attempt keeps its turn: it belongs to no query, or three others passed it while it was the oldest. An attempt that several queries wait for has the place of the one with the fewest, and its admission counts for all of them. An attempt whose context has ended is not chosen.
 
 - Status: **checked**
 - Formal statement: `NoOvertaking` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `FewestRequestsFirst` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `PacingRespected` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `NoLostWakeup` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
 - Code: `acquire` (`internal/objectstore/budget.go`), `admitDueLocked` (`internal/objectstore/budget.go`), `turnLocked` (`internal/objectstore/budget.go`), `Join` (`internal/objectstore/owners.go`), `join` (`internal/cold/cache.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestBudgetTraceCanceledHeadWakesNextWaiter`, `TestBudgetTraceQueuedAdmissionWakesNextWaiter`, `TestRequestBudgetFIFOAndPacing`, `TestBudgetAdmitsQueryWithFewestRequestsFirst`, `TestBudgetKeepsTurnOfRequestWithoutQuery`, `TestBudgetCountsQueryThatJoins`, `TestBudgetAdmissionOfCanceledRequestKeepsPermit`, `TestShortQueryPassesALongOne`, `TestJoinedReadGetsTheTurnOfTheShortQuery`
-- Code mutants that a suite must detect through it: `waiting-requests-in-order-of-arrival` (budget), `waiting-requests-in-order-of-arrival` (reads), `query-passes-request-without-query` (budget), `joined-read-keeps-its-turn` (reads), `first-query-decides-turn` (budget), `first-query-decides-turn` (reads)
+- Tests: `TestBudgetTraceCanceledHeadWakesNextWaiter`, `TestBudgetTraceQueuedAdmissionWakesNextWaiter`, `TestRequestBudgetFIFOAndPacing`, `TestBudgetAdmitsQueryWithFewestRequestsFirst`, `TestBudgetKeepsTurnOfRequestWithoutQuery`, `TestBudgetCountsQueryThatJoins`, `TestBudgetFollowsTheRule`, `TestBudgetCountsSharedReadForEveryQuery`, `TestRequestOwnersJoinDuringAdmission`, `TestBudgetSkipsCanceledRequest`, `TestBudgetOldestWaitsForTimerAfterPass`, `TestBudgetPassesEndWithCanceledRequest`, `TestShortQueryPassesALongOne`, `TestJoinedReadGetsTheTurnOfTheShortQuery`
+- Code mutants that a suite must detect through it: `waiting-requests-in-order-of-arrival` (budget), `waiting-requests-in-order-of-arrival` (reads), `query-passes-request-without-query` (budget), `joined-read-keeps-its-turn` (reads), `first-query-decides-turn` (budget), `first-query-decides-turn` (reads), `shared-read-counts-for-one-query` (budget), `shared-read-counts-for-one-query` (reads), `oldest-request-without-timer` (budget), `canceled-request-gets-admission` (budget), `passes-outlive-canceled-request` (budget)
 - Assumes: A-GO-1
-- Note: A query that stops waiting for a read still counts for the place of that read (ADR 0042). The model has two queries and one attempt without a query, and lets the oldest attempt be passed once in a row.
+- Note: A query that stops waiting for a read still counts for the place of that read (ADR 0042), which the model leaves out. The model has two queries and three instances: four attempts with one permit, one of them without a query; three with two permits and an SDK retry; and five that end at once. The oldest attempt can be passed once. The rule with three passes, up to four queries and random events is tested against a separate statement of it.
 
 ### S-BUD-3 RefusedQueryCannotFinish
 
@@ -423,7 +423,7 @@ An attempt that finds k others in the queue of the S3 budget is admitted after a
 - Tests: `TestBudgetPassesOldestRequestThreeTimes`, `TestBudgetWaitIsBounded`
 - Code mutants that a suite must detect through it: `oldest-request-passed-forever` (budget)
 - Assumes: A-GO-1
-- Note: The bound counts admissions. It is no bound of time, because each admission waits for a free permit, and so for the bodies of other requests to close. The model has 1 instead of 3 passes in a row.
+- Note: The bound counts admissions. It is no bound of time, because each admission waits for a free permit, and so for the bodies of other requests to close. The model has one pass instead of three, and checks the bound for an attempt that finds up to four others.
 
 ### T-TIME-1 ExportComplete
 
@@ -611,8 +611,9 @@ The S3 budget's in-flight counter counts exactly the permits held, within the bo
 - Status: **checked**
 - Formal statement: `InFlightMatchesPermits` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `InFlightBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ReleaseOnce` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `ConnectionsBounded` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `QueueConsistent` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `PermitsBelongToLiveAttempts` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint); `OpenBodiesHoldPermits` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
 - Code: `acquire` (`internal/objectstore/budget.go`), `RoundTrip` (`internal/objectstore/budget.go`)
-- Checked by: `model-checking`, `unit-test`
-- Tests: `TestBudgetTransportHoldsPermitUntilBodyClose`
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestBudgetTransportHoldsPermitUntilBodyClose`, `TestBudgetCancelAfterAdmissionKeepsPermit`
+- Code mutants that a suite must detect through it: `cancellation-loses-permit` (budget)
 - Assumes: A-SDK-1, A-GO-1
 
 
