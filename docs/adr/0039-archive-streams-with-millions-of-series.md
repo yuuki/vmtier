@@ -529,8 +529,9 @@ Without a change, a query reads the index of every pack in its range.
     at most 8 objects ahead. The queries that run divide them, and each may have at least
     one. Without this rule a query of 160 packs held all of them: a query of 20 packs next to
     it took 2.4 s, instead of 0.8 s when only indexes were read ahead. With the rule it takes
-    1.1 s (80 requests/s, 32 in flight, 20 ms). It stays slower than before, because the long
-    query now uses more of the same rate.
+    1.1 s (80 requests/s, 32 in flight, 20 ms). It stayed slower than before, because the long
+    query used more of the same rate. The order of waiting requests in
+    [ADR 0042](0042-order-of-waiting-s3-requests.md) reduces it to 0.75 s.
   - The parsed indexes of several packs can be held at a time. Each is charged until the
     query has read the blocks of its pack.
   - Measured with the server and the budget above, 100 packs with one block each, and no

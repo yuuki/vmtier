@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/yuuki/vmtier/internal/cold/indexdisk"
-
+	"github.com/yuuki/vmtier/internal/objectstore"
 	"github.com/yuuki/vmtier/internal/querylimit"
 )
 
@@ -32,8 +32,19 @@ type sharedRead struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
-	data    []byte
-	err     error
+	// owners are the queries that wait for the read, for its place in the request budget.
+	owners *objectstore.RequestOwners
+	data   []byte
+	err    error
+}
+
+// join adds a query that waits for a read that runs already.
+func (f *sharedRead) join(ctx context.Context, budget *time.Duration) func() {
+	f.owners.Join(ctx)
+	if budget == nil {
+		return nil
+	}
+	return f.disk.Join(ctx, budget)
 }
 
 type immutableCache struct {
@@ -173,8 +184,8 @@ func (r *Reader) joinFlight(ctx context.Context, key string, budget *time.Durati
 				r.cache.mu.Unlock()
 				return nil, nil, err
 			}
-		} else if budget != nil {
-			leave = flight.disk.Join(ctx, budget)
+		} else {
+			leave = flight.join(ctx, budget)
 		}
 		flight.waiters++
 		r.cache.mu.Unlock()
@@ -194,7 +205,8 @@ func (r *Reader) startFlightLocked(ctx context.Context, key string, budget *time
 	// stays admitted until the store cooperatively unwinds. Its temporary
 	// buffers are separate from the caller's query-work reservation.
 	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	flight := &sharedRead{done: make(chan struct{}), cancel: cancel}
+	readCtx, owners := objectstore.ShareRequests(readCtx)
+	flight := &sharedRead{done: make(chan struct{}), cancel: cancel, owners: owners}
 	var leave func()
 	if budget != nil {
 		flight.disk = &indexdisk.Waiters{}

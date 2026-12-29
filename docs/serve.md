@@ -672,7 +672,10 @@ SQLite S3 configurations default to:
 ```
 
 These fields belong inside `store`. If overriding them, supply all three positive
-values. The limiter paces requests without bursts and uses a bounded FIFO queue.
+values. The limiter paces requests without bursts and uses a bounded queue. When requests
+wait, those of the query that has sent the fewest go first, so that a query over many
+packs does not hold up a short one. At most three requests in a row pass the oldest one
+([ADR 0042](adr/0042-order-of-waiting-s3-requests.md)).
 Every HTTP attempt, including SDK retries, waits on the same budget. An in-flight
 permit remains held until the response body closes. Queue overflow returns an error;
 waiting respects the operation's deadline and shutdown cancellation.
