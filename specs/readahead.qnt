@@ -17,7 +17,9 @@
  * What the model leaves out: the shared reads that carry out a read, their number
  * and their cancellation are in sharedread.qnt; the time and the request budget are
  * in s3budget.qnt. A pack has one range of blocks here, and may have several in the
- * code. That the result has the order of the packs is tested.
+ * code. So the model does not cover the refusal for the request budget, which
+ * estimates how many ranges remain: that work ahead does not make it stricter is only
+ * tested, as is the order of the result.
  *
  * Atomicity: a query is one goroutine, so each of its steps is atomic. Only the end
  * of a read happens outside it.
@@ -33,12 +35,18 @@ module readahead {
   const COSTS: Set[int]
   // The most bytes that lie between the blocks of one range.
   const GAP: int
+  // The most blocks that a query can select. A pack has as many blocks as its cost.
+  const MAX_BLOCKS: Set[int]
 
   // Switches that are true in the implementation.
   // A query gives up its work ahead before it fails for its limit.
   const YIELD: bool
   // A failure of a later pack is reported in the turn of that pack.
   const FAIL_IN_TURN: bool
+  // The same for a failure of its blocks.
+  const BLOCKS_FAIL_IN_TURN: bool
+  // The selection ahead counts the blocks of the pack that the query reads.
+  const COUNT_CURRENT: bool
   // Work ahead leaves room for the gaps of one range.
   const LEAVE_GAP_ROOM: bool
 
@@ -57,6 +65,7 @@ module readahead {
 
   type State = {
     limit: int,
+    maxBlocks: int,
     packs: int -> Pack,
     phase: int -> Phase,
     turn: int,
@@ -74,17 +83,18 @@ module readahead {
   // ---------------------------------------------------------------------------
   // The requirement: the outcome of a query that takes one pack after another.
 
-  def sequential(limit: int, packs: int -> Pack): Outcome =
+  def sequential(limit: int, maxBlocks: int, packs: int -> Pack): Outcome =
     if (PACKS * INDEX > limit) Limit
     else {
-      range(0, PACKS).foldl({ used: 0, outcome: Success }, (acc, p) => {
+      range(0, PACKS).foldl({ used: 0, blocks: 0, outcome: Success }, (acc, p) => {
         val k = packs.get(p)
         if (acc.outcome != Success) acc
         else if (acc.used + INDEX > limit) { ...acc, outcome: Limit }
         else if (k.damage == "index") { ...acc, outcome: Damaged(p) }
         else if (acc.used + INDEX + k.parsed + k.cost > limit) { ...acc, outcome: Limit }
+        else if (acc.blocks + k.cost > maxBlocks) { ...acc, outcome: Limit }
         else if (k.damage == "blocks") { ...acc, outcome: Damaged(p) }
-        else { used: acc.used + INDEX + k.cost, outcome: Success }
+        else { used: acc.used + INDEX + k.cost, blocks: acc.blocks + k.cost, outcome: Success }
       }).outcome
     }
 
@@ -104,6 +114,13 @@ module readahead {
   def isSelected(ph: Phase): bool = match ph { | Selected => true | Ranged(_) => true | _ => false }
   def isIndexOnly(ph: Phase): bool = match ph { | Reading => true | Held => true | Failed => true | _ => false }
 
+  // The blocks that a selection counts: those of the result, and of the packs that are
+  // selected and not in it yet.
+  def counted(st: State): int =
+    IDS.filter(p => st.phase.get(p) == Done or
+      (isSelected(st.phase.get(p)) and (COUNT_CURRENT or p != st.turn)))
+      .fold(0, (n, p) => n + st.packs.get(p).cost)
+
   // Moves pack p to a phase, and the counter with it.
   def move(st: State, p: int, ph: Phase): State =
     { ...st, phase: st.phase.set(p, ph),
@@ -117,11 +134,13 @@ module readahead {
 
   action init = {
     nondet limit = LIMITS.oneOf()
+    nondet maxBlocks = MAX_BLOCKS.oneOf()
     nondet parsed = IDS.setOfMaps(PARSED).oneOf()
     nondet cost = IDS.setOfMaps(COSTS).oneOf()
     nondet damage = IDS.setOfMaps(Set("none", "index", "blocks")).oneOf()
     s' = {
       limit: limit,
+      maxBlocks: maxBlocks,
       packs: IDS.mapBy(p => { parsed: parsed.get(p), cost: cost.get(p), damage: damage.get(p) }),
       phase: IDS.mapBy(_ => Waiting),
       turn: 0,
@@ -159,6 +178,7 @@ module readahead {
     IDS.forall(q => (q >= s.turn and q < p) implies isSelected(s.phase.get(q))),
     val k = s.packs.get(p)
     val fits = s.used + k.parsed + k.cost + (if (LEAVE_GAP_ROOM) GAP else 0) <= s.limit
+      and counted(s) + k.cost <= s.maxBlocks
     if (k.damage == "index")
       s' = if (FAIL_IN_TURN) move(s, p, Failed) else { ...s, outcome: Damaged(p) }
     else all { fits, s' = move(s, p, Selected) },
@@ -172,7 +192,10 @@ module readahead {
     nondet gap = 0.to(GAP).oneOf()
     all {
       s.used + (if (LEAVE_GAP_ROOM) 2 * GAP else gap) <= s.limit,
-      s' = move(s, p, Ranged(gap)),
+      // Damaged blocks are known when the read ends, which can be before their turn.
+      s' = if (p > s.turn and s.packs.get(p).damage == "blocks" and not(BLOCKS_FAIL_IN_TURN))
+             { ...s, outcome: Damaged(p) }
+           else move(s, p, Ranged(gap)),
     },
   }
 
@@ -189,6 +212,7 @@ module readahead {
     val st = if (s.used + more > s.limit and YIELD) yieldAhead(s) else s
     if (st.used + more > st.limit) s' = { ...st, outcome: Limit }
     else if (k.damage == "index") s' = { ...st, outcome: Damaged(s.turn) }
+    else if (counted(st) + k.cost > st.maxBlocks) s' = { ...st, outcome: Limit }
     else s' = move(st, s.turn, Selected),
   }
 
@@ -230,7 +254,7 @@ module readahead {
   // Safety properties
 
   // Work ahead never changes how a query ends.
-  val SameOutcome = s.outcome == Running or s.outcome == sequential(s.limit, s.packs)
+  val SameOutcome = s.outcome == Running or s.outcome == sequential(s.limit, s.maxBlocks, s.packs)
 
   // The counter is the sum of what the packs hold, and stays within the limit.
   val ChargesMatch = s.used == IDS.fold(0, (n, p) => n + held(s.packs.get(p), s.phase.get(p)))
@@ -258,34 +282,53 @@ module readahead {
 
 module readahead_impl {
   import readahead(
-    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1,
-    YIELD = true, FAIL_IN_TURN = true, LEAVE_GAP_ROOM = true,
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
+    YIELD = true, FAIL_IN_TURN = true, BLOCKS_FAIL_IN_TURN = true, COUNT_CURRENT = true, LEAVE_GAP_ROOM = true,
   ).*
 }
 
 // The query fails for its limit although only its work ahead exceeds it.
 module readahead_no_yield {
   import readahead(
-    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1,
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
     YIELD = false,
-    FAIL_IN_TURN = true, LEAVE_GAP_ROOM = true,
+    FAIL_IN_TURN = true, BLOCKS_FAIL_IN_TURN = true, COUNT_CURRENT = true, LEAVE_GAP_ROOM = true,
   ).*
 }
 
 // A damaged index of a later pack ends the query before the turn of that pack.
 module readahead_fail_at_once {
   import readahead(
-    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1,
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
     FAIL_IN_TURN = false,
-    YIELD = true, LEAVE_GAP_ROOM = true,
+    YIELD = true, BLOCKS_FAIL_IN_TURN = true, COUNT_CURRENT = true, LEAVE_GAP_ROOM = true,
   ).*
 }
 
 // Work ahead takes the room in which the range of the turn passes over gaps.
 module readahead_takes_gap_room {
   import readahead(
-    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1,
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
     LEAVE_GAP_ROOM = false,
-    YIELD = true, FAIL_IN_TURN = true,
+    YIELD = true, FAIL_IN_TURN = true, BLOCKS_FAIL_IN_TURN = true, COUNT_CURRENT = true,
+  ).*
+}
+
+// Damaged blocks of a later pack end the query before the turn of that pack.
+module readahead_blocks_fail_at_once {
+  import readahead(
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
+    BLOCKS_FAIL_IN_TURN = false,
+    YIELD = true, FAIL_IN_TURN = true, COUNT_CURRENT = true, LEAVE_GAP_ROOM = true,
+  ).*
+}
+
+// A later pack is selected without counting the blocks of the pack that the query
+// reads, and nothing counts them again.
+module readahead_omits_current {
+  import readahead(
+    PACKS = 3, LIMITS = 3.to(12), INDEX = 1, PARSED = Set(1, 2), COSTS = Set(0, 1, 2), GAP = 1, MAX_BLOCKS = Set(3, 6),
+    COUNT_CURRENT = false,
+    YIELD = true, FAIL_IN_TURN = true, BLOCKS_FAIL_IN_TURN = true, LEAVE_GAP_ROOM = true,
   ).*
 }

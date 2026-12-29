@@ -82,6 +82,10 @@
       "note": "Fails TestLaterFailureWaitsForItsTurn" },
     { "spec": "readahead.qnt", "main": "readahead_takes_gap_room", "property": "GapRoomKept", "expect": "violation",
       "note": "Fails TestWorkAheadLeavesRoomForGaps" },
+    { "spec": "readahead.qnt", "main": "readahead_blocks_fail_at_once", "property": "SameOutcome", "expect": "violation",
+      "note": "Fails TestLaterBlockFailureWaitsForItsTurn" },
+    { "spec": "readahead.qnt", "main": "readahead_omits_current", "property": "SameOutcome", "expect": "violation",
+      "note": "Fails TestWorkAheadCountsEveryBlock" },
 
     { "spec": "admission.qnt", "main": "admission_impl", "property": "Safety", "expect": "pass",
       "backends": ["simulate", "apalache", "tlc"], "steps": 4,

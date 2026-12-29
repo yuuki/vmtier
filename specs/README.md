@@ -34,7 +34,7 @@ with `make test-tla`.
 |---|---|---|
 | [`coldread.qnt`](coldread.qnt) | `cold.Reader.Search`, `selectPacks`, `cached`, `readRange`; `Repository.Select`, `RetireWindows`, `ClaimUnpublishedObjects` (`internal/catalog`); `archive.Collector.RunPass` | "Missing, corrupt or timed-out Cold data is an error, never an empty result; check catalog availability on every query, even with a warm cache"; ADR 0007's argument that a query holding an older plan finishes before its retired objects are deleted |
 | [`sharedread.qnt`](sharedread.qnt) | `Reader.cached`, `Reader.sharedRead`, `cacheGet`, `cachePut` (`internal/cold/cache.go`), `Reader.tryFlight`, `packSearch.takeAhead` (`internal/cold/ahead.go`) | "Caches hold only immutable, checksum-verified bytes"; one caller's timeout never fails another caller's read; a canceled caller starts no read; reads ahead leave shared reads for the other calls (ADR 0039) |
-| [`readahead.qnt`](readahead.qnt) | `Reader.Search`, `packSearch.readPack` (`internal/cold/reader.go`), `packSearch.workAhead`, `selectAhead`, `startRanges`, `exceeds` (`internal/cold/ahead.go`) | A query that reads its next packs ahead ends as one that takes one pack after another: with success, the same refusal or the same damaged pack (ADR 0039) |
+| [`readahead.qnt`](readahead.qnt) | `Reader.Search`, `packSearch.readPack` (`internal/cold/reader.go`), `packSearch.workAhead`, `selectAhead`, `startRanges`, `exceeds` (`internal/cold/ahead.go`) | A query that reads its next packs ahead ends as one that takes one pack after another: with success, the same refusal for its bytes or its number of blocks, or the same damaged pack (ADR 0039) |
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
 | [`groups.qnt`](groups.qnt) | `buildVerifiedPacks` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
 | [`workers.qnt`](workers.qnt) | `Archiver.RunPass`, `archivePass` (`internal/archive/sqlite.go`) | "After an ambiguous commit, reload coverage first"; one attempt for each stream; the retention check after the wait for a publication; no attempt after a lost lease (ADR 0039) |
@@ -79,8 +79,8 @@ decrement, context cancellation, eviction and the next call.
 for each pack its sizes, its damage and how far the query is with it (index being
 read, held, damaged; blocks selected; range read). Steps: start to read an index, its
 arrival or refusal by the request queue, select blocks ahead, start a range, select in
-turn, and finish the turn. A pack has one range, and the order of the result is
-tested, not modeled.
+turn, and finish the turn. A pack has one range. The order of the result and the
+refusal for the request budget are tested, not modeled.
 
 **admission.** State: the reserved bytes and, per request, its phase, whether
 it holds a reservation, the request context, the server's RPC context (live,
@@ -309,7 +309,7 @@ retirement order control. See the CI logs for the current state counts.
 | `s3budget_impl` `Safety` | pass | no violation | no violation up to 4 steps | 19,944,289 distinct states, no violation |
 | `sharedread_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,990,780 distinct states, no violation |
 | `sharedread_ahead` `Safety` (added with ADR 0039) | pass | | not run | 6,170,900 distinct states, no violation |
-| `readahead_impl` `Safety` (added with ADR 0039) | pass | | not run | 4,217,982 distinct states, no violation |
+| `readahead_impl` `Safety` (added with ADR 0039) | pass | | not run | 8,394,880 distinct states, no violation |
 | `s3budget_estimate` `Safety` (added with ADR 0039) | pass | | not run | 8,640,638 distinct states, no violation |
 | `admission_impl` `Safety` | pass | no violation | no violation up to 4 steps | 8,874,941 distinct states, no violation |
 | `groups_impl` `Safety` | pass | no violation | not run | 10,971 distinct states, no violation |
@@ -426,9 +426,11 @@ reuse.
 | `sharedread_ctx_checked_once` | `NoReadForCanceledCaller` | See above. | The context check on every iteration | `TestSharedReadTraceCanceledWaiterStartsNoRead` |
 | `sharedread_ahead_unbounded` | `AheadLeavesRoom` | Two reads ahead use both flights, and a call that needs its result is refused. | The limit in `Reader.tryFlight` | `TestReadsAheadLeaveSharedReads` |
 | `sharedread_ahead_join_abandoned` | `NoSpuriousCancellation` | A read ahead joins a read that its last waiter canceled; its query receives the cancellation error. | `flight.waiters == 0` in `Reader.tryFlight` starts nothing | `TestReadAheadStartsOnlyWhatItMay` |
-| `readahead_no_yield` | `SameOutcome` | The selected blocks of a later pack leave no room for the current one, and the query is refused. | `packSearch.exceeds` gives up the work ahead | `TestWorkAheadKeepsTheOutcome` |
+| `readahead_no_yield` | `SameOutcome` | An index that is read ahead leaves no room for the current pack, and the query is refused. | `packSearch.exceeds` gives up the work ahead | `TestWorkAheadKeepsTheOutcome` |
 | `readahead_fail_at_once` | `SameOutcome` | The index of a later pack is damaged, and the query reports it before it finished the current pack. | `packWork.err` waits for the turn of its pack | `TestLaterFailureWaitsForItsTurn` |
 | `readahead_takes_gap_room` | `GapRoomKept` | A later pack is selected in the last room, and the current range cannot pass over a gap. | The margins in `packSearch.exceeds` and `startRanges` | `TestWorkAheadLeavesRoomForGaps` |
+| `readahead_blocks_fail_at_once` | `SameOutcome` | The blocks of a later pack are damaged, and the query reports it before it finished the current pack. | `packSearch.nextGroup` takes the ranges in their order | `TestLaterBlockFailureWaitsForItsTurn` |
+| `readahead_omits_current` | `SameOutcome` | A later pack is selected while the blocks of the current one are not counted, and the query exceeds the most blocks. | `packSearch.pending` has them until they are in the result | `TestWorkAheadCountsEveryBlock` |
 | `admission_check_then_add` | `UsedWithinLimit` | Two requests read the same `used` and both add. | The CompareAndSwap loop in `queryMemory.reserve` | `TestAdmissionTraceConcurrentReservationsStayWithinLimit`: a stress test that catches it in every run with the race detector (`make race`, `make check`, CI) and in about 2 of 10 runs without |
 | `admission_leak_on_error` | `FinishedReleased` | A failed backend search keeps its reservation. | The deferred `reserved.close()` in `API.search` | `TestAdmissionErrorAndCancellationRelease` |
 | `admission_close_drops_error` | `NoTruncatedSuccess` | The deadline fires after the backend returned; the `AfterFunc` drops the blocks without an error and the server reports a shorter result as success. | `iterator.close` records `lease.ctx.Err()` | `TestAdmissionIteratorDeadlineReleasesAbandonedResults` |
