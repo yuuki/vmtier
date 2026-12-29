@@ -40,7 +40,7 @@ QUINT_SHARDS = {
     "admission.qnt": 1,
     "groups.qnt": 1,
     "readahead.qnt": 1,
-    "s3budget.qnt": 1,
+    "s3budget.qnt": 2,
     "sharedread.qnt": 1,
     "workers.qnt": 1,
     "lifecycle.qnt": 4,
