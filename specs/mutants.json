@@ -76,7 +76,7 @@
     },
     "ahead": {
       "package": "./internal/cold",
-      "run": "^(TestWorkAheadKeepsTheOutcome|TestLaterFailureWaitsForItsTurn|TestWorkAheadLeavesRoomForGaps|TestWorkAheadCountsEveryBlock|TestLaterBlockFailureWaitsForItsTurn)$",
+      "run": "^(TestWorkAheadKeepsTheOutcome|TestLaterFailureWaitsForItsTurn|TestWorkAheadLeavesRoomForGaps|TestWorkAheadCountsEveryBlock|TestLaterBlockFailureWaitsForItsTurn|TestRefusalAheadIsDecidedAgain)$",
       "env": {},
       "when": "expected",
       "what": "queries that read the blocks of their next packs ahead, compared with queries that take one pack after another, for random limits and damaged objects; the simulations compare no such queries. It runs only on the mutants that expect a detection of it"
