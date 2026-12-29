@@ -62,8 +62,10 @@ module s3budget {
   const MAX_PASSES: int
   // How many requests query 0 can have sent before the run begins.
   const SENT_BEFORE: Set[int]
-  // Whether queries join queued attempts of others.
-  const JOINS: bool
+  // Whether attempts belong to queries, which can join queued attempts of each other.
+  // Without queries the queue keeps the order of arrival, and the model leaves out the
+  // counts and the bound of the wait, which makes the other checks much faster.
+  const WITH_QUERIES: bool
   // Bounds that keep the state space finite.
   const MAX_TIME: int
   const MAX_RETRIES: int
@@ -162,7 +164,7 @@ module s3budget {
   // requestBudget.turn: the queued attempt that gets the admission that is due.
   def turn(s: Budget): int = {
     val oldest = s.queue.head()
-    if (not(FEWEST_FIRST) or (LIMIT_PASSES and s.passes >= MAX_PASSES)) oldest
+    if (not(WITH_QUERIES) or not(FEWEST_FIRST) or (LIMIT_PASSES and s.passes >= MAX_PASSES)) oldest
     else if (OTHERS_KEEP_TURN and not(ofQuery(oldest))) oldest
     else s.queue.tail().foldl(oldest, (best, a) =>
       if (not(ofQuery(a))) best
@@ -172,7 +174,7 @@ module s3budget {
 
   // Ghost: whether attempt a may get the next admission from the queue. This is
   // the requirement, stated without the search that turn does.
-  def mayGo(s: Budget, a: int): bool = {
+  def mayGo(s: Budget, a: int): bool = if (not(WITH_QUERIES)) a == s.queue.head() else {
     val oldest = s.queue.head()
     val rivals = s.queue.indices().map(i => s.queue[i]).filter(x => ofQuery(x))
     if (a == oldest)
@@ -195,8 +197,8 @@ module s3budget {
   // admitLocked: count the permit and the request, and set the pacing deadline.
   def admit(s: Budget, a: int): Budget = {
     ...s,
-    sent: s.sent.keys().mapBy(q => if (q == QUERY.get(a)) s.sent.get(q) + 1 else s.sent.get(q)),
-    left: ATTEMPTS.mapBy(x => if (x != a and isWaiting(s.pc.get(x))) s.left.get(x) - 1 else 0),
+    sent: if (not(WITH_QUERIES)) s.sent else s.sent.keys().mapBy(q => if (q == QUERY.get(a)) s.sent.get(q) + 1 else s.sent.get(q)),
+    left: if (not(WITH_QUERIES)) s.left else ATTEMPTS.mapBy(x => if (x != a and isWaiting(s.pc.get(x))) s.left.get(x) - 1 else 0),
     pc: s.pc.set(a, Holding),
     holds: s.holds.set(a, true),
     inFlight: s.inFlight + 1,
@@ -225,7 +227,7 @@ module s3budget {
     if (s.canceled.get(a))
       notifyIf({ ...s,
         pc: s.pc.set(a, Done(false)),
-        left: s.left.set(a, 0),
+        left: if (not(WITH_QUERIES)) s.left else s.left.set(a, 0),
         queue: s.queue.select(x => x != a),
         queued: s.queued - 1,
       }, NOTIFY_ON_CANCEL)
@@ -263,7 +265,7 @@ module s3budget {
       queue: s.queue.append(a),
       queued: s.queued + 1,
       // Each older attempt goes after at most MAX_PASSES others, and so does a.
-      left: s.left.set(a, s.queue.length() * (MAX_PASSES + 1) + MAX_PASSES),
+      left: if (not(WITH_QUERIES)) s.left else s.left.set(a, s.queue.length() * (MAX_PASSES + 1) + MAX_PASSES),
     }
 
   def isHead(s: Budget, a: int): bool = s.queue.length() > 0 and s.queue.head() == a
@@ -341,7 +343,7 @@ module s3budget {
   // Another query needs the object that a queued attempt reads, and waits for it too
   // (joinFlight in internal/cold).
   action join(a: int): bool = all {
-    JOINS,
+    WITH_QUERIES,
     isWaiting(b.pc.get(a)),
     ofQuery(a),
     nondet q = QUERIES.oneOf()
@@ -549,7 +551,7 @@ module s3budget {
 module s3budget_impl {
   import s3budget(
     ATTEMPTS = 0.to(3),
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false,
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     MAX_IN_FLIGHT = 2,
     MAX_QUEUED = 2,
@@ -570,7 +572,7 @@ module s3budget_impl {
 module s3budget_release_on_return {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     HOLD_UNTIL_CLOSE = false,
     NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -580,7 +582,7 @@ module s3budget_release_on_return {
 module s3budget_no_notify_on_cancel {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     NOTIFY_ON_CANCEL = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -590,7 +592,7 @@ module s3budget_no_notify_on_cancel {
 module s3budget_no_notify_on_admit {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     NOTIFY_ON_ADMIT = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -600,7 +602,7 @@ module s3budget_no_notify_on_admit {
 module s3budget_fast_path_ignores_queue {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     FAST_PATH_NEEDS_EMPTY_QUEUE = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -610,7 +612,7 @@ module s3budget_fast_path_ignores_queue {
 module s3budget_release_every_close {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     RELEASE_ONCE = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
   ).*
@@ -620,7 +622,7 @@ module s3budget_release_every_close {
 module s3budget_no_pacing {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 1,
-    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(3).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     PACE = false,
     ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
@@ -632,7 +634,7 @@ module s3budget_no_pacing {
 module s3budget_estimate {
   import s3budget(
     ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
-    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     ESTIMATE = true, ESTIMATE_FROM_NEXT = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true,
@@ -644,7 +646,7 @@ module s3budget_estimate {
 module s3budget_estimate_one_more {
   import s3budget(
     ATTEMPTS = 0.to(2), MAX_IN_FLIGHT = 2, MAX_QUEUED = 2, INTERVAL = 2, MAX_TIME = 6, MAX_RETRIES = 1,
-    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), JOINS = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
+    QUERY = 0.to(2).mapBy(_ => -1), MAX_PASSES = 3, SENT_BEFORE = Set(0), WITH_QUERIES = false, FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     ESTIMATE = true, ESTIMATE_FROM_NEXT = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true,
@@ -656,7 +658,7 @@ module s3budget_estimate_one_more {
 module s3budget_queries {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), JOINS = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
@@ -668,7 +670,7 @@ module s3budget_queries {
 module s3budget_arrival_order {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), JOINS = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
     FEWEST_FIRST = false, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
@@ -679,7 +681,7 @@ module s3budget_arrival_order {
 module s3budget_unlimited_passes {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), JOINS = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
     FEWEST_FIRST = true, LIMIT_PASSES = false, OTHERS_KEEP_TURN = true, COUNT_JOINED = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
@@ -690,7 +692,7 @@ module s3budget_unlimited_passes {
 module s3budget_queries_pass_others {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), JOINS = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = false, COUNT_JOINED = true,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
@@ -701,7 +703,7 @@ module s3budget_queries_pass_others {
 module s3budget_ignore_joined {
   import s3budget(
     ATTEMPTS = 0.to(3), MAX_IN_FLIGHT = 1, MAX_QUEUED = 3, INTERVAL = 1, MAX_TIME = 3, MAX_RETRIES = 0,
-    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), JOINS = true,
+    QUERY = 0.to(3).mapBy(a => if (a == 3) -1 else if (a == 0) 0 else 1), MAX_PASSES = 1, SENT_BEFORE = Set(0, 2), WITH_QUERIES = true,
     FEWEST_FIRST = true, LIMIT_PASSES = true, OTHERS_KEEP_TURN = true, COUNT_JOINED = false,
     HOLD_UNTIL_CLOSE = true, NOTIFY_ON_CANCEL = true, NOTIFY_ON_ADMIT = true, FAST_PATH_NEEDS_EMPTY_QUEUE = true,
     RELEASE_ONCE = true, PACE = true, ESTIMATE = false, ESTIMATE_FROM_NEXT = true,
