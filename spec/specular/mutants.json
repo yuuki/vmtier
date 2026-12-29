@@ -118,6 +118,10 @@
    "verdict": "accepted",
    "detail": "canonical"
   },
+  "later-block-failure-ends-query": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "later-failure-ends-query": {
    "suite": "dst",
    "verdict": "no run kept"
@@ -209,6 +213,10 @@
    "verdict": "rejected",
    "detail": "archPublish ok"
   },
+  "one-query-takes-every-read-ahead": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "publish-always-fails": {
    "suite": "dst",
    "verdict": "accepted",
@@ -288,6 +296,10 @@
    "verdict": "rejected",
    "detail": "archMpRecord ok"
   },
+  "refusal-ahead-is-final": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "replace-keeps-records": {
    "suite": "dst",
    "verdict": "rejected",
@@ -361,7 +373,15 @@
    "suite": "dst",
    "verdict": "no run kept"
   },
+  "work-ahead-omits-current-blocks": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
   "work-ahead-takes-gap-room": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "work-ahead-tightens-estimate": {
    "suite": "dst",
    "verdict": "no run kept"
   },

@@ -476,8 +476,13 @@ their next packs ahead with queries that take one pack after another (`ahead`).
 | `work-ahead-is-not-given-up` | A query is refused for its limit while its work ahead uses it. | `readahead_no_yield` | `ahead` must name S-READ-7: does |
 | `work-ahead-takes-gap-room` | A later pack is selected ahead without room for the gaps of a range. | `readahead_takes_gap_room` | `ahead` must name S-READ-7: does |
 | `later-failure-ends-query` | A query reports the failure of a later pack at once. | `readahead_fail_at_once` | `ahead` must name S-READ-7: does |
+| `later-block-failure-ends-query` | A query reports the failure of the blocks of a later pack at once. | `readahead_blocks_fail_at_once` | `ahead` must name S-READ-7: does |
+| `work-ahead-omits-current-blocks` | A later pack is selected without counting the blocks of the pack that the query reads. | `readahead_omits_current` | `ahead` must name S-READ-7: does |
+| `refusal-ahead-is-final` | A query is refused for a later pack that did not fit ahead of its turn. | none | `ahead` must name S-READ-7: does |
+| `work-ahead-tightens-estimate` | The estimate of the requests counts the room that the work ahead of the query holds. | none | `reads` must name S-BUD-3: does |
+| `one-query-takes-every-read-ahead` | A query starts reads ahead without regard to the other queries. | none | `reads` must name S-SHARE-3: does |
 
-All 84 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+All 89 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 
