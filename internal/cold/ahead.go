@@ -3,6 +3,7 @@ package cold
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -91,22 +92,22 @@ func (s *packSearch) workAhead(ctx context.Context) {
 }
 
 // workWhileWaiting returns when a read that the query waits for has ended, or its
-// context. Until then it works ahead whenever another of its reads ends.
+// context. Until then it works ahead whenever any of its other reads ends.
 func (s *packSearch) workWhileWaiting(ctx context.Context, flight *sharedRead) {
 	for {
-		running := s.runningAhead()
-		other := slices.IndexFunc(running, func(f *sharedRead) bool { return f != flight })
-		if other < 0 {
+		ends := []reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())}, {Dir: reflect.SelectRecv, Chan: reflect.ValueOf(flight.done)}}
+		for _, other := range s.runningAhead() {
+			if other != flight {
+				ends = append(ends, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(other.done)})
+			}
+		}
+		if len(ends) == 2 {
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if ended, _, _ := reflect.Select(ends); ended < 2 {
 			return
-		case <-flight.done:
-			return
-		case <-running[other].done:
-			s.workAhead(ctx)
 		}
+		s.workAhead(ctx)
 	}
 }
 

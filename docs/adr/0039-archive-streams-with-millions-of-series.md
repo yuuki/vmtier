@@ -538,9 +538,9 @@ Without a change, a query reads the index of every pack in its range.
 
     | Latency | Only indexes ahead | Blocks ahead too |
     | ---: | ---: | ---: |
-    | 20 ms | 3.0 s | 2.7 s |
+    | 20 ms | 3.0 s | 2.6 s |
     | 50 ms | 5.9 s | 3.0 s |
-    | 100 ms | 10.9 s | 5.5 s |
+    | 100 ms | 10.9 s | 5.2 s |
 
     At 100 ms the limit is the 4 reads that one query may have at a time, half of the 8
     requests in flight. The latency of real S3 was not measured.

@@ -455,11 +455,12 @@ func TestBlocksAreReadWhileAQueryWaits(t *testing.T) {
 		}
 		f.reader.Store = store
 		f.reader.searches.Store(c.others)
+		var got []storage.MetricBlock
 		var err error
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, err = f.reader.Search(t.Context(), q)
+			got, err = f.reader.Search(t.Context(), q)
 		}()
 		what := fmt.Sprintf("%s%d other queries: the query does not have %d reads of blocks", aheadProperty, c.others, c.want)
 		eventually(t, what, func() bool { n, _ := store.ranges(); return n == c.want })
@@ -482,6 +483,11 @@ func TestBlocksAreReadWhileAQueryWaits(t *testing.T) {
 		if _, peak := store.ranges(); err != nil || peak != c.want {
 			t.Errorf("%s%d other queries: %d reads of blocks at a time, want %d: %v", aheadProperty, c.others, peak, c.want, err)
 		}
+		var want []float64
+		for i := range 12 {
+			want = append(want, float64(i), float64(i), float64(i))
+		}
+		assertValues(t, got, want...)
 		if n := f.reader.searches.Load(); n != c.others {
 			t.Errorf("%d queries remain counted, want %d", n, c.others)
 		}
@@ -593,5 +599,51 @@ func TestMaxParsedRatio(t *testing.T) {
 		if got, most := pack.IndexMemoryEstimate(parsed), maxParsedRatio*int64(len(data))/2; got > most {
 			t.Errorf("%d labels: %d bytes decoded from %d, want at most half of the bound", labels, got, len(data))
 		}
+	}
+}
+
+// A later pack that does not fit ahead of its turn is no refusal: in its turn the query
+// has the room that the work ahead must leave.
+func TestRefusalAheadIsDecidedAgain(t *testing.T) {
+	f := newFixture(t, longAge, []string{"1:2"}, []string{"hot"})
+	rows := make([]int64, 8192)
+	for i := range rows {
+		rows[i] = int64(i * 100 / len(rows))
+	}
+	for i := range int64(2) {
+		series := []seriesFixture{{map[string]string{"__name__": "up"}, []int64{1}}}
+		if i == 1 {
+			// 24 blocks of 256 KiB when decoded are 6 MiB.
+			for j := range 24 {
+				series = append(series, seriesFixture{map[string]string{"__name__": "up", "instance": fmt.Sprint(j)}, rows})
+			}
+		}
+		idx, data := buildPack(t, pack.Tenant{AccountID: 1, ProjectID: 2}, i*100, series)
+		publish(t, f.db, "1:2", "hot", i*100, putEncodedPack(t, f.blobs, "1:2", idx, data, pack.IndexEncodingBinary))
+	}
+	f.reader.Store = &budgetStore{BlobStore: f.blobs}
+	packs := planned(t, f)
+	for i := range packs {
+		packs[i].Start, packs[i].End = int64(i)*100, int64(i+1)*100
+	}
+	q := storage.NewSearchQuery(1, 2, 0, 199, nil, 100)
+	matcher, err := gateway.CompileMatcher(q.TagFilterss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &packSearch{r: f.reader, sq: q, tenant: "1:2", matcher: matcher, selected: packs, limit: 9 << 20, aheadLimit: 8, ahead: map[int]*aheadRead{}, packs: map[int]*packWork{}}
+	defer s.abandonAhead()
+	s.readAhead(t.Context(), 0)
+	<-s.ahead[1].flight.done
+	if s.selectAhead(t.Context(), 1) || s.packs[1] == nil {
+		t.Fatal("the second pack fits ahead of its turn, so the test shows nothing")
+	}
+	for turn := range packs {
+		if err := s.readPack(t.Context(), turn); err != nil {
+			t.Fatalf("%sthe query has room for pack %d in its turn: %v", workAheadProperty, turn, err)
+		}
+	}
+	if len(s.result) != 26 {
+		t.Fatalf("%s%d blocks, want 26", workAheadProperty, len(s.result))
 	}
 }
