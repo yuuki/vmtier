@@ -337,13 +337,26 @@ A pack that a query does not read has no series that the query matches. The quer
 - Assumes: A-CAT-1
 - Note: The proof covers the range with its limit on long names, the names of a query with several alternatives, and the decision, for a model that was written by hand after the Go code. It holds for any total order of the names; that the byte order of Go strings is one is a premise. The code finds the name in a sorted list, which the model does not do. That the matcher lists every name that a query can match is tested and fuzzed. That the range survives the catalog, its copies and its upgrades is tested.
 
+### S-READ-7 WorkAheadKeepsTheOutcome
+
+A query that reads its next packs ahead ends exactly as one that takes one pack after another: with the same blocks in the same order, the same refusal for its limit, or the error of the same pack. Its charges never exceed its limit, and the blocks and ranges of later packs leave the current range the room for its gaps.
+
+- Status: **checked**
+- Formal statement: `SameOutcome` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `ChargesMatch` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `ChargesWithinLimit` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint); `GapRoomKept` in [`specs/readahead.qnt`](../specs/readahead.qnt) (quint)
+- Code: `workAhead` (`internal/cold/ahead.go`), `selectAhead` (`internal/cold/ahead.go`), `takeArrived` (`internal/cold/ahead.go`), `startRanges` (`internal/cold/ahead.go`), `releasePack` (`internal/cold/ahead.go`), `abandonAhead` (`internal/cold/ahead.go`), `exceeds` (`internal/cold/ahead.go`), `readPack` (`internal/cold/reader.go`), `selectPack` (`internal/cold/reader.go`), `nextGroup` (`internal/cold/reader.go`)
+- Checked by: `model-checking`, `mutation`, `unit-test`
+- Tests: `TestWorkAheadKeepsTheOutcome`, `TestLaterFailureWaitsForItsTurn`, `TestWorkAheadLeavesRoomForGaps`, `TestWorkAheadCountsEveryBlock`, `TestLaterBlockFailureWaitsForItsTurn`, `TestRefusalAheadIsDecidedAgain`, `TestJSONIndexesAheadStayWithinTheLimit`, `TestMaxParsedRatio`, `TestBlocksAreReadAhead`, `TestFullRequestQueueDoesNotFailBlocksAhead`, `TestReadsAheadYieldToTheirQuery`
+- Code mutants that a suite must detect through it: `work-ahead-is-not-given-up` (ahead), `work-ahead-takes-gap-room` (ahead), `later-failure-ends-query` (ahead), `work-ahead-omits-current-blocks` (ahead), `later-block-failure-ends-query` (ahead), `refusal-ahead-is-final` (ahead)
+- Assumes: A-GO-1
+- Note: The model has three packs with one range each, and limits of a few units for the bytes and for the number of blocks. The order of the blocks, packs with several ranges and the real sizes are tested, with random limits and damaged objects against a reader without work ahead. A deadline is outside the property, and so is the refusal for the request budget, which depends on the time that is left: work ahead changes when a query ends. That it does not make the estimate of the requests stricter is tested under S-BUD-3.
+
 ### S-SHARE-1 SharedReadsIsolated
 
 One caller's timeout or cancellation never fails another caller's read, and a caller whose context ended starts no backend read.
 
 - Status: **checked**
 - Formal statement: `LiveWaitersNotCanceled` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint); `NoSpuriousCancellation` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint); `NoReadForCanceledCaller` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `sharedRead` (`internal/cold/cache.go`), `startAhead` (`internal/cold/ahead.go`)
+- Code: `sharedRead` (`internal/cold/cache.go`), `tryFlight` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
 - Tests: `TestSharedReadTraceAbandonedFlightIsNotJoined`, `TestSharedReadTraceCanceledWaiterStartsNoRead`, `TestReadAheadStartsOnlyWhatItMay`
 - Code mutants that a suite must detect through it: `read-ahead-joins-canceled-read` (reads)
@@ -351,16 +364,16 @@ One caller's timeout or cancellation never fails another caller's read, and a ca
 
 ### S-SHARE-3 ReadsAheadLeaveRoom
 
-Reads ahead never take the shared reads that other calls need: a call that waits for its result is refused only if such calls alone use all but the share of the reads ahead. A read ahead that finds no room does not start, and does not fail its query.
+Reads ahead never take the shared reads that other calls need: a call that waits for its result is refused only if such calls alone use all but the share of the reads ahead. A read ahead that finds no room does not start, and does not fail its query. The queries that run divide the reads ahead, and each may have at least one.
 
 - Status: **checked**
 - Formal statement: `AheadLeavesRoom` in [`specs/sharedread.qnt`](../specs/sharedread.qnt) (quint)
-- Code: `startAhead` (`internal/cold/ahead.go`), `readsAhead` (`internal/cold/ahead.go`)
+- Code: `tryFlight` (`internal/cold/ahead.go`), `mayStart` (`internal/cold/ahead.go`), `startAhead` (`internal/cold/ahead.go`), `readsAhead` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestReadsAheadLeaveSharedReads`, `TestIndexesAreReadAhead`, `TestFailedQueryAbandonsReadsAhead`, `TestFullRequestQueueDoesNotFailReadsAhead`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
-- Code mutants that a suite must detect through it: `reads-ahead-use-every-slot` (reads)
+- Tests: `TestReadsAheadLeaveSharedReads`, `TestIndexesAreReadAhead`, `TestBlocksAreReadAhead`, `TestBlocksAreReadWhileAQueryWaits`, `TestFullRequestQueueDoesNotFailBlocksAhead`, `TestFailedQueryAbandonsReadsAhead`, `TestFullRequestQueueDoesNotFailReadsAhead`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
+- Code mutants that a suite must detect through it: `reads-ahead-use-every-slot` (reads), `one-query-takes-every-read-ahead` (reads)
 - Assumes: A-GO-1
-- Note: The model has two flights, of which reads ahead may use one, and counts abandoned reads until their backend unwinds. The limits by the requests in flight and the queue of the budget and by the jobs of the disk cache are tested, not modeled.
+- Note: The model has two flights, of which reads ahead may use one, and counts abandoned reads until their backend unwinds. The division between the queries, the limits by the requests in flight and the queue of the budget and by the jobs of the disk cache are tested, not modeled.
 
 ### S-ADM-2 NoTruncatedSuccess
 
@@ -390,10 +403,10 @@ A query that is refused for the request budget could not send the requests that 
 
 - Status: **checked**
 - Formal statement: `EstimateIsLowerBound` in [`specs/s3budget.qnt`](../specs/s3budget.qnt) (quint)
-- Code: `earliest` (`internal/objectstore/budget.go`), `checkRequests` (`internal/cold/ahead.go`), `missingIndexes` (`internal/cold/ahead.go`), `blockRequests` (`internal/cold/ahead.go`)
+- Code: `earliest` (`internal/objectstore/budget.go`), `checkRequests` (`internal/cold/ahead.go`), `missingIndexes` (`internal/cold/ahead.go`), `blockRequests` (`internal/cold/ahead.go`), `roomInTurn` (`internal/cold/ahead.go`)
 - Checked by: `model-checking`, `mutation`, `unit-test`
-- Tests: `TestEarliestRequestIsALowerBound`, `TestQueryBeyondTheRequestBudget`, `TestRequestEstimateCountsOnlyNewReads`, `TestRequestEstimateMatchesRanges`, `TestGapsInRequestEstimateOfAQuery`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
-- Code mutants that a suite must detect through it: `cached-index-counts-as-request` (reads), `estimate-one-interval-more` (budget), `estimate-adds-up-held-gaps` (reads)
+- Tests: `TestEarliestRequestIsALowerBound`, `TestQueryBeyondTheRequestBudget`, `TestRequestEstimateCountsOnlyNewReads`, `TestRequestEstimateMatchesRanges`, `TestGapsInRequestEstimateOfAQuery`, `TestWorkAheadKeepsTheRequestEstimate`, `TestRequestsAreCheckedInTurn`, `TestReadsAheadWithTheS3Budget`, `TestReadsAheadWithDiskCache`
+- Code mutants that a suite must detect through it: `cached-index-counts-as-request` (reads), `estimate-one-interval-more` (budget), `estimate-adds-up-held-gaps` (reads), `work-ahead-tightens-estimate` (reads)
 - Assumes: A-GO-1
 - Note: The model checks the estimate. That a query counts only what it needs is tested. While the persistent index cache recovers, every index may be on disk and none is counted. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished.
 

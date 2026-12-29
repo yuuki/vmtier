@@ -48,8 +48,10 @@ type Reader struct {
 	// JSON first, then binary. indexNanos is the time that the searches
 	// spent to decode and select from them, without object I/O.
 	indexReads, indexNanos [2]atomic.Uint64
-	CacheHits              atomic.Uint64
-	CacheMisses            atomic.Uint64
+	// searches is the number of queries that run.
+	searches    atomic.Int64
+	CacheHits   atomic.Uint64
+	CacheMisses atomic.Uint64
 	// CorruptReads counts object reads whose bytes are not the recorded
 	// object: a SHA-256 or a length that differs from the catalog or the pack
 	// directory, an object larger than its recorded size, or a directory whose
@@ -270,7 +272,9 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 	if coverage < required && sq.MaxTimestamp >= coverage && sq.MinTimestamp < required {
 		return nil, fmt.Errorf("unarchived required interval [%d,%d)", coverage, required)
 	}
-	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit, selected: selected, aheadLimit: r.readsAhead(), ahead: map[int]*aheadRead{}, indexRequests: len(selected)}
+	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit, selected: selected, aheadLimit: r.readsAhead(), ahead: map[int]*aheadRead{}, packs: map[int]*packWork{}, indexRequests: len(selected)}
+	r.searches.Add(1)
+	defer r.searches.Add(-1)
 	defer r.recordWork(&search.work)
 	defer search.abandonAhead()
 	if r.Disk != nil {
@@ -286,7 +290,6 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 		if e := ctx.Err(); e != nil {
 			return nil, e
 		}
-		search.readAhead(ctx, turn)
 		if e := search.readPack(ctx, turn); e != nil {
 			return nil, e
 		}
@@ -316,6 +319,18 @@ type packSearch struct {
 	// selected, and aheadEnd is the first pack for which none was tried.
 	ahead                map[int]*aheadRead
 	aheadLimit, aheadEnd int
+	// turn is the pack that the query reads now. current is its selection, or nil while
+	// the query still needs its index, and packs are the later packs whose index it has.
+	turn    int
+	current *packWork
+	packs   map[int]*packWork
+	// pending counts the selected blocks of current and packs. tentative is set while the
+	// query selects from a later pack, and full once one did not fit.
+	pending   int
+	tentative bool
+	full      bool
+	// flying are the reads ahead of the query, of which some may have ended.
+	flying []*sharedRead
 	// diskCharged is the end of the disk waits that reads ahead were charged for.
 	diskCharged time.Time
 	// gapBytes counts the bytes that lie between selected blocks and were read with
@@ -338,10 +353,70 @@ func (s *packSearch) checkIndexBytes() error {
 	return nil
 }
 
-// readPack appends the matching blocks of one selected pack to the result.
+// readPack appends the matching blocks of the pack whose turn it is to the result.
 func (s *packSearch) readPack(ctx context.Context, turn int) error {
+	s.turn = turn
+	s.workAhead(ctx)
+	p := s.packs[turn]
+	delete(s.packs, turn)
+	switch {
+	case p == nil:
+		data, err := s.readIndex(ctx, turn)
+		if err != nil {
+			return err
+		}
+		p = &packWork{data: data}
+	case p.err != nil:
+		return p.err
+	case p.idx == nil:
+		s.work.ahead -= s.selected[turn].Ref.IndexBytes
+	}
+	s.aheadEnd = max(s.aheadEnd, turn+1)
+	defer s.releasePack(p)
+	key := s.selected[turn].Ref.DataKey
+	if p.idx == nil {
+		if err := s.selectPack(ctx, turn, p); err != nil {
+			return err
+		}
+	} else if err := s.checkRequests(ctx, turn+1, key, p.blocks[p.next:]); err != nil {
+		return err
+	}
+	s.current = p
+	defer func() { s.current = nil }()
+	decoded, err := s.readBlocks(ctx, key, p)
+	if err != nil {
+		return err
+	}
+	s.pending -= len(p.blocks)
+	s.result = append(s.result, decoded...)
+	return nil
+}
+
+// readIndex returns the encoded index of a selected pack.
+func (s *packSearch) readIndex(ctx context.Context, turn int) ([]byte, error) {
 	entry := s.selected[turn]
-	idx, err := s.readIndex(ctx, turn)
+	ref := entry.Ref
+	data, taken, err := s.takeAhead(ctx, turn)
+	if s.exceeds(ref.IndexBytes) {
+		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
+	}
+	if taken {
+		return data, err
+	}
+	if s.r.Disk == nil {
+		return s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
+	}
+	return s.r.cachedBytes(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey, &s.diskBudget)
+}
+
+// selectPack selects the blocks of a pack from its index, charging the bytes of the
+// index, its decoded size and the work of the blocks, and checks that the request
+// budget admits their reads.
+func (s *packSearch) selectPack(ctx context.Context, turn int, p *packWork) error {
+	entry, before := s.selected[turn], s.work
+	idx, err := s.decodeIndex(ctx, p.data, entry)
+	// The current pack must not keep what it charged after an error either.
+	p.charged.index = s.work.index - before.index
 	if err != nil {
 		return err
 	}
@@ -353,51 +428,50 @@ func (s *packSearch) readPack(ctx context.Context, turn int) error {
 	if err := s.checkRequests(ctx, turn+1, entry.Ref.DataKey, blocks); err != nil {
 		return err
 	}
-	decoded, err := s.readBlocks(ctx, entry.Ref.DataKey, idx, blocks)
-	if err != nil {
-		return err
-	}
-	s.result = append(s.result, decoded...)
-	s.work.index = 0
+	p.data, p.idx, p.blocks = nil, idx, blocks
+	p.charged.read = s.work.read - before.read
+	p.charged.decoded = s.work.decoded - before.decoded
+	p.charged.result = s.work.result - before.result
+	s.pending += len(blocks)
 	return nil
 }
 
-// readIndex reads the directory of a selected pack, charging both its bytes
+// maxParsedRatio bounds pack.IndexMemoryEstimate of a JSON index by its encoded size.
+// A label has the least text for its estimate: at least 8 bytes in the object and 5 in
+// the native name, for 98.
+const maxParsedRatio = 16
+
+// decodeIndex decodes the directory of a selected pack, charging both its bytes
 // and its decoded size, and checks it against the catalog. For a binary index
 // it returns only the series that can match the query.
-func (s *packSearch) readIndex(ctx context.Context, turn int) (*pack.Index, error) {
-	entry := s.selected[turn]
-	ref := entry.Ref
-	data, taken, err := s.takeAhead(ctx, turn)
-	if s.exceeds(ref.IndexBytes) {
+func (s *packSearch) decodeIndex(ctx context.Context, data []byte, entry selectedPack) (*pack.Index, error) {
+	if s.exceeds(entry.Ref.IndexBytes) {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
-	}
-	if taken {
-		// The error of the read is checked below.
-	} else if s.r.Disk == nil {
-		data, err = s.r.cached(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes)
-	} else {
-		data, err = s.r.cachedBytes(ctx, ref.IndexKey, 0, -1, ref.IndexSHA256, ref.IndexBytes, entry.diskKey, &s.diskBudget)
-	}
-	if err != nil {
-		return nil, err
 	}
 	s.work.read += int64(len(data))
 	s.work.observe()
 	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.ReadBytes, "query index/read byte limit exceeded")
 	}
-	if int64(len(data)) != ref.IndexBytes {
+	if int64(len(data)) != entry.Ref.IndexBytes {
 		return nil, s.r.corrupt("index disagrees with committed pack descriptor")
 	}
 	var idx *pack.Index
+	var err error
 	encoding, started := indexEncoding(data), time.Now()
+	// The decoder of a JSON index needs the memory before the query can charge it, so
+	// it runs ahead only if the largest result fits.
+	if s.tentative && encoding != 1 && s.exceeds(maxParsedRatio*int64(len(data))) {
+		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
+	}
 	if encoding == 1 {
 		idx, err = s.selectSeries(ctx, data, entry)
 	} else {
 		idx, err = s.parseIndex(data, entry)
 	}
-	s.r.indexReads[encoding].Add(1)
+	if !s.tentative || querylimit.Reason(err) == "" {
+		s.r.indexReads[encoding].Add(1)
+	}
 	s.r.indexNanos[encoding].Add(uint64(time.Since(started)))
 	if err != nil {
 		return nil, err
@@ -423,10 +497,9 @@ func (s *packSearch) parseIndex(data []byte, entry selectedPack) (*pack.Index, e
 	if err != nil {
 		return nil, err
 	}
-	// Only one parsed directory is needed at a time. Charge its structural
-	// estimate while processing this pack, rather than summing historical
-	// directories that are no longer retained by the query.
-	s.work.index = pack.IndexMemoryEstimate(idx)
+	// Charge the structural estimate of a directory while the query holds its pack,
+	// rather than summing historical directories that it no longer retains.
+	s.work.index += pack.IndexMemoryEstimate(idx)
 	s.work.observe()
 	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
@@ -456,7 +529,7 @@ func (s *packSearch) selectSeries(ctx context.Context, data []byte, entry select
 		return nil, err
 	}
 	// The selection holds bitmaps of the series and the candidate list.
-	s.work.index = 256 + int64(view.SeriesCount()) + int64(len(candidates))*8
+	s.work.index += 256 + int64(view.SeriesCount()) + int64(len(candidates))*8
 	s.work.observe()
 	if s.exceeds(0) {
 		return nil, querylimit.Errorf(querylimit.DecodedBytes, "query parsed-index work budget exceeded")
@@ -524,7 +597,7 @@ func (s *packSearch) selectBlocks(idx *pack.Index) ([]selectedBlock, error) {
 			// names and per-block/selection/response bookkeeping allowances.
 			read, decoded := b.Length, int64(b.Rows)*32
 			resultEstimate := int64(len(series.NativeName))*2 + 512
-			if s.exceeds(read+decoded+resultEstimate) || len(s.result)+len(blocks) >= 100000 {
+			if s.exceeds(read+decoded+resultEstimate) || len(s.result)+s.pending+len(blocks) >= 100000 {
 				return nil, querylimit.Errorf(querylimit.DecodedBytes, "query decoded/read budget exceeded")
 			}
 			s.work.read += read
@@ -577,47 +650,75 @@ func (s *packSearch) gapRoom() gapRoom {
 	return gapRoom{total: s.limit - s.gapBytes, held: s.limit - s.work.used()}
 }
 
-// readBlocks reads and decodes the selected blocks of one object, which are in the
-// order of their offsets.
-func (s *packSearch) readBlocks(ctx context.Context, key string, idx *pack.Index, blocks []selectedBlock) ([]storage.MetricBlock, error) {
+// readBlocks reads and decodes the selected blocks of one object, in the order of
+// their offsets. Before it waits for a read it starts others.
+func (s *packSearch) readBlocks(ctx context.Context, key string, p *packWork) ([]storage.MetricBlock, error) {
 	var result []storage.MetricBlock
-	for first := 0; first < len(blocks); {
+	for len(p.ranges) > 0 || p.next < len(p.blocks) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		group, raw, err := s.readGroup(ctx, key, blocks, first)
+		if len(p.ranges) == 0 || p.ranges[0].flight != nil {
+			s.workAhead(ctx)
+		}
+		group, raw, gaps, err := s.nextGroup(ctx, key, p)
+		if err == nil {
+			result, err = loadGroup(ctx, result, p.idx, group, raw)
+		}
+		s.work.gaps -= gaps
 		if err != nil {
 			return nil, err
 		}
-		if result, err = loadGroup(ctx, result, idx, group, raw); err != nil {
-			return nil, err
-		}
-		s.work.gaps = 0
-		first += len(group)
 	}
 	return result, nil
 }
 
+// nextGroup returns the next blocks of a pack that share one read, the bytes from the
+// first to the last of them, and the bytes of the gaps that it charged.
+func (s *packSearch) nextGroup(ctx context.Context, key string, p *packWork) ([]selectedBlock, []byte, int64, error) {
+	if len(p.ranges) == 0 {
+		group, raw, gaps, err := s.readGroup(ctx, key, p.blocks, p.next)
+		p.next += len(group)
+		return group, raw, gaps, err
+	}
+	next := p.ranges[0]
+	p.ranges = p.ranges[1:]
+	if next.flight == nil {
+		return next.group, next.raw, 0, nil
+	}
+	s.workWhileWaiting(ctx, next.flight)
+	raw, err := s.r.awaitFlight(ctx, next.flight, nil)
+	if errors.Is(err, objectstore.ErrRequestQueueFull) {
+		// Other requests filled the queue of the budget. The query would have sent this
+		// one only now.
+		first, last := next.group[0].ref, next.group[len(next.group)-1].ref
+		raw, err = s.r.readRange(ctx, key, next.group, first.Offset, last.Offset+last.Length-first.Offset)
+	}
+	return next.group, raw, next.gaps, err
+}
+
 // readGroup returns the blocks starting at first that share one read, and the
 // bytes from the first to the last of them: a cached block alone, or the near
-// blocks that fit in one combined range.
-func (s *packSearch) readGroup(ctx context.Context, key string, blocks []selectedBlock, first int) ([]selectedBlock, []byte, error) {
+// blocks that fit in one combined range, with the bytes of their gaps.
+func (s *packSearch) readGroup(ctx context.Context, key string, blocks []selectedBlock, first int) ([]selectedBlock, []byte, int64, error) {
 	r, b := s.r, blocks[first].ref
-	if raw, hit := r.cacheGet(cacheKey(key, b.Offset, b.Length, b.SHA256)); hit {
+	if raw, hit := r.cacheGet(blockCacheKey(key, b)); hit {
 		r.CacheHits.Add(1)
-		return blocks[first : first+1], raw, nil
+		return blocks[first : first+1], raw, 0, nil
 	}
 	last, length, gaps := r.combinedRange(key, blocks, first, s.gapRoom())
-	s.gapBytes += gaps
-	s.work.gaps = gaps
-	s.work.observe()
+	s.chargeGaps(gaps)
 	r.CacheMisses.Add(uint64(last - first))
 	group := blocks[first:last]
 	raw, err := r.readRange(ctx, key, group, b.Offset, length)
-	if err != nil {
-		return nil, nil, err
-	}
-	return group, raw, nil
+	return group, raw, gaps, err
+}
+
+// chargeGaps charges the gaps of a range until the query has decoded it.
+func (s *packSearch) chargeGaps(gaps int64) {
+	s.gapBytes += gaps
+	s.work.gaps += gaps
+	s.work.observe()
 }
 
 // combinedRange returns the end of the blocks from first on, which is not cached,
@@ -663,7 +764,12 @@ func rangeCacheKey(key string, group []selectedBlock, length int64) string {
 // readRange reads the combined range [start,start+length) of group's blocks
 // once for all concurrent callers, verifying each block before caching it.
 func (r *Reader) readRange(ctx context.Context, key string, group []selectedBlock, start, length int64) ([]byte, error) {
-	return r.sharedRead(ctx, rangeCacheKey(key, group, length), func(readCtx context.Context) ([]byte, error) {
+	return r.flightRead(ctx, rangeCacheKey(key, group, length), nil, r.rangeRead(key, group, start, length))
+}
+
+// rangeRead is the shared read of a combined range.
+func (r *Reader) rangeRead(key string, group []selectedBlock, start, length int64) flightFunc {
+	return func(readCtx context.Context, _ *indexdisk.Waiters) ([]byte, error) {
 		// Recheck every block after admission. A flight that just finished
 		// may have populated all of this range while we were planning it.
 		if cached := r.cachedRange(key, group, length); cached != nil {
@@ -697,7 +803,7 @@ func (r *Reader) readRange(ctx context.Context, key string, group []selectedBloc
 			r.cachePut(cacheKey(key, ref.Offset, ref.Length, ref.SHA256), data[offset:offset+ref.Length])
 		}
 		return data, nil
-	})
+	}
 }
 
 // cachedRange returns the combined range of a group if all its blocks are cached.

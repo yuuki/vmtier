@@ -28,7 +28,7 @@
  *            check, then join, create (and spawn the read), refuse, or find
  *            an abandoned flight. A context that ends right after the check is
  *            the cancel step that follows;
- *   ahead    Reader.startAhead: join, create or skip, under the lock;
+ *   ahead    Reader.tryFlight: join, create or skip, under the lock;
  *   drain    the select on an abandoned flight returning, merged with the
  *            next loop iteration (sound: done channels and contexts stay
  *            done). When both the context and the flight are done, Go's

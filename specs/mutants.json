@@ -69,10 +69,17 @@
     },
     "reads": {
       "package": "./internal/cold",
-      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget|TestGapsInRequestEstimateOfAQuery)$",
+      "run": "^(TestReadsAheadLeaveSharedReads|TestReadAheadStartsOnlyWhatItMay|TestQueryBeyondTheRequestBudget|TestGapsInRequestEstimateOfAQuery|TestWorkAheadKeepsTheRequestEstimate|TestBlocksAreReadWhileAQueryWaits)$",
       "env": {},
       "when": "expected",
       "what": "queries that read indexes ahead and queries near the limit of the request budget; the simulations run no concurrent queries. It runs only on the mutants that expect a detection of it"
+    },
+    "ahead": {
+      "package": "./internal/cold",
+      "run": "^(TestWorkAheadKeepsTheOutcome|TestLaterFailureWaitsForItsTurn|TestWorkAheadLeavesRoomForGaps|TestWorkAheadCountsEveryBlock|TestLaterBlockFailureWaitsForItsTurn|TestRefusalAheadIsDecidedAgain)$",
+      "env": {},
+      "when": "expected",
+      "what": "queries that read the blocks of their next packs ahead, compared with queries that take one pack after another, for random limits and damaged objects; the simulations compare no such queries. It runs only on the mutants that expect a detection of it"
     },
     "budget": {
       "package": "./internal/objectstore",
@@ -1461,6 +1468,135 @@
       ],
       "expect": {
         "reads": "S-BUD-3"
+      }
+    },
+    {
+      "id": "work-ahead-is-not-given-up",
+      "class": "a step is left out",
+      "description": "A query is refused for its limit while its work ahead uses it.",
+      "file": "internal/cold/ahead.go",
+      "model": "readahead_no_yield",
+      "edits": [
+        {
+          "find": "\ts.abandonAhead()\n\ts.aheadLimit = 0\n",
+          "replace": ""
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "work-ahead-takes-gap-room",
+      "class": "a bound is missing",
+      "description": "A later pack is selected ahead without room for the gaps of a range.",
+      "file": "internal/cold/ahead.go",
+      "model": "readahead_takes_gap_room",
+      "edits": [
+        {
+          "find": "s.limit-maxCombinedRangeBytes-s.work.used()",
+          "replace": "s.limit-s.work.used()"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "later-failure-ends-query",
+      "class": "a step is out of order",
+      "description": "A query reports the failure of a later pack at once.",
+      "file": "internal/cold/reader.go",
+      "model": "readahead_fail_at_once",
+      "edits": [
+        {
+          "find": "\t\tgroup, raw, gaps, err := s.nextGroup(ctx, key, p)\n",
+          "replace": "\t\tfor _, later := range s.packs {\n\t\t\tif later.err != nil {\n\t\t\t\treturn nil, later.err\n\t\t\t}\n\t\t}\n\t\tgroup, raw, gaps, err := s.nextGroup(ctx, key, p)\n"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "work-ahead-omits-current-blocks",
+      "class": "a condition is left out",
+      "description": "A later pack is selected without counting the blocks of the pack that the query reads.",
+      "file": "internal/cold/reader.go",
+      "model": "readahead_omits_current",
+      "edits": [
+        {
+          "find": "\ts.current = p\n",
+          "replace": "\ts.pending -= len(p.blocks)\n\ts.current = p\n"
+        },
+        {
+          "find": "\ts.pending -= len(p.blocks)\n\ts.result = append",
+          "replace": "\ts.result = append"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "later-block-failure-ends-query",
+      "class": "a step is out of order",
+      "description": "A query reports the failure of the blocks of a later pack at once.",
+      "file": "internal/cold/reader.go",
+      "model": "readahead_blocks_fail_at_once",
+      "edits": [
+        {
+          "find": "\traw, err := s.r.awaitFlight(ctx, next.flight, nil)\n",
+          "replace": "\traw, err := s.r.awaitFlight(ctx, next.flight, nil)\n\tfor _, later := range s.packs {\n\t\tfor _, started := range later.ranges {\n\t\t\tif started.flight == nil {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tselect {\n\t\t\tcase <-started.flight.done:\n\t\t\t\tif started.flight.err != nil {\n\t\t\t\t\treturn nil, nil, next.gaps, started.flight.err\n\t\t\t\t}\n\t\t\tdefault:\n\t\t\t}\n\t\t}\n\t}\n"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "refusal-ahead-is-final",
+      "class": "a condition is too strong",
+      "description": "A query is refused for a later pack that did not fit ahead of its turn.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "\tif querylimit.Reason(err) != \"\" {\n\t\ts.full = true\n",
+          "replace": "\tif false {\n\t\ts.full = true\n"
+        }
+      ],
+      "expect": {
+        "ahead": "S-READ-7"
+      }
+    },
+    {
+      "id": "work-ahead-tightens-estimate",
+      "class": "a condition is too strong",
+      "description": "The estimate of the requests counts the room that the work ahead of the query holds.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "s.r.blockRequests(key, blocks, s.roomInTurn())",
+          "replace": "s.r.blockRequests(key, blocks, s.gapRoom())"
+        }
+      ],
+      "expect": {
+        "reads": "S-BUD-3"
+      }
+    },
+    {
+      "id": "one-query-takes-every-read-ahead",
+      "class": "a bound is missing",
+      "description": "A query starts reads ahead without regard to the other queries.",
+      "file": "internal/cold/ahead.go",
+      "edits": [
+        {
+          "find": "return len(s.runningAhead()) < max(1, share)",
+          "replace": "return share >= 0"
+        }
+      ],
+      "expect": {
+        "reads": "S-SHARE-3"
       }
     }
   ]

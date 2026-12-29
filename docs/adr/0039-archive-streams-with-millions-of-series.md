@@ -505,8 +505,45 @@ Without a change, a query reads the index of every pack in its range.
     (`s3budget_estimate` in `specs/s3budget.qnt`). So a query that is not refused can
     still time out, and one that is refused could finish only if another query read the
     same objects for it.
-- Blocks are still read one pack after another. A query that reads blocks of every pack
-  gains less: 5.3 s instead of 10.2 s at 50 ms in the measurement above.
+- **Blocks of the next packs are read ahead too** (implemented, [#175](https://github.com/yuuki/vmtier/issues/175)).
+  With only the indexes ahead, a query that reads blocks of every pack still waited for
+  one block range after another.
+  - While a query waits for the blocks of one pack, it selects the blocks of the next
+    packs whose indexes have arrived, and starts to read their ranges. It does so in the
+    order of the packs, and takes the results in that order.
+  - Such a query ends exactly as one that takes one pack after another: with the same
+    blocks, the same refusal for its bytes or its number of blocks, or the error of the
+    same pack. Its deadline and the refusal for the request budget depend on time, so they
+    are not part of this rule. Work ahead only must not make that estimate stricter. A failure of a later pack is reported in the turn of that
+    pack. A later pack that does not fit into the limit waits for its turn, and a query
+    that needs the room gives up all its work ahead. The model is
+    `specs/readahead.qnt`; its pack has one range, and it leaves out the request budget.
+  - A later pack is selected only if 4 MiB of `max_query_bytes` remain, and a range is
+    started ahead only if 8 MiB remain. So the blocks of later packs leave the current
+    range the room for its gaps. Indexes that are only read ahead can still take that room,
+    as before. A query whose limit is nearly used reads one pack after another.
+  - The first later pack that does not fit ends the selection ahead for the rest of the
+    query, so at most one index is decoded twice. A JSON index is decoded ahead only if 16
+    times its size fits, because its decoder needs the memory before the query can charge it.
+  - The ranges share the limits of the indexes above, so all queries together still read
+    at most 8 objects ahead. The queries that run divide them, and each may have at least
+    one. Without this rule a query of 160 packs held all of them: a query of 20 packs next to
+    it took 2.4 s, instead of 0.8 s when only indexes were read ahead. With the rule it takes
+    1.1 s (80 requests/s, 32 in flight, 20 ms). It stays slower than before, because the long
+    query now uses more of the same rate.
+  - The parsed indexes of several packs can be held at a time. Each is charged until the
+    query has read the blocks of its pack.
+  - Measured with the server and the budget above, 100 packs with one block each, and no
+    cache, so 200 requests, of which the rate alone allows the last after 2.5 s:
+
+    | Latency | Only indexes ahead | Blocks ahead too |
+    | ---: | ---: | ---: |
+    | 20 ms | 3.0 s | 2.6 s |
+    | 50 ms | 5.9 s | 3.0 s |
+    | 100 ms | 10.9 s | 5.2 s |
+
+    At 100 ms the limit is the 4 reads that one query may have at a time, half of the 8
+    requests in flight. The latency of real S3 was not measured.
 
 ### 7. Use long windows, with smaller blocks
 

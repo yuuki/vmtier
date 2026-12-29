@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,12 +25,15 @@ import (
 type rangeCall struct{ offset, length int64 }
 type recordingRanges struct {
 	objectstore.BlobStore
+	mu    sync.Mutex
 	calls []rangeCall
 	alter func([]byte) ([]byte, error)
 }
 
 func (s *recordingRanges) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+	s.mu.Lock()
 	s.calls = append(s.calls, rangeCall{offset, length})
+	s.mu.Unlock()
 	b, err := s.BlobStore.GetRange(ctx, key, offset, length)
 	if err == nil && s.alter != nil {
 		return s.alter(b)
@@ -354,7 +358,7 @@ func TestRequestEstimateMatchesRanges(t *testing.T) {
 		s := &packSearch{r: r, limit: rng.Int63n(2 * idx.Size)}
 		s.work.read = rng.Int63n(s.limit + 1)
 		want := r.blockRequests("tenants", blocks, s.gapRoom())
-		got, err := s.readBlocks(ctx, key, idx, blocks)
+		got, err := s.readBlocks(ctx, key, &packWork{idx: idx, blocks: blocks})
 		if err != nil || len(got) != len(blocks) {
 			t.Fatalf("%d of %d blocks: %v", len(got), len(blocks), err)
 		}
@@ -457,6 +461,8 @@ func TestAdjacentRangeReadSizeBound(t *testing.T) {
 	if len(store.calls) < 2 || len(store.calls) >= 80 {
 		t.Fatalf("unexpected GET count: %d", len(store.calls))
 	}
+	// Reads that run at the same time reach the store in any order.
+	sort.Slice(store.calls, func(i, j int) bool { return store.calls[i].offset < store.calls[j].offset })
 	var end int64
 	for _, call := range store.calls {
 		if call.length > maxCombinedRangeBytes || call.offset != end {

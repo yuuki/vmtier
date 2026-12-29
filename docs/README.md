@@ -75,7 +75,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [complete coverage of a selection](adr/0037-selection-requires-complete-coverage.md),
   [backups and superseded objects](adr/0038-backups-and-superseded-objects.md),
   [streams with millions of series](adr/0039-archive-streams-with-millions-of-series.md) (proposed),
-  [Hot clusters with a longer deduplication interval](adr/0040-hot-deduplication-longer-than-1ms.md) (proposed).
+  [Hot clusters with a longer deduplication interval](adr/0040-hot-deduplication-longer-than-1ms.md) (proposed),
+  [block directory outside the pack index](adr/0041-block-directory-outside-the-index.md) (proposed).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 
