@@ -1745,10 +1745,12 @@
    ],
    "methods": [
     "model-checking",
+    "mutation",
     "unit-test"
    ],
    "tests": [
-    "internal/objectstore:TestBudgetTransportHoldsPermitUntilBodyClose"
+    "internal/objectstore:TestBudgetTransportHoldsPermitUntilBodyClose",
+    "internal/objectstore:TestBudgetCancelAfterAdmissionKeepsPermit"
    ],
    "assumes": [
     "A-SDK-1",
@@ -1760,12 +1762,17 @@
    "id": "S-BUD-2",
    "name": "BudgetOrderAndPacing",
    "class": "safety",
-   "statement": "The S3 budget admits attempts in arrival order, never two less than the pacing interval apart, and never leaves the queue head asleep while a permit is free.",
+   "statement": "The S3 budget never admits two attempts less than the pacing interval apart, never admits an arriving attempt past a queue, and never leaves the oldest queued attempt asleep while a permit is free. From the queue it admits the attempt of the query that has sent the fewest requests, and the older one of two equal ones, unless the oldest attempt keeps its turn: it belongs to no query, or three others passed it while it was the oldest. An attempt that several queries wait for has the place of the one with the fewest, and its admission counts for all of them. An attempt whose context has ended is not chosen.",
    "formal": [
     {
      "tool": "quint",
      "spec": "specs/s3budget.qnt",
      "name": "NoOvertaking"
+    },
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "FewestRequestsFirst"
     },
     {
      "tool": "quint",
@@ -1779,20 +1786,38 @@
     }
    ],
    "code": [
-    "internal/objectstore/budget.go:acquire"
+    "internal/objectstore/budget.go:acquire",
+    "internal/objectstore/budget.go:admitDueLocked",
+    "internal/objectstore/budget.go:turnLocked",
+    "internal/objectstore/owners.go:Join",
+    "internal/cold/cache.go:join"
    ],
    "methods": [
     "model-checking",
+    "mutation",
     "unit-test"
    ],
    "tests": [
     "internal/objectstore:TestBudgetTraceCanceledHeadWakesNextWaiter",
-    "internal/objectstore:TestBudgetTraceQueuedAdmissionWakesNextWaiter"
+    "internal/objectstore:TestBudgetTraceQueuedAdmissionWakesNextWaiter",
+    "internal/objectstore:TestRequestBudgetFIFOAndPacing",
+    "internal/objectstore:TestBudgetAdmitsQueryWithFewestRequestsFirst",
+    "internal/objectstore:TestBudgetKeepsTurnOfRequestWithoutQuery",
+    "internal/objectstore:TestBudgetCountsQueryThatJoins",
+    "internal/objectstore:TestBudgetFollowsTheRule",
+     "internal/objectstore:TestBudgetCountsSharedReadForEveryQuery",
+     "internal/objectstore:TestRequestOwnersJoinDuringAdmission",
+     "internal/objectstore:TestBudgetSkipsCanceledRequest",
+     "internal/objectstore:TestBudgetOldestWaitsForTimerAfterPass",
+     "internal/objectstore:TestBudgetPassesEndWithCanceledRequest",
+    "internal/cold:TestShortQueryPassesALongOne",
+    "internal/cold:TestJoinedReadGetsTheTurnOfTheShortQuery"
    ],
    "assumes": [
     "A-GO-1"
    ],
-   "status": "checked"
+   "status": "checked",
+   "note": "A query that stops waiting for a read still counts for the place of that read (ADR 0042), which the model leaves out. The model has two queries and three instances: four attempts with one permit, one of them without a query; three with two permits and an SDK retry; and five that end at once. The oldest attempt can be passed once. The rule with three passes, up to four queries and random events is tested against a separate statement of it."
   },
   {
    "id": "S-BUD-3",
@@ -1834,6 +1859,37 @@
    ],
    "status": "checked",
    "note": "The model checks the estimate. That a query counts only what it needs is tested. While the persistent index cache recovers, every index may be on disk and none is counted. Another query that reads the same objects after the estimate can make a request unnecessary, so such a query could have finished."
+  },
+  {
+   "id": "S-BUD-4",
+   "name": "BudgetWaitIsBounded",
+   "class": "safety",
+   "statement": "An attempt that finds k others in the queue of the S3 budget is admitted after at most 4k + 3 others, unless it is canceled.",
+   "formal": [
+    {
+     "tool": "quint",
+     "spec": "specs/s3budget.qnt",
+     "name": "WaitIsBounded"
+    }
+   ],
+   "code": [
+    "internal/objectstore/budget.go:turnLocked",
+    "internal/objectstore/budget.go:admitDueLocked"
+   ],
+   "methods": [
+    "model-checking",
+    "mutation",
+    "unit-test"
+   ],
+   "tests": [
+    "internal/objectstore:TestBudgetPassesOldestRequestThreeTimes",
+    "internal/objectstore:TestBudgetWaitIsBounded"
+   ],
+   "assumes": [
+    "A-GO-1"
+   ],
+   "status": "checked",
+   "note": "The bound counts admissions. It is no bound of time, because each admission waits for a free permit, and so for the bodies of other requests to close. The model has one pass instead of three, and checks the bound for an attempt that finds up to four others."
   },
   {
    "id": "T-TIME-1",

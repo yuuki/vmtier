@@ -408,6 +408,46 @@
   "worker-hides-lease-loss": {
    "suite": "dst",
    "verdict": "no run kept"
+  },
+  "waiting-requests-in-order-of-arrival": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "oldest-request-passed-forever": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "query-passes-request-without-query": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "joined-read-keeps-its-turn": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "first-query-decides-turn": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "shared-read-counts-for-one-query": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "oldest-request-without-timer": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "canceled-request-gets-admission": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "passes-outlive-canceled-request": {
+   "suite": "dst",
+   "verdict": "no run kept"
+  },
+  "cancellation-loses-permit": {
+   "suite": "dst",
+   "verdict": "no run kept"
   }
  }
 }

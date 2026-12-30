@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -26,20 +27,43 @@ type BudgetSnapshot struct {
 }
 
 // requestBudget paces one shared S3 client's requests without accumulating burst
-// credit. Waiters form a bounded FIFO. Only the queue head needs a timer; releases
-// and cancellations wake the queue without a permanent background goroutine.
+// credit. Waiters form a bounded queue. The oldest one waits for the pacing and then
+// admits the one whose turn it is, so only it needs a timer; releases and
+// cancellations wake the queue without a permanent background goroutine.
 type requestBudget struct {
 	mu          sync.Mutex
 	interval    time.Duration
 	maxInFlight int
 	maxQueued   int
 	next        time.Time
-	queue       []*budgetWaiter
+	queue       []*budgetWaiter // in the order of arrival
 	changed     chan struct{}
 	stats       BudgetSnapshot
 }
 
-type budgetWaiter struct{ queuedAt time.Time }
+// maxPasses is how many others the budget can admit before the oldest waiter.
+// It bounds the wait of a query with many requests: a request that finds k others in
+// the queue goes after at most 4k + 3 others.
+const maxPasses = 3
+
+type budgetWaiter struct {
+	queuedAt time.Time
+	owners   *RequestOwners // nil for a request without a query
+	canceled <-chan struct{}
+	passed   int // how many others were admitted while this was the oldest waiter
+	// admitted gets the release when the oldest waiter admits this one.
+	admitted chan func()
+}
+
+// ended reports whether the context of the request has ended.
+func (w *budgetWaiter) ended() bool {
+	select {
+	case <-w.canceled:
+		return true
+	default:
+		return false
+	}
+}
 
 func newRequestBudget(rate float64, concurrent, queued int) (*requestBudget, error) {
 	if rate == 0 && concurrent == 0 && queued == 0 {
@@ -98,7 +122,8 @@ func (b *requestBudget) notifyLocked() {
 	b.changed = make(chan struct{})
 }
 
-func (b *requestBudget) admitLocked(now time.Time) func() {
+func (b *requestBudget) admitLocked(now time.Time, owners *RequestOwners) func() {
+	owners.count()
 	b.stats.Attempts++
 	b.stats.InFlightRequests++
 	b.next = now.Add(b.interval)
@@ -117,10 +142,11 @@ func (b *requestBudget) acquire(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	owners, _ := ctx.Value(ownersKey{}).(*RequestOwners)
 	b.mu.Lock()
 	now := time.Now()
 	if len(b.queue) == 0 && b.stats.InFlightRequests < b.maxInFlight && !now.Before(b.next) {
-		release := b.admitLocked(now)
+		release := b.admitLocked(now, owners)
 		b.mu.Unlock()
 		return release, nil
 	}
@@ -129,24 +155,29 @@ func (b *requestBudget) acquire(ctx context.Context) (func(), error) {
 		b.mu.Unlock()
 		return nil, ErrRequestQueueFull
 	}
-	waiter := &budgetWaiter{queuedAt: now}
+	waiter := &budgetWaiter{queuedAt: now, owners: owners, canceled: ctx.Done(), admitted: make(chan func(), 1)}
 	b.queue = append(b.queue, waiter)
 	b.stats.WaitedRequests++
 	b.stats.QueuedRequests++
 	for {
+		select {
+		case release := <-waiter.admitted:
+			// It holds a permit, also if the context has ended.
+			b.mu.Unlock()
+			return release, nil
+		default:
+		}
 		if err := ctx.Err(); err != nil {
 			b.cancelWaiterLocked(waiter)
 			b.mu.Unlock()
 			return nil, err
 		}
-		release, wait := b.tryAdmitHeadLocked(waiter)
-		if release != nil {
-			b.mu.Unlock()
-			return release, nil
-		}
+		wait := b.admitDueLocked(waiter)
 		changed := b.changed
 		b.mu.Unlock()
-		waitBudgetTurn(ctx, changed, wait)
+		if release := waitBudgetTurn(ctx, waiter, changed, wait); release != nil {
+			return release, nil
+		}
 		b.mu.Lock()
 	}
 }
@@ -166,38 +197,71 @@ func (b *requestBudget) cancelWaiterLocked(waiter *budgetWaiter) {
 	b.notifyLocked()
 }
 
-func (b *requestBudget) tryAdmitHeadLocked(waiter *budgetWaiter) (func(), time.Duration) {
+// turnLocked returns the place in the queue of the waiter that gets the next admission:
+// the one of the query that has sent the fewest requests, and the older one of two equal
+// ones. The oldest waiter keeps its turn if it belongs to no query, such as a request of
+// the archiver, or if maxPasses others passed it. A canceled request leaves the queue
+// itself, and gets no admission until then.
+func (b *requestBudget) turnLocked() int {
+	if b.queue[0].owners == nil || b.queue[0].passed >= maxPasses {
+		return 0
+	}
+	turn, fewest := 0, b.queue[0].owners.fewest()
+	for i, waiter := range b.queue[1:] {
+		if waiter.owners == nil || waiter.ended() {
+			continue
+		}
+		if sent := waiter.owners.fewest(); sent < fewest {
+			turn, fewest = i+1, sent
+		}
+	}
+	return turn
+}
+
+// admitDueLocked makes the admission that is due if waiter is the oldest one. It returns
+// how long this waiter must wait for the pacing, or 0 if a notification wakes it.
+func (b *requestBudget) admitDueLocked(waiter *budgetWaiter) time.Duration {
 	if b.queue[0] != waiter || b.stats.InFlightRequests >= b.maxInFlight {
-		return nil, 0
+		return 0
 	}
 	now := time.Now()
 	if now.Before(b.next) {
-		return nil, b.next.Sub(now)
+		return b.next.Sub(now)
 	}
-	b.queue[0] = nil
-	b.queue = b.queue[1:]
+	turn := b.turnLocked()
+	next := b.queue[turn]
+	b.queue = slices.Delete(b.queue, turn, turn+1)
 	b.stats.QueuedRequests--
-	b.stats.WaitNanoseconds += uint64(now.Sub(waiter.queuedAt))
-	release := b.admitLocked(now)
-	b.notifyLocked()
-	return release, 0
+	b.stats.WaitNanoseconds += uint64(now.Sub(next.queuedAt))
+	next.admitted <- b.admitLocked(now, next.owners)
+	if turn == 0 {
+		b.notifyLocked()
+		return 0
+	}
+	waiter.passed++
+	if b.stats.InFlightRequests >= b.maxInFlight {
+		return 0
+	}
+	return b.interval
 }
 
-func waitBudgetTurn(ctx context.Context, changed <-chan struct{}, wait time.Duration) {
+// waitBudgetTurn returns the release if waiter was admitted, or nil when it must look at
+// the queue again.
+func waitBudgetTurn(ctx context.Context, waiter *budgetWaiter, changed <-chan struct{}, wait time.Duration) func() {
+	var due <-chan time.Time
 	if wait > 0 {
 		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-		case <-changed:
-		case <-timer.C:
-		}
-		timer.Stop()
-		return
+		defer timer.Stop()
+		due = timer.C
 	}
 	select {
+	case release := <-waiter.admitted:
+		return release
 	case <-ctx.Done():
 	case <-changed:
+	case <-due:
 	}
+	return nil
 }
 
 type budgetTransport struct {

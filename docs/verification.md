@@ -482,7 +482,23 @@ their next packs ahead with queries that take one pack after another (`ahead`).
 | `work-ahead-tightens-estimate` | The estimate of the requests counts the room that the work ahead of the query holds. | none | `reads` must name S-BUD-3: does |
 | `one-query-takes-every-read-ahead` | A query starts reads ahead without regard to the other queries. | none | `reads` must name S-SHARE-3: does |
 
-All 89 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
+The mutants of the order of requests that wait for the S3 budget
+([ADR 0042](adr/0042-order-of-waiting-s3-requests.md)).
+
+| Mutant | Defect | Model variant | Test |
+| --- | --- | --- | --- |
+| `waiting-requests-in-order-of-arrival` | Waiting requests go in the order of arrival, whatever their queries have sent. | `s3budget_arrival_order` | `budget` and `reads` must name S-BUD-2: do |
+| `oldest-request-passed-forever` | Requests of queries with fewer requests pass the oldest one without a limit. | `s3budget_unlimited_passes` | `budget` must name S-BUD-4: does |
+| `query-passes-request-without-query` | Requests of queries pass one of the archiver that is the oldest. | `s3budget_queries_pass_others` | `budget` must name S-BUD-2: does |
+| `joined-read-keeps-its-turn` | A read ahead of a long query keeps its place when a short query begins to wait for it. | `s3budget_ignore_joined` | `reads` must name S-BUD-2: does |
+| `first-query-decides-turn` | Only the query that started a read decides its place in the queue. | `s3budget_ignore_joined` | `budget` and `reads` must name S-BUD-2: do |
+| `shared-read-counts-for-one-query` | A request counts only for the query that started the read, and not for the others that wait for it. | `s3budget_charge_first` | `budget` and `reads` must name S-BUD-2: do |
+| `oldest-request-without-timer` | The oldest request sets no timer after another one passed it. | `s3budget_no_timer_after_pass` | `budget` must name S-BUD-2: does |
+| `canceled-request-gets-admission` | A request whose context has ended is chosen, and uses a part of the rate. | `s3budget_admit_canceled` | `budget` must name S-BUD-2: does |
+| `passes-outlive-canceled-request` | The passes of a canceled oldest request count for the next one. | `s3budget_keep_passes` | `budget` must name S-BUD-2: does |
+| `cancellation-loses-permit` | A request that is canceled just after its admission returns without its permit. | none | `budget` must name S-BUD-1: does |
+
+All 99 mutants are detected through the property that the manifest names for each suite. The tables are the output of `make test-mutation` on the code of the commit that last changed this section.
 
 How to read the table:
 

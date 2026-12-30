@@ -194,9 +194,7 @@ func (r *Reader) tryFlight(ctx context.Context, ck string, budget *time.Duration
 	case flight != nil && flight.waiters == 0:
 		return nil, nil, false
 	case flight != nil:
-		if budget != nil {
-			leave = flight.disk.Join(ctx, budget)
-		}
+		leave = flight.join(ctx, budget)
 	case len(r.cache.flights) >= limit:
 		return nil, nil, false
 	default:

@@ -273,6 +273,7 @@ func (r *Reader) Search(ctx context.Context, sq *storage.SearchQuery) ([]storage
 		return nil, fmt.Errorf("unarchived required interval [%d,%d)", coverage, required)
 	}
 	search := packSearch{r: r, sq: sq, tenant: tenant, matcher: matcher, predicates: labelPredicates(matcher), limit: limit, selected: selected, aheadLimit: r.readsAhead(), ahead: map[int]*aheadRead{}, packs: map[int]*packWork{}, indexRequests: len(selected)}
+	ctx = objectstore.WithQuery(ctx)
 	r.searches.Add(1)
 	defer r.searches.Add(-1)
 	defer r.recordWork(&search.work)
