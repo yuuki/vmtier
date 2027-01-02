@@ -1,8 +1,15 @@
 name = "vmtier_spec"
-defaultTargets = ["VmtierTiming", "VmtierGroups"]
+defaultTargets = ["VmtierTiming", "VmtierGroups", "Lifecycle"]
 
 [[lean_lib]]
 name = "VmtierTiming"
 
 [[lean_lib]]
 name = "VmtierGroups"
+
+[[lean_lib]]
+name = "Lifecycle"
+
+[[lean_exe]]
+name = "lifecycle"
+root = "Main"
