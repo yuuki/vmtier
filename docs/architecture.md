@@ -33,9 +33,10 @@ Both implement the same domain repository; object I/O stays outside transactions
 publication transaction and garbage collection in TLA+; `make test-tla` checks it
 with TLC. The Quint models in [`specs/`](../specs/README.md) check the read path
 against retention and garbage collection, the cache, query admission and the S3
-budget; `make test-quint` checks them with Apalache and TLC. One of them,
-`specs/lifecycle.qnt`, models the life cycle of archive objects call by call:
-its traces are replayed against the archiver, the collector, the compactor,
+budget; `make test-quint` checks them with Apalache and TLC. The Lean
+model in [`spec/lean/Lifecycle`](lean-verification.md) has the life cycle of
+archive objects call by call. Its safety properties are proved for any number of
+windows, attempts and faults (`make test-lean`). Its traces are replayed against the archiver, the collector, the compactor,
 the backfiller, the S3 client's multipart upload and the archiver lease of
 the PostgreSQL catalog, and simulated
 runs of that code under faults and crashes are checked against it

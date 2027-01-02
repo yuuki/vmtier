@@ -1,8 +1,7 @@
-# Quint models of the read path, shared resources and the object life cycle
+# Quint models of the read path and shared resources
 
-The models in this directory make the safety rules of the Cold read path, of
-the per-process shared resources and of the life cycle of archive objects
-checkable by machine. They do not copy the
+The models in this directory make the safety rules of the Cold read path and of
+the per-process shared resources checkable by machine. They do not copy the
 implementation: each keeps only the state and the steps that decide a safety
 property, and states which steps it treats as atomic and why. `make
 test-quint` checks them; CI runs the same target.
@@ -13,14 +12,13 @@ They complement the models in [`spec/`](../spec/README.md):
 |---|---|---|
 | [`spec/VmtierPublication.tla`](../spec/VmtierPublication.tla) | TLA+, TLC | The archiver lease and fencing token, the upload, the publication transaction, the object ledger, garbage collection and retirement of unpublished and retired keys |
 | [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract: `validateTime`, `RequiredEnd`, `RetentionBoundary`, the gateway's coverage check; and that a decision tree puts each series into exactly one group |
-| `specs/*.qnt` (here) | Quint, Apalache, TLC | Readers against publication, retirement and garbage collection; the S3 request budget; shared reads and the immutable cache; query admission and result iterators; the life cycle of an archive object, call by call |
-| [`spec/veil`](../spec/veil/README.md) | Veil (Lean, SMT) | An inductive invariant of the object life cycle for any number of keys |
+| `specs/*.qnt` (here) | Quint, Apalache, TLC | Readers against publication, retirement and garbage collection; the S3 request budget; shared reads and the immutable cache; query admission and result iterators |
+| [`spec/lean/Lifecycle`](../docs/lean-verification.md) | Lean | The life cycle of an archive object, call by call: an executable model, its proofs, and the replay of recorded runs of the code. Its finite checks are in [`checks.json`](checks.json) too; `make test-lifecycle` runs them, and `make test-quint` leaves them out |
 
 [`properties.json`](properties.json) lists every property of all of these once,
 with its code and tests ([rendered](../docs/properties.md)).
-[Verification](../docs/verification.md) describes how `lifecycle.qnt` is
-connected to the code: its traces are replayed against the code, and recorded
-runs of the code are checked against it.
+[Verification](../docs/verification.md) describes how the life-cycle model is
+connected to the code.
 
 The TLA+ model lists "Readers" among the things it does not model, and ADR 0007
 argues their safety in prose. The rules in `AGENTS.md` about the cache, the S3
@@ -38,7 +36,6 @@ with `make test-tla`.
 | [`admission.qnt`](admission.qnt) | `queryMemory`, `queryLease` (`internal/gateway/admission.go`); `API.search`, `API.InitSearch`, `iterator` (`internal/gateway/gateway.go`); the stock server's `processSearch` (`lib/vmselectapi/server.go`) | "Query work is reserved before backend work and released with the iterator"; a deadline or cancellation during streaming never reaches the client as a shorter success |
 | [`groups.qnt`](groups.qnt) | `buildVerifiedPacks` (`internal/archive/groups.go`); `stageVerifiedPacks` (`internal/archive/pipeline.go`) | "Export, verify (oracle and counts), PUT, ... then one catalog transaction" for a window that is exported in groups of series (ADR 0039): it is published only with the verified packs of every group |
 | [`workers.qnt`](workers.qnt) | `Archiver.RunPass`, `archivePass` (`internal/archive/sqlite.go`) | "After an ambiguous commit, reload coverage first"; one attempt for each stream; the retention check after the wait for a publication; no attempt after a lost lease (ADR 0039) |
-| [`lifecycle.qnt`](lifecycle.qnt) | `Archiver.RunPass`, `uploadPack`, `Compactor.RunPass`, `Backfiller.Run` (`internal/archive`); `PublishWindow`, `RecordPendingObjects`, `ClaimUnpublishedObjects`, `ForgetDeletedObjects`, `DeferClaimedObjects`, `RetireWindows`, `CompactWindows`, `BackfillWindow`, `RecordMultipartUpload` (`internal/catalog`); `Collector.RunPass`; `S3.PutRecorded`, `S3.AbortMultipartUpload` (`internal/objectstore`) | "export, verify, PUT, read back and compare bytes, then one catalog transaction"; "a failed attempt leaves at most unreferenced orphans and never advances coverage"; "Record every object key in the catalog's ledger before its PUT; publication consumes the records, and garbage collection deletes only keys it claimed" |
 | [`s3budget.qnt`](s3budget.qnt) | `requestBudget`, `budgetTransport`, `budgetBody` (`internal/objectstore/budget.go`) | "All S3 attempts (SDK retries too) share one per-process budget, a permit held until the body closes"; the concurrency, queue and pacing limits; the estimate that refuses a query (ADR 0039) is a lower bound; the order of the queue (ADR 0042) |
 
 ### State, steps and concurrency
@@ -64,7 +61,7 @@ end or fail, the worker gets the lock, reads the catalog again or fails to, chec
 the coverage and the time, publishes and gets a reply or none; another process
 commits, and can move a stream, the lease expires,
 the pass ends and the next one starts, and the clock ticks. It has no objects and
-no ledger: [`lifecycle.qnt`](lifecycle.qnt) has two concurrent attempts on one
+no ledger: the life-cycle model has two concurrent attempts on one
 catalog in `lifecycle_two_archivers`.
 
 **sharedread.** State: callers (idle, missed the cache, waiting for an
@@ -98,41 +95,6 @@ the export, the verification of the group, a split of the group into any two
 nonempty parts, the merge of two groups, the join of two packs of verified groups
 into one, the upload of a pack that waited for it, the end of the attempt with or without the loss of the tree, and
 the publication. One worker builds a window, so nothing runs concurrently.
-
-**lifecycle.** State: the catalog (generation, coverage, retained start,
-published windows and compacted spans, each with the late samples that it
-holds), the object of every key (absent, good, bad), the ledger record of
-every key (none, pending, retired, deleting) with the order of the record
-times, each archiver's program counter and attempt, the collector's claimed
-keys, the compactor's and the backfiller's program counter with the windows
-that the pass selected, the late samples of the source, and the counters that
-bound attempts, claims, faults and crashes. Steps: one per call of the code
-on the catalog or the store (the header of the model lists them), each with an
-outcome (success, failure, a lost reply, a damaged upload), a crash of each
-process, and an administrator's late write to the source. With multipart
-uploads ([ADR 0026](../docs/adr/0026-multipart-uploads-in-the-lifecycle-model.md))
-the state also has the parts of every open upload and the keys whose ledger
-record holds an upload ID, and the index of an attempt is uploaded with one
-step for each request: the creation, the record of the upload ID, two parts,
-the completion, and the abort after an error or by the collector
-(`lifecycle_multipart`, `lifecycle_multipart_compact`). With the archiver
-lease ([ADR 0027](../docs/adr/0027-archiver-lease-in-the-lifecycle-model.md))
-it has the lease row, the token that each archiver process holds, the calls
-that acquire, renew and release the lease, and the moment at which the lease
-expires (`lifecycle_lease`, `lifecycle_lease_compact`). Compaction and
-backfill run in separate small instances (`lifecycle_compact`,
-`lifecycle_compact_two_faults`, `lifecycle_compact_three`,
-`lifecycle_compact_resume` (two buckets: the position from which a compactor's
-next pass searches, and the second `Select` of the part before it),
-`lifecycle_backfill`, `lifecycle_backfill_span`, `lifecycle_replace`), so that
-the main instance keeps its size. `make test-quint` runs each check on a copy
-of the file with the modules of its instance only, and checks the witnesses
-of these instances, of the two with multipart uploads and of the two with
-the lease by their kept traces (one witness of the lease, which the sampling
-does not reach, on TLC). `WindowsAppendOnly`, a property of steps, is an invariant over a
-history variable here; the model says why it is as strong. Unlike the other
-models, this one is also a test model: `scripts/spectrace.py` turns its traces
-into schedules that `TestLifecycleTraces` replays against the code.
 
 **s3budget.** State: per attempt its program counter (idle, waiting on a
 generation of `b.changed` and possibly a pacing timer, holding a permit, body
@@ -250,13 +212,6 @@ future edit of the model, not of the code.
 | admission | `FinishedReleased` | A refused, failed or closed request holds no reservation. |
 | admission | `NoTruncatedSuccess` | Every response the client accepts as complete carries every block. |
 | admission | `BackendReserved`, `NoBlockAfterRelease`, `ReleaseOnce` | By construction: the backend runs only after `reserve` succeeded (`API.search` reserves before it calls the backend), and the iterator drops its blocks and releases in one step under `it.mu`. |
-| lifecycle | `PublishedObjectsDurable` | Every key of a published window names an object that holds the verified bytes. |
-| lifecycle | `PublishedKeysUnrecorded`, `CollectorSparesPublished` | A published key has no ledger record, and the collector never holds one for deletion. |
-| lifecycle | `CoverageContiguous`, `GenerationCounts` | The published windows and spans partition the range from the retained start to the coverage end; the generation counts the publications and the replacements, each once. |
-| lifecycle | `WindowsAppendOnly`, `ReplacementsKeepSamples` | A published window leaves only by retirement, by a compaction's wider span or by a backfill's window of the same bounds; no replacement loses a stored sample. |
-| lifecycle | `StoredObjectsAccounted` | Every stored object is published, recorded in the ledger, or a stray (an upload that landed after its key was claimed). |
-| lifecycle | `MonotoneFencing`, `TokensUnique` | No publication or compaction commits after one made with a newer fencing token; a token is handed to one owner only. |
-| lifecycle | `MultipartUploadsAccounted`, `CollectedUploadsLeaveNothing` | A multipart upload that holds parts has a ledger record with its upload ID, so the collector aborts it; once the collector forgot the key of an upload, no object is stored under it. |
 | s3budget | `InFlightMatchesPermits`, `InFlightBounded`, `ReleaseOnce` | The in-flight counter counts exactly the permits held, within the bound, each released once. |
 | s3budget | `OpenBodiesHoldPermits` | Every open response body has a permit in the budget's holdings map, even with no other attempts in flight. |
 | s3budget | `ConnectionsBounded` | Requests in flight plus open response bodies never exceed `maxInFlight`. This bounds HTTP exchanges in progress, not idle pooled connections or work the server still does for an abandoned request. |
@@ -479,15 +434,6 @@ the models from the code or the code from the models, and no trace of the code
 is checked against a model. A change to the code listed above needs a matching
 change to the model.
 
-For `lifecycle` the link is tested in both directions
-([Verification](../docs/verification.md)): sampled traces of the model are
-replayed against the code and the states compared after every step, and
-recorded simulated runs of the code are checked to be executions of the model.
-Both are tests of sampled executions on the SQLite catalog and the directory
-store, or for multipart uploads the real S3 client against an S3 endpoint in
-memory, or for the lease a PostgreSQL catalog, not a proof that the code
-refines the model.
-
 ## Assumptions and what is not verified
 
 Assumptions the models rely on:
@@ -539,18 +485,6 @@ Not verified:
   copies of a PostgreSQL catalog sharing a bucket (ADR 0006's incarnations),
   PostgreSQL failover, and the SQLite directory lock.
 - **Hot storage, ingress and the timing arithmetic**, which `spec/lean` covers.
-- **In `lifecycle`:** collector passes of several batches (the model ends a
-  pass after one claim), a failed or lost retirement, empty windows, windows of several packs, several streams,
-  the lease together with the collector, Cold retention, backfill, a fault
-  of a replacement or a process that stops; a multipart upload of the
-  payload or of more than two parts, a part that S3 accepts after an abort,
-  the retries of the S3 client, a multipart upload of the backfiller and a
-  multipart compaction with retirement (no instance has them; the simulation
-  does), readers (`coldread`), a compaction pass of several spans, the search
-  position of the compactor among several streams, a backfill
-  of several stored windows in one run, and the samples of a window other
-  than one late sample for each base window. The age that a key must reach
-  before a claim is only an order here: `coldread` checks the timing.
 
 ## Running
 

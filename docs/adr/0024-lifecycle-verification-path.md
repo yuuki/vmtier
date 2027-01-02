@@ -7,7 +7,10 @@ adds compaction and backfill to the model and to the path, which the text
 below still lists as outside it. `make verify`, `make test-dst` and `make test-veil` run the path; CI
 runs it in the `verify`, `quint`, `veil` and `mvp` jobs, and the release
 workflow in its `verification` job. [Verification](../verification.md) is the
-operating guide.
+operating guide. [ADR 0043](0043-lean-model-of-the-object-life-cycle.md) replaces
+the Quint and the Veil model with one Lean model; where this ADR and ADR 0025 to
+0027 name `specs/lifecycle.qnt`, `spec/veil` or `scripts/spectrace.py`, read
+`spec/lean/Lifecycle`. The rest of the path is unchanged.
 
 ## Context
 

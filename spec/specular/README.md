@@ -47,7 +47,7 @@ whose projection passes through the observations in order.
 
 ### The projection
 
-| Code (state of `specs/lifecycle.qnt`) | Model |
+| Code (state of `spec/lean/Lifecycle`) | Model |
 | --- | --- |
 | `generation`, `coverage`, `start` | `gen`, `coverage[s]`, `origin[s]` of the one stream |
 | A published window `[lo, hi)` of attempt `a` | A row of `windows` with `idx = lo`, `end = hi` and the key of `a`. `token` and `gen` of the row are not observed |
@@ -131,7 +131,7 @@ behavior, so inspect a rejection before attributing it to the code.
   and the generation of a published row, `retired`, `strays`, `granted`,
   the database clock, and which archiver read which state.
 - The payload object on its own. A payload that is stored without its index
-  is "absent" for the model; `specs/lifecycle.qnt` has both objects.
+  is "absent" for the model; `spec/lean/Lifecycle` has both objects.
 - Liveness. A run in which the code never makes progress is accepted.
 - Sample contents. The model gives every pack of a span the same content.
 - The bounds of each check are those of the run: its number of attempts,

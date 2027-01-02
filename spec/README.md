@@ -19,7 +19,7 @@ interleaving of two archivers over a few windows while:
   unpublished attempt at any time, racing every archiver step;
 - Cold retention retires the oldest window of a stream at any time.
 
-[`specs/lifecycle.qnt`](../specs/lifecycle.qnt) restates five of the
+[`spec/lean/Lifecycle`](lean/Lifecycle/Model.lean) ([the Lean model](../docs/lean-verification.md)) restates five of the
 invariants below and `WindowsAppendOnly` for a single catalog owner (and
 `MonotoneFencing` and `TokensUnique` for two processes under the lease, see
 below), with one step for every call of
@@ -29,7 +29,7 @@ the Go code, so that its traces can drive the code
 also compaction and backfill on the SQLite catalog, with variants that fail
 for the reason of `VmtierPublication_CompactUnrecorded.cfg` and
 `VmtierPublication_BackfillUnrecorded.cfg`
-([the list](../docs/verification.md#tla-configurations-and-their-quint-counterparts)).
+([the list](../docs/verification.md#tla-configurations-and-their-counterparts-in-the-life-cycle-model)).
 Since [ADR 0026](../docs/adr/0026-multipart-uploads-in-the-lifecycle-model.md)
 it also has multipart uploads, with a variant that fails for the reason of
 `VmtierPublication_MultipartUnrecorded.cfg`. Since
@@ -37,7 +37,7 @@ it also has multipart uploads, with a variant that fails for the reason of
 the archiver lease and the fencing token too, with variants that fail for
 the reason of `VmtierPublication_NoFencing.cfg` and
 `VmtierPublication_CompactNoFencing.cfg`, checked against the PostgreSQL
-catalog. Since [ADR 0029](../docs/adr/0029-tla-model-stays.md) the Quint
+catalog. Since [ADR 0029](../docs/adr/0029-tla-model-stays.md) the life-cycle
 model states `ReferencedObjectsImmutable` and has a variant that fails for
 the reason of `VmtierPublication_ReusedKeys.cfg`. The TLA+ model keeps all
 of its steps and stays: nothing was removed from it, and it alone has the

@@ -34,6 +34,7 @@ tests; older VM revisions do not qualify the current dependency set.
 | Work budgets, memory lifetimes, and metrics | [Memory accounting](query-memory.md) |
 | Build checks, differential suites, and CI artifacts | [Testing](testing.md) |
 | Formal models, model-based tests, simulation, mutants and what each establishes | [Verification](verification.md) |
+| The Lean model of the object life cycle: what is proved, how it is connected to the code, and what is not covered | [Lean model](lean-verification.md) |
 | Specular on the TLA+ model, trace validation of the code against it, and the findings | [Specular](specular.md) |
 | Every property that vmtier must keep, with its model, code and tests | [Property registry](properties.md) |
 | Release artifacts, verification, and maintainer procedure | [Releases](releasing.md) |
@@ -77,7 +78,8 @@ tests; older VM revisions do not qualify the current dependency set.
   [streams with millions of series](adr/0039-archive-streams-with-millions-of-series.md) (proposed),
   [Hot clusters with a longer deduplication interval](adr/0040-hot-deduplication-longer-than-1ms.md) (proposed),
   [block directory outside the pack index](adr/0041-block-directory-outside-the-index.md) (proposed),
-  [order of waiting S3 requests](adr/0042-order-of-waiting-s3-requests.md).
+  [order of waiting S3 requests](adr/0042-order-of-waiting-s3-requests.md),
+  [the object life cycle in Lean](adr/0043-lean-model-of-the-object-life-cycle.md).
 - [Related implementations](prior-art.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 - [Validation evidence index](evidence.md): scoped reports and retained raw results.
 

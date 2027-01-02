@@ -28,7 +28,7 @@ starts agents and is started only on purpose.
 | Baseline and difference | A persistent baseline, and a check of the changes since it | `make specular-baseline SPECULAR_AI=1`, `make specular-diff SPECULAR_AI=1` | **yes** |
 
 Before this, the TLA+ model was only model-checked: no execution of the code
-was compared with it. The code ran against `specs/lifecycle.qnt` only. The
+was compared with it. The code ran against the life-cycle model only. The
 TLA+ model is the only one that has the lease together with the collector,
 Cold retention, multipart uploads and backfill.
 
@@ -118,7 +118,7 @@ follows.
 | **Model-checked** (`make test-tla`, `make specular-model`) | TLC explored every reachable state of a finite instance of a model | No state of that instance breaks the property | Anything about larger instances or about the code |
 | **Trace-validated** (`make test-specular*`) | TLC found a behavior of the model that passes through the states that one run of the code showed | That run is a behavior of the model, as far as the projection observes it | Anything about runs that were not recorded, or about what the projection does not show |
 | **Reproduced in the code** | A deterministic Go test fails on the defective code and passes on the corrected code | The defect exists in the code | That there are no other defects |
-| **Proved** (`make test-lean`, `make test-veil`) | A proof checker accepted a proof | The theorem, for every value | Nothing here is proved: no command of this page produces a proof |
+| **Proved** (`make test-lean`) | A proof checker accepted a proof | The theorem, for every value | Nothing here is proved: no command of this page produces a proof |
 
 A trace-validated run is "tested", in the words of
 [verification.md](verification.md#methods-and-what-a-result-means).
@@ -230,7 +230,7 @@ Run on 2026-12-20 at commit `28f9ad4` plus this change, on four cores with
 
 | Runs | Result |
 | --- | --- |
-| 52 kept traces of `internal/archive/testdata/lifecycle` (model traces of `specs/lifecycle.qnt` that `TestLifecycleTraces` replays against the code) | all accepted by the canonical model; about 100 s in total |
+| 52 kept traces of `internal/archive/testdata/lifecycle` (traces of the life-cycle model that `TestLifecycleTraces` replays against the code) | all accepted by the canonical model; about 100 s in total |
 | 36 recorded runs of the code, seeds 1 to 15 of the simulation (`TestLifecycleSimulation` with and without compaction and backfill, 2 runs with multipart uploads, 4 on PostgreSQL with the lease; 65 to 261 calls each, 4,696 calls in all) | 35 accepted by the canonical model, 1 by the derived model only (seed 2 with compaction and backfill: D-1 and D-2); 1 to 43 s each, about 200 s in all |
 
 The recorded runs were made after the correction of F-1. Seeds 1 to 3 were
@@ -277,7 +277,7 @@ The accepted classes are:
 | --- | --- | --- |
 | No progress | `publish-always-fails`, `claim-skips-claimed`, `claim-skips-pending`, `compact-merges-nothing`, `compact-never-wraps`, `retire-does-nothing` | The model has no liveness property: a run in which nothing happens is a behavior |
 | Sample contents | `compact-changes-values`, `compact-first-window-only`, `backfill-changes-stored-values`, `backfill-exports-first-base-window` | The model gives every pack of a span the same content |
-| The order of calls only | `swallow-put-error`, `multipart-no-abort-after-error`, `multipart-swallows-completion-error`, `multipart-repeats-first-part`, `compact-swallows-commit-error`, `compact-misaligned-buckets`, `compact-forgets-position`, `reuse-attempt-keys`, `lease-retry-extends`, `lease-renew-keeps-expiry` | The states of the run are states of the model; only the comparison of the calls with `specs/lifecycle.qnt` (R-LIFE-1) fails. The model has no expiry time to observe, only whether the lease is live |
+| The order of calls only | `swallow-put-error`, `multipart-no-abort-after-error`, `multipart-swallows-completion-error`, `multipart-repeats-first-part`, `compact-swallows-commit-error`, `compact-misaligned-buckets`, `compact-forgets-position`, `reuse-attempt-keys`, `lease-retry-extends`, `lease-renew-keeps-expiry` | The states of the run are states of the model; only the comparison of the calls with `spec/lean/Lifecycle` (R-LIFE-1) fails. The model has no expiry time to observe, only whether the lease is live |
 | The payload object alone | `forget-undeleted`, `swallow-delete-error` | The index object stands for the pair; a payload left behind is not projected |
 | Which state a process read | `no-generation-check`, `compact-ignores-digests` | The run does not show which catalog state an attempt read, so the search lets the model read a newer one |
 

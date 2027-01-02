@@ -25,7 +25,7 @@ which does not meet the stated checks is not accepted.
 | Existing | Tool | Covers | Did not cover |
 | --- | --- | --- | --- |
 | [`spec/VmtierPublication.tla`](../spec/README.md) | TLA+, TLC | The PostgreSQL lease and fencing token, upload and read back, the publication transaction, the ledger, garbage collection, retirement, compaction, backfill, multipart uploads | The code: no execution of the code was compared with the model. Compaction, backfill, multipart uploads and the lease are now also in the life-cycle model, which the code runs against |
-| [`spec/lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group and that a query leaves out only groups and packs without a series that has its known label values (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector; that every series that a query matches has the known values |
+| [`spec/lean/Vmtier*.lean`](../spec/lean/VmtierTiming.lean) | Lean | The arithmetic of the timing contract (`validateTime`, `RequiredEnd`, `RetentionBoundary`), and that a decision tree puts each series into exactly one group and that a query leaves out only groups and packs without a series that has its known label values (`VmtierGroups.lean`) | Clocks and processes; how the source evaluates a selector; that every series that a query matches has the known values |
 | [`specs/*.qnt`](../specs/README.md) | Quint, Apalache, TLC | Readers against retirement and garbage collection, the S3 budget, shared reads and the cache, query admission, windows built from groups of series, the workers of an archive pass | The write path (left to TLA+); the code, except through hand-written tests that replay one counterexample each |
 | Go tests, fuzz targets | `go test` | Chosen executions: injected PUT faults, a crash at four hook points, ambiguous commits, decoders | Interleavings of the collector with an attempt, except one; crashes at arbitrary calls; lost replies of ledger calls |
 | `scripts/e2e*.py` | real processes, stock VM, Moto | Whole-system behavior, restart during an export, PostgreSQL faults | Systematic exploration; needs the stock VM build |
@@ -37,7 +37,9 @@ multipart uploads after them
 ([ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md)), and the
 archiver lease last
 ([ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md));
-they are still in the TLA+ model too.
+they are still in the TLA+ model too. The model of the path was written in
+Quint at first and is a Lean model now
+([ADR 0043](adr/0043-lean-model-of-the-object-life-cycle.md)).
 
 The gap was the link between model and code on the write path. Every model
 could pass while the code published a damaged object or the collector deleted
@@ -48,11 +50,10 @@ archive objects.
 
 | Method | Direction | A pass means | It does not mean |
 | --- | --- | --- | --- |
-| Model checking, TLC (`make test-quint`, `make test-tla`) | model only | No reachable state of the finite instance violates the property | Anything about larger instances or the code |
+| Model checking, TLC (`make test-quint`, `make test-tla`) and `lifecycle check` (`make test-lifecycle`) | model only | No reachable state of the finite instance violates the property | Anything about larger instances or the code |
 | Model checking, Apalache | model only | No execution up to the step bound violates it | Anything beyond the bound |
 | Simulation of a model (`quint run`) | model only | No sampled execution violated it | A proof of anything |
-| Lean proof (`make test-lean`) | arithmetic | The theorem holds; the Lean kernel checked the proof | That the code computes the same expression |
-| Veil (`make test-veil`) | model only, any number of keys | For a relational abstraction of the life-cycle model, each of the 300 conditions "the invariant holds initially" and "this step keeps this clause" is a Lean theorem that the kernel checked; the invariant contains the safety clauses | That the abstraction matches the Quint model or the code (argued by hand in [`spec/veil`](../spec/veil/README.md)); the final induction over reachable states is not one Lean theorem; coverage and generation are not in that model |
+| Lean proof (`make test-lean`) | model only, any number of windows, attempts, processes and faults; arithmetic | The theorem holds for the model; the Lean kernel checked the proof, and only the three standard axioms are used | That the code follows the model or computes the same expression |
 | Model-based test (`make test-mbt`) | model to code | On each sampled trace of the model, the code took every step and showed the model's state after each | That the code follows the model on other traces |
 | Deterministic simulation (`make test-dst`) | code only | On each seed, the code kept the safety properties after every step, under the faults and crashes of that seed | That it keeps them on other schedules |
 | Trace validation (`make test-trace-validation`) | code to model | Each recorded run of the code is an execution of the model, state by state | That unrecorded runs are |
@@ -60,7 +61,7 @@ archive objects.
 | Trace validation against TLA+ (`make test-specular`, `make test-specular-traces`) | code to model | Each recorded run of the code is a behavior of `spec/VmtierPublication.tla`, as far as the projection observes it ([specular.md](specular.md)) | That unrecorded runs are; anything about what the projection does not show |
 | Mutation testing (`make test-mutation`) | the checks themselves | Each listed defect makes a suite fail and name the expected property | That unlisted defects are detected |
 
-"Verified" in this repository means rows 1, 2, 4 and 5: a tool checked a
+"Verified" in this repository means rows 1, 2 and 4: a tool checked a
 formal statement exhaustively for an instance, up to a bound, or by proof. The
 registry calls that status `checked`. The simulation of a model and every row
 from the model-based test on are tests of sampled or chosen executions, and
@@ -77,13 +78,15 @@ multipart uploads S-OBJ-5 MultipartUploadsAccounted and S-OBJ-6
 CollectedUploadsLeaveNothing, and with the archiver lease of the PostgreSQL
 catalog S-LEASE-1 MonotoneFencing and S-LEASE-2 TokensUnique.
 
-1. **Model.** [`specs/lifecycle.qnt`](../specs/lifecycle.qnt) has one step
-   for every call of the code on the catalog or the object store, each with
+1. **Model.** [`spec/lean/Lifecycle`](../spec/lean/Lifecycle/Model.lean) has one
+   step for every call of the code on the catalog or the object store, each with
    an outcome (`ok`, `fail`, `lost`, `torn`, `partial`), and a crash of each
-   process. TLC checks its invariants on finite instances, with variants that
-   must fail and witnesses that must be reachable
-   ([`specs/checks.json`](../specs/checks.json)).
-2. **Model to code.** `scripts/spectrace.py generate` samples traces of the
+   process. Its safety properties are Lean theorems for any number of windows,
+   attempts, processes, faults and crashes
+   ([the Lean model](lean-verification.md)). `lifecycle check` also searches
+   finite instances, with variants that must fail and witnesses that must be
+   reachable ([`specs/checks.json`](../specs/checks.json)).
+2. **Model to code.** `lifecycle generate` samples traces of the
    model. `TestLifecycleTraces` replays each against the real `Archiver`,
    `Collector`, `RetireWindows`, `Compactor` and `Backfiller`, on a real
    SQLite catalog and a real directory store. A trace of an instance with
@@ -95,14 +98,12 @@ catalog S-LEASE-1 MonotoneFencing and S-LEASE-2 TokensUnique.
    under schedules, faults and crashes that a seed chooses, and
    `TestLifecycleSimulationMultipart` does the same on the S3 endpoint and
    `TestLifecycleSimulationLease` on the PostgreSQL catalog.
-4. **Code to model.** `scripts/spectrace.py validate` checks that recorded
-   simulated runs are executions of the model.
+4. **Code to model.** `lifecycle replay` checks that recorded simulated runs
+   are executions of the model, with the transition function of the proofs.
 5. **Real crashes.** `TestLifecycleProcessCrash` kills a child process.
 6. **The checks themselves.** `scripts/mutate.py` applies each defect of
    [`specs/mutants.json`](../specs/mutants.json) and requires a named failure.
-7. **Any number of keys.** [`spec/veil`](../spec/veil/README.md) proves an
-   inductive invariant that contains the property, for unbounded sets of keys
-   and attempts, and rejects two broken variants.
+
 
 ### How the code runs under control
 
@@ -275,7 +276,7 @@ the trace file. To act on a failure:
      name that says what it shows. If it came from `make test-mbt`, it is in
      `.cache/verify/mbt-traces/`.
    - **A situation that no kept trace reaches.** Add a witness for it to
-     `specs/lifecycle.qnt` and `specs/checks.json`, and run
+     `spec/lean/Lifecycle/Check/Situations.lean` and `specs/checks.json`, and run
      `make lifecycle-witnesses`.
 
 With `VMTIER_VERIFY_ARTIFACTS` set (the `make` targets set it to
@@ -290,13 +291,14 @@ regression test.
 | --- | --- | --- |
 | `go test ./internal/archive -run '^TestLifecycle'` | The kept traces, 40 fixed simulation seeds and the regression seeds, 2 seeds on the S3 endpoint (1 under the race detector), the determinism check, the crash tests. With `VMTIER_TEST_POSTGRES_DSN` also the 10 kept traces of the lease, 10 seeds with the lease and the determinism check with the lease; without it these are skipped | Go with cgo, after `make bootstrap` (as every Go test of this repository) |
 | `make test-properties` | The references of the property registry | Python |
-| `make test-mbt` | Fresh traces of eleven model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the four with compaction or backfill, the two with the lease and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones. Quint keeps every sampled trace in memory until its run ends, so its Node.js process gets a heap of `MBT_NODE_HEAP` MB (12,288): with `MBT_TRACES=1000`, `lifecycle_replace` needs about 5 GB and stopped at the default limit of about 4 GB in the weekly run of 2026-12-17. The replay has a timeout of `MBT_TIMEOUT` (60 minutes): at 1,000 traces per instance it took 19 minutes, more than the default of `go test` | Go, Node.js 20+, PostgreSQL |
+| `make test-mbt` | Fresh traces of eleven model instances (`MBT_SEED`, `MBT_TRACES`, `MBT_STEPS`; the four with compaction or backfill, the two with the lease and the two with multipart uploads are sampled with `sampleStep` and `MBT_REPLACE_STEPS`, the last two a third as often), replayed with the kept ones. The replay has a timeout of `MBT_TIMEOUT` (60 minutes): at 1,000 traces per instance it took 19 minutes, more than the default of `go test` | Go, elan, PostgreSQL |
 | `make test-dst` | `DST_SEEDS` seeds from `DST_BASE`, `DST_STEPS` steps each, a twentieth as many seeds on the S3 endpoint and a quarter as many on PostgreSQL with the lease | Go, PostgreSQL |
-| `make test-trace-validation` | The simulated runs of `TV_SEEDS` seeds, one run on the S3 endpoint for every twenty seeds and one with the lease for every four (at least one of each), checked against the model | Go, Node.js 20+, PostgreSQL |
+| `make test-trace-validation` | The simulated runs of `TV_SEEDS` seeds, one run on the S3 endpoint for every twenty seeds and one with the lease for every four (at least one of each), checked against the model | Go, elan, PostgreSQL |
 | `make test-mutation` | Every mutant of `specs/mutants.json` | Go, PostgreSQL |
-| `make test-quint QUINT_SPEC=lifecycle.qnt` | The model's checks | Node.js 20+, Java 17+ |
-| `make test-veil` | The inductive invariant | elan |
-| `make verify` | `test-properties`, `test-mbt`, `test-trace-validation`, `test-mutation` | all of the above but Java and elan |
+| `make test-lean` | The proofs of the model and of the timing contract, and the audit of their axioms | elan |
+| `make test-lifecycle` | The finite checks of the model in `specs/checks.json`, the kept traces, and damaged traces that the replay must refuse (`LIFECYCLE_SHARD=I/N` for a part) | elan |
+| `make lifecycle-witnesses` | Writes the kept traces that are missing | elan |
+| `make verify` | `test-properties`, `test-mbt`, `test-trace-validation`, `test-mutation` | Go, elan, PostgreSQL, Python |
 | `make test-specular` | The derived TLA+ module, the kept traces checked against `spec/VmtierPublication.tla`, and kept traces with a defect written into them, which must be rejected ([specular.md](specular.md)) | Java 11+ |
 | `make test-specular-traces` | The simulated runs of `SPECULAR_SEEDS` seeds, checked against `spec/VmtierPublication.tla` | Go, PostgreSQL, Java 11+ |
 | `make test-specular-mutants` | The failing run of every mutant, checked against `spec/VmtierPublication.tla`; each must get the verdict of `spec/specular/mutants.json` | Go, PostgreSQL, Java 11+ |
@@ -310,9 +312,9 @@ One seed: `VMTIER_DST_SEED=7 go test ./internal/archive -run 'TestLifecycleSimul
 (`TestLifecycleSimulationMultipart$` for the run on the S3 endpoint,
 `TestLifecycleSimulationLease$` with `VMTIER_TEST_POSTGRES_DSN` for the run
 with the lease).
-One trace file: `python3 scripts/spectrace.py validate path/to/trace.json`.
-A trace that reaches a situation: `python3 scripts/spectrace.py generate --main lifecycle_impl --witness NeverStray --out DIR`
-(add `--step sampleStep --steps 60` for a situation that needs a compaction or a backfill).
+In `spec/lean`, one trace file: `lake exe lifecycle replay path/to/trace.json`.
+A shortest run that reaches a situation or breaks a property:
+`lake exe lifecycle find lifecycle_impl NeverStray`.
 One mutant: `python3 scripts/mutate.py --only no-read-back`.
 
 ## Mutants
@@ -610,7 +612,7 @@ defect classes that the path still cannot see; they are under
 ## The TLA+ model against the code
 
 `spec/VmtierPublication.tla` was compared with no execution of the code: the
-code runs against `specs/lifecycle.qnt`. Since
+code runs against the life-cycle model. Since
 [ADR 0031](adr/0031-specular-and-tla-trace-validation.md) the runs that the
 simulation records, and the kept traces, are also checked against the TLA+
 model: `scripts/specular_trace.py` projects each observed state onto the
@@ -624,70 +626,70 @@ has the commands, the results, the limits, and how a run of
 [Specular](https://github.com/specular-org/Specular) with coding agents
 starts from the same files.
 
-## TLA+ configurations and their Quint counterparts
+## TLA+ configurations and their counterparts in the life-cycle model
 
 Compaction and backfill are stated in `spec/VmtierPublication.tla` and, since
 [ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md), in
-`specs/lifecycle.qnt`; multipart uploads since
+the life-cycle model; multipart uploads since
 [ADR 0026](adr/0026-multipart-uploads-in-the-lifecycle-model.md). Nothing was
 removed from the TLA+ model. This table says, for each of its
-configurations, what the Quint model has in its place. The instances
+configurations, what the life-cycle model has in its place. The instances
 `lifecycle_lease…` have two processes under the lease
 ([ADR 0027](adr/0027-archiver-lease-in-the-lifecycle-model.md)); all others
-have one catalog owner and no lease. The code runs against the Quint
-instances, which it does not against TLA+. "Yes" in the last column means
-that the Quint check fails for the same defect; it does not mean the same
+have one catalog owner and no lease. The
+code runs against these instances. "Yes" in the last column means
+that the check of the life-cycle model fails for the same defect; it does not mean the same
 bounds.
 
-| TLA+ configuration | Expected there | Quint counterpart | The same reason? |
+| TLA+ configuration | Expected there | Counterpart | The same reason? |
 | --- | --- | --- | --- |
 | `VmtierPublication_CompactUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_compact_unrecorded`: `StoredObjectsAccounted` violated | Yes: a compaction that does not record the superseded source keys leaves their objects without a record |
 | `VmtierPublication_BackfillUnrecorded.cfg` | `StoredObjectsAccounted` violated | `lifecycle_backfill_unrecorded`: `StoredObjectsAccounted` violated | Yes: the same for the one window that a backfill replaces |
 | `VmtierPublication_BackfillSpanReached.cfg` | `NeverBackfillsCompactedSpan` violated (a witness) | `lifecycle_replace`: `NeverBackfillsCompactedSpan` reachable | Yes: the bounds reach a backfill of a compacted span |
-| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_compact_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | In part. The TLA+ switch removes the lease check of publication and of compaction together, so its counterexample may be a stale publication. The Quint variant removes the check of compaction only: a process whose lease another one took over compacts after its successor published |
-| `VmtierPublication_NoExpiry.cfg` | `PublicationAuthorized` violated | `CommitsUnderLease` | The TLA+ variant drops only the expiry check. The Quint no-fencing variant drops the entire lease check. |
-| `VmtierPublication_NoDigest.cfg` | `ReplayMatchesDigest` violated | None | TLA+ allows an explicit retry after a lost reply. The Quint archiver reloads on its next pass. |
-| `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | Yes: without the lease check, a process whose lease another one took over publishes after its successor. The Quint variant has two attempts and no fault; the TLA+ configuration three attempts |
-| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | In part: without the lease check the catalog stays consistent (objects, records, coverage, generation, append-only windows, immutable objects). The TLA+ configuration has two streams, three attempts and one lost reply; the Quint variant has one stream, two attempts and no fault |
-| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, three attempts, one fault of any kind, no process that stops. The TLA+ configurations have a clock with a time to live, four attempts, two lost replies, an attempt abandoned at any point, two streams in the first, and Cold retention in the second; the Quint instance has an expiry step, one stream and no retention |
-| `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact` and `lifecycle_lease_compact`: `Safety` | In part: the first has compaction against publication, retirement and, in addition, the collector; the second has two archivers under the lease and compaction under the lease of one, without retirement, a fault or a lost reply. The Quint model has one compaction pass at a time for both processes; in TLA+ each process has its own, so a stale compaction against the successor's compaction is in TLA+ only |
-| `VmtierPublication_CompactReplay.cfg` | pass | `lifecycle_compact`: `Safety`, with the witnesses `NeverLostCompaction` and `NeverCompactionRerunAfterLostReply` | In part: a lost reply of the commit. The TLA+ archiver may send the same compaction again; the code never does, so the Quint model has the next pass instead |
+| `VmtierPublication_CompactNoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_compact_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | In part. The TLA+ switch removes the lease check of publication and of compaction together, so its counterexample may be a stale publication. The variant here removes the check of compaction only: a process whose lease another one took over compacts after its successor published |
+| `VmtierPublication_NoExpiry.cfg` | `PublicationAuthorized` violated | `CommitsUnderLease` | The TLA+ variant drops only the expiry check. The no-fencing variant here drops the entire lease check. |
+| `VmtierPublication_NoDigest.cfg` | `ReplayMatchesDigest` violated | None | TLA+ allows an explicit retry after a lost reply. The archiver of the life-cycle model reloads on its next pass. |
+| `VmtierPublication_NoFencing.cfg` | `MonotoneFencing` violated | `lifecycle_lease_no_fencing`: `MonotoneFencing` and `CommitsUnderLease` violated | Yes: without the lease check, a process whose lease another one took over publishes after its successor. The variant here has two attempts and no fault; the TLA+ configuration three attempts |
+| `VmtierPublication_NoFencingCatalog.cfg` | pass | `lifecycle_lease_no_fencing`: `CatalogConsistent` | In part: without the lease check the catalog stays consistent (objects, records, coverage, generation, append-only windows, immutable objects). The TLA+ configuration has two streams, three attempts and one lost reply; the variant here has one stream, two attempts and no fault |
+| `VmtierPublication.cfg`, `VmtierPublication_TwoWindows.cfg` | pass | `lifecycle_lease`: `Safety` | In part: two processes under the lease, two windows of one stream, three attempts, one fault of any kind, no process that stops. The TLA+ configurations have a clock with a time to live, four attempts, two lost replies, an attempt abandoned at any point, two streams in the first, and Cold retention in the second; the instance here has an expiry step, one stream and no retention |
+| `VmtierPublication_Compact.cfg` | pass | `lifecycle_compact` and `lifecycle_lease_compact`: `Safety` | In part: the first has compaction against publication, retirement and, in addition, the collector; the second has two archivers under the lease and compaction under the lease of one, without retirement, a fault or a lost reply. The life-cycle model has one compaction pass at a time for both processes; in TLA+ each process has its own, so a stale compaction against the successor's compaction is in TLA+ only |
+| `VmtierPublication_CompactReplay.cfg` | pass | `lifecycle_compact`: `Safety`, with the witnesses `NeverLostCompaction` and `NeverCompactionRerunAfterLostReply` | In part: a lost reply of the commit. The TLA+ archiver may send the same compaction again; the code never does, so the life-cycle model has the next pass instead |
 | `VmtierPublication_Backfill.cfg` | pass | `lifecycle_backfill`: `Safety` | In part: one catalog owner and one window. The TLA+ configuration has two windows and two archivers under the lease, and a backfill needs the lease there; a backfill under the lease, with a takeover, is in TLA+ only |
 | `VmtierPublication_BackfillReplay.cfg` | pass | `lifecycle_backfill`: `Safety`, with the witness `NeverBackfillRerunAfterLostReply` | In part, as for `CompactReplay.cfg`; one window instead of two |
-| `VmtierPublication_BackfillSpan.cfg` | pass | `lifecycle_replace` and `lifecycle_backfill_span`: `Safety` | In part: two publications, their compaction and a backfill of the span, without retirement. The TLA+ configuration also has a lost reply, an attempt abandoned at any point and a collector without a bound on its claims; the Quint instances have no fault and no crash, and one claim or none. A backfill of a span after an interrupted replacement or a lost reply is in no Quint instance |
+| `VmtierPublication_BackfillSpan.cfg` | pass | `lifecycle_replace` and `lifecycle_backfill_span`: `Safety` | In part: two publications, their compaction and a backfill of the span, without retirement. The TLA+ configuration also has a lost reply, an attempt abandoned at any point and a collector without a bound on its claims; the instances here have no fault and no crash, and one claim or none. A backfill of a span after an interrupted replacement or a lost reply is in no instance |
 | `VmtierPublication_MultipartUnrecorded.cfg` | `MultipartUploadsAccounted` violated | `lifecycle_multipart_unrecorded`: `MultipartUploadsAccounted` violated | Yes: parts uploaded without the record of the upload ID are parts that no ledger record names |
-| `VmtierPublication_Multipart.cfg` | pass | `lifecycle_multipart`: `Safety` | In part: a multipart upload against the collector, crashes and Cold retention. The TLA+ configuration has two archivers under a lease and two windows, a collector without a bound on its claims and an attempt abandoned at any point; the Quint instance has one archiver and one window, two claims, one crash and two faults, and in addition failed and lost requests, a damaged completion and an abort that fails. In TLA+ an attempt uploads its one object either in parts or with one PUT; in Quint the index is always uploaded in parts and the payload never |
+| `VmtierPublication_Multipart.cfg` | pass | `lifecycle_multipart`: `Safety` | In part: a multipart upload against the collector, crashes and Cold retention. The TLA+ configuration has two archivers under a lease and two windows, a collector without a bound on its claims and an attempt abandoned at any point; the instance here has one archiver and one window, two claims, one crash and two faults, and in addition failed and lost requests, a damaged completion and an abort that fails. In TLA+ an attempt uploads its one object either in parts or with one PUT; in the life-cycle model the index is always uploaded in parts and the payload never |
 | `VmtierPublication_MultipartCompact.cfg` | pass | `lifecycle_multipart_compact`: `Safety` | In part: multipart uploads of the archiver and of the compactor, with one fault (a lost reply among them), one crash and one claim. The TLA+ configuration has three attempts under a lease and no collector |
 
 The properties of the TLA+ model for these subjects:
 
-| TLA+ property | In `specs/lifecycle.qnt` |
+| TLA+ property | In `spec/lean/Lifecycle/Properties.lean` |
 | --- | --- |
 | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `ReferencedObjectsVerified` | `CoverageContiguous`, `PublishedKeysUnrecorded`, `StoredObjectsAccounted`, `PublishedObjectsDurable`, with spans |
 | `GenerationCounts` (a lower bound with compaction) | `GenerationCounts` (an equality: publications plus replacements) |
-| `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (an invariant over a history variable that every step sets; as strong for the model's steps, see the model's comment). It does not cover the generation and the fencing token of a window row, which the Quint window does not have |
-| `ReferencedObjectsImmutable` (a property of every step) | `ReferencedObjectsImmutable` (S-OBJ-4; an invariant over a history variable that every step sets, as `WindowsAppendOnly`: no step changes the object of a key that was published before it). `PublishedObjectsDurable` already implies it for a key that stays published; the variant `lifecycle_retire_deletes_objects` breaks this property alone |
-| `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the Quint model has one step for each of two parts, and each request can fail or lose its reply |
-| `MonotoneFencing`, `TokensUnique` | `MonotoneFencing` (an invariant over history variables that every commit sets, as `WindowsAppendOnly`; it compares the tokens of commits in their order, where the TLA+ model also compares the tokens of the window rows) and `TokensUnique` |
+| `WindowsAppendOnly` (a property of every step) | `WindowsAppendOnly` (a property of every step). It does not cover the generation and the fencing token of a window row, which the window here does not have |
+| `ReferencedObjectsImmutable` (a property of every step) | `ReferencedObjectsImmutable` (S-OBJ-4; a property of every step: no step changes the object of a key that was published before it). `PublishedObjectsDurable` already implies it for a key that stays published; the variant `lifecycle_retire_deletes_objects` breaks this property alone |
+| `MultipartUploadsAccounted` | `MultipartUploadsAccounted`. The TLA+ model has one step for all parts of an upload, and no request has a failed outcome there (the record of the upload ID can be refused or lose its reply, and an abort is possible in every phase); the life-cycle model has one step for each of two parts, and each request can fail or lose its reply |
+| `MonotoneFencing`, `TokensUnique` | `MonotoneFencing` (a property of every step, and of the list of commits of a whole run; it compares the tokens of commits in their order, where the TLA+ model also compares the tokens of the window rows) and `TokensUnique` |
 | `PublicationAuthorized` | `CommitsUnderLease` (S-LEASE-3) records the lease at each commit. TLA+ also checks acknowledged publication replays. |
 | `ReplayMatchesDigest` | No equivalent replay acknowledgment in the life-cycle model. |
 | Not stated | `LeaseExclusive` (S-LEASE-4) checks changes to the lease row. |
 
 `VmtierPublication_TwoCollectors.cfg` checks two independent collectors
-with overlapping batches. The Quint and Veil life-cycle models both
-forget a batch but have only one collector.
+with overlapping batches. The life-cycle model
+forgets a batch but has only one collector.
 
 The six configurations about the ledger, the collector, retention and the
 read back have their counterparts in the instances and variants of the first
 path, all without the lease:
 
-| TLA+ configuration | Expected there | Quint counterpart | The same reason? |
+| TLA+ configuration | Expected there | Counterpart | The same reason? |
 | --- | --- | --- | --- |
 | `VmtierPublication_Collect.cfg`, `VmtierPublication_RetainCollect.cfg` | pass | `lifecycle_impl`, `lifecycle_two_archivers`, `lifecycle_batch_one`: `Safety` | In part: the collector, Cold retention and abandoned attempts with one catalog owner. The TLA+ configurations have two archivers under the lease (and check `MonotoneFencing` and `TokensUnique`) together with the collector; that combination is in TLA+ only |
 | `VmtierPublication_NoPendingCheck.cfg` | violation | `lifecycle_publish_claimed_keys` | Yes |
 | `VmtierPublication_RetireUnrecorded.cfg` | violation | `lifecycle_retire_unrecorded` | Yes |
 | `VmtierPublication_NoReadBack.cfg` | violation | `lifecycle_no_read_back` | Yes |
-| `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | `lifecycle_reused_keys`: `PublishedObjectsDurable` and `ReferencedObjectsImmutable` violated | Yes: with keys derived from the window, two archivers take the same window, one publishes it, and the upload of the other overwrites the published objects. The TLA+ configuration has no ledger, whose record refuses a known key; the Quint variant keeps the ledger and removes that refusal (`RECORD_REFUSES_KNOWN`), and has no collector. With the refusal, as in the code and in the Go mutant `reuse-attempt-keys`, the second attempt of a window fails at its record: that mutant is detected through R-LIFE-1 |
+| `VmtierPublication_ReusedKeys.cfg` | `ReferencedObjectsVerified` violated | `lifecycle_reused_keys`: `PublishedObjectsDurable` and `ReferencedObjectsImmutable` violated | Yes: with keys derived from the window, two archivers take the same window, one publishes it, and the upload of the other overwrites the published objects. The TLA+ configuration has no ledger, whose record refuses a known key; the variant here keeps the ledger and removes that refusal (`RECORD_REFUSES_KNOWN`), and has no collector. With the refusal, as in the code and in the Go mutant `reuse-attempt-keys`, the second attempt of a window fails at its record: that mutant is detected through R-LIFE-1 |
 
 What only the TLA+ model has, from its configurations and the two models:
 
@@ -695,9 +697,9 @@ What only the TLA+ model has, from its configurations and the two models:
   a backfill, abandoned attempts or two lost replies.
 - A clock with a time to live, and a renewal that extends the expiry. (The
   Go tests of this path compare the time to live after each lease call; the
-  Quint model has an expiry step.)
+  life-cycle model has an expiry step.)
 - The service's leadership states (`StepDown`, and a process that drains
-  after it was refused a commit). The Quint model has the drain after a
+  after it was refused a commit). The life-cycle model has the drain after a
   failed renewal and the release after it.
 - The clause of `MonotoneFencing` about the tokens of the window rows.
 - Two streams.
@@ -708,7 +710,7 @@ What only the TLA+ model has, from its configurations and the two models:
 The TLA+ model stays for these
 ([ADR 0029](adr/0029-tla-model-stays.md)).
 
-Variants of the Quint model for compaction, backfill, multipart uploads and
+Variants of the life-cycle model for compaction, backfill, multipart uploads and
 the lease that have no TLA+ configuration:
 `lifecycle_lease_reused_token` (`TokensUnique`), `lifecycle_lease_steals`
 (`LeaseExclusive`, a property that the TLA+ model does not state),
@@ -809,12 +811,12 @@ The cost of a check decides where it runs. The measured times are under
 | --- | --- | --- |
 | Every pull request | Unit tests with the race detector, including the kept traces, 40 simulation seeds, 1 seed on the S3 endpoint, the determinism check and the crash tests; the job has a PostgreSQL service, so also the kept traces of the lease, 10 seeds with the lease and the determinism check with the lease | `go-tests` |
 | | Static analysis | `lint`; the `security` workflow |
-| | Lean proofs of the timing contract and of the groups of series | `lean` |
+| | Lean proofs of the life cycle, of the timing contract and of the groups of series, and the audit of their axioms | `lean` |
 | | Registry, 60 fresh traces per model instance with a fixed seed (20 for the two with multipart uploads), 8 validated runs. The runner starts a temporary PostgreSQL server from its installation or a container | `verify` |
 | A pull request or push that changes their inputs | Model checking of the changed Quint models and of the TLA+ model | `quint`, `tla` |
-| | The inductive invariant of the life cycle for any number of keys | `veil` |
+| | The finite checks of the life-cycle model, the kept traces and the damaged traces | `lifecycle` |
 | | All mutants. Each runner starts a temporary PostgreSQL server from its installation or a container | both `mutation` jobs |
-| Weekly, and on demand | Every Quint model, the TLA+ model and the inductive invariant, whatever changed | `quint`, `tla`, `veil` |
+| Weekly, and on demand | Every Quint model, the TLA+ model and the finite checks of the life-cycle model, whatever changed | `quint`, `tla`, `lifecycle` |
 | | 1,000 traces per instance and 5,000 simulation seeds of 120 steps, with seeds derived from the run number, 250 seeds on the S3 endpoint and 1,250 with the lease; the runs of 20 seeds validated (46 runs); all mutants | `verify` (`make verify-deep`) |
 | Weekly | Longer fuzzing | `fuzz` |
 | Before a release | The kept regression traces and crash tests; `make verify-traces` with 300 traces; no model check, mutant or large simulation | `verification` in `release.yml`, required by `publish` |
@@ -829,9 +831,9 @@ selects the jobs that they can affect
 | Job | Runs when one of these changes |
 | --- | --- |
 | `tla` | `spec/*.tla`, `spec/*.cfg`, `scripts/tlc.py` |
-| `quint`, one model | that model's `specs/*.qnt`; for `lifecycle.qnt` also the kept traces in `internal/archive/testdata/lifecycle/` |
-| `quint`, every model | `specs/checks.json`, `specs/package.json`, `specs/package-lock.json`, `scripts/quint.py`, `scripts/shard.py`, `scripts/spectrace.py`, a `.qnt` file that the matrix does not name |
-| `veil` | `spec/veil/` |
+| `quint`, one model | that model's `specs/*.qnt` |
+| `quint`, every model | `specs/checks.json`, `specs/package.json`, `specs/package-lock.json`, `scripts/quint.py`, `scripts/shard.py`, a `.qnt` file that the matrix does not name |
+| `lifecycle` | `spec/lean/`, `specs/checks.json`, the kept traces in `internal/archive/testdata/lifecycle/` |
 | `mutation` | any file except documentation (`docs/`, `*.md`), `spec/`, `specs/*.qnt` and `specs/checks.json` |
 | all of them | `.github/workflows/ci.yml`, `Makefile`, `scripts/ci_changes.py` |
 
@@ -854,31 +856,24 @@ traces and trace validation in parallel with two jobs running
 The two reports are in `verification-mutation-1` and `verification-mutation-2`.
 The scheduled and manual runs keep the full mutation report in `verification`.
 
-The Quint matrix splits `lifecycle.qnt` four ways and `coldread.qnt` three
-ways. Shard I/N takes every Nth entry of the selected manifest starting
+The Quint matrix splits `coldread.qnt` three ways, and the `lifecycle` job
+has two parts. Shard I/N takes every Nth entry of the selected manifest starting
 at entry I, counting from one. Each Quint check keeps all its backends.
-For example, run `make test-quint QUINT_SPEC=lifecycle.qnt QUINT_SHARD=2/4`
+For example, run `make test-lifecycle LIFECYCLE_SHARD=2/2`
 or `make test-mutation MUTATION_SHARD=1/2`. Omit the shard to run all entries.
 The local `make verify` target still runs both traces and mutations.
 
-The model checks of `lifecycle.qnt` run on a copy of the file with the
-modules of one instance each, and the 16 witnesses of compaction and backfill
-are checked by their kept traces instead of a search
-([ADR 0025](adr/0025-compaction-and-backfill-in-the-lifecycle-model.md)):
-with every instance in one file and every witness on TLC the job passed its
-limit of 45 minutes. With multipart uploads the job had 78 checks: one of its two runs for a
-commit took 32 minutes and the other was stopped at 45. With the lease it has 97. A check of a few
-hundred states takes 17 seconds, most of it the start of Quint and of the
-Java machine, so `scripts/quint.py` now runs two checks at the same time
-(`QUINT_JOBS`); the checks and their results are the same. The `verification` job of `release.yml` has a limit of 60
+A small Quint check takes 17 seconds, most of it the start of Quint and of
+the Java machine, so `scripts/quint.py` runs two checks at the same time
+(`QUINT_JOBS`). The `verification` job of `release.yml` has a limit of 60
 minutes for the kept traces, the crash tests and
 `make verify-traces MBT_TRACES=300`. It runs no model check
 ([ADR 0036](adr/0036-no-model-checks-on-release-tags.md)), no mutant and no
 large simulation
 ([ADR 0037](adr/0037-shorter-release-verification.md)).
 
-The lease adds to each of these. On the pull request that added it, with 92
-model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)` 28 and
+The lease added to each of these. On the pull request that added it, with 92
+model checks and 47 mutants, the jobs took: `quint (lifecycle.qnt)`, which the `lifecycle` job has replaced, 28 and
 31 minutes (limit 45), `verify` 16 minutes (limit 30; it found a PostgreSQL
 installation or docker on the runner), and `mvp` 26 and 29 minutes (limit
 35; it now also runs the lease traces, 10 seeds with the lease and the
@@ -907,12 +902,12 @@ are repository settings, which this page can only recommend:
 - Protect `main`: require a pull request, and require the status checks
   `lint`, `fuzz`, `lean`, `verify`, `Model and mutant checks`,
   `Go and E2E checks` and `release-check` to pass on the merge commit.
-  `Model and mutant checks` stands for `tla`, `quint`, `veil` and
+  `Model and mutant checks` stands for `tla`, `quint`, `lifecycle` and
   `mutation`: do not require those by name, because a job that is not
   selected reports no result under the name of its matrix entry.
 - Require review by a code owner for `.github/workflows/`, `Makefile`,
   `specs/`, `spec/`, `scripts/ci_changes.py`, `scripts/quint.py`, `scripts/tlc.py`,
-  `scripts/spectrace.py`, `scripts/mutate.py`, `scripts/properties.py`,
+  `scripts/mutate.py`, `scripts/properties.py`, `scripts/test_lean_model.py`,
   `internal/simtest/` and `internal/archive/lifecycle_*_test.go`
   (a `CODEOWNERS` file). A change that weakens a check then needs a person
   who is not its author.
@@ -935,6 +930,13 @@ The first part is the measurement of the change that added compaction and
 backfill; it was not repeated as a whole afterwards.
 [Multipart uploads](#multipart-uploads) below is the measurement of the
 change that added them, and says what changed in the numbers of this part.
+
+These are records of past changes. Where they name `specs/lifecycle.qnt`,
+`spec/veil`, `scripts/spectrace.py`, `make test-veil` or `make test-quint
+QUINT_SPEC=lifecycle.qnt`, they mean the life-cycle models and the tools that
+the Lean model replaced ([ADR 0043](adr/0043-lean-model-of-the-object-life-cycle.md)).
+[The comparison](lean-verification.md#comparison-with-the-quint-model) has the
+numbers of the Lean model.
 
 ### Compaction and backfill
 
@@ -1215,7 +1217,7 @@ What did not change, and why:
 
 `specs/workers.qnt` states the rule "after an ambiguous commit, reload coverage
 first" as S-WORK-1. No trace of that model is replayed against the code: the tests of
-the workers and six mutants connect them. `specs/lifecycle.qnt` has a pass with one
+the workers and six mutants connect them. The life-cycle model has a pass with one
 stream, and the TLA+ model allows an archiver to start another attempt with stale
 coverage, so neither of them, nor the simulations and the trace validation, can
 detect a missing reload.
@@ -1225,15 +1227,14 @@ detect a missing reload.
 - The Go compiler, runtime and `testing/synctest`; SQLite and the
   `mattn/go-sqlite3` binding; the file system.
 - Quint's simulator and its translation to TLA+; Apalache; TLC; the Lean
-  kernel; for Veil, its translation of the model text into Lean definitions
-  and the prebuilt Veil library (the solver is not trusted there: its proofs
-  are rebuilt and checked by the kernel, see
-  [`spec/veil`](../spec/veil/README.md)).
+  kernel. For the finite checks and the replay, also the Lean compiler: they run
+  as a compiled program, and only the theorems are checked by the kernel.
 - The test code itself: the abstraction function, the wrappers of
-  `internal/simtest`, `scripts/spectrace.py` (both conversions),
+  `internal/simtest`, `spec/lean/Lifecycle/Check/Trace.lean` (the trace
+  format and the comparison of states),
   `scripts/mutate.py` and `scripts/properties.py`. The mutants check that the
-  Go checks detect defects; `scripts/test_*.py` test the scripts; a tampered
-  trace is rejected by `validate` (tested by hand, see the results).
+  Go checks detect defects; `scripts/test_*.py` test the scripts; `lifecycle controls`
+  checks that the replay refuses about 23,000 damaged traces.
 - The mapping from the model's steps to the code's calls
   (`stepNameOf` in `lifecycle_world_test.go`), which a person wrote.
 
@@ -1271,7 +1272,7 @@ detect a missing reload.
   while it holds the lease and returns with a new name is not on the path,
   and neither is a failover of the database. The runs with the lease have
   no crash, no attempt deadline, no collector, no retention and no backfill;
-  `scripts/spectrace.py validate` refuses a recorded run with the lease that
+  `lifecycle replay` refuses a recorded run with the lease that
   has such a step.
 - **S3.** The S3 endpoint of the tests is a model of S3 written for this
   path (A-STORE-3); no run of the path talks to an S3 service. It accepts no
@@ -1379,8 +1380,7 @@ detect a missing reload.
   catalog (`archLoad`, `compLoad`, `compSelect`, `bfLoad`, `bfSelect`) and
   reading a source object fail but never lose a reply or return damaged
   bytes.
-- **Sampling.** The model-based traces are samples of Quint's random
-  simulator from eleven small instances (at most six attempts, two faults
+- **Sampling.** The model-based traces are random samples from eleven small instances (at most six attempts, two faults
   and one crash); they are not coverage-guided, and rare outcomes are thin
   (in 60 traces of the main instance: four torn uploads and one partial).
   The traces of the four instances with compaction or backfill, of the two
@@ -1388,9 +1388,10 @@ detect a missing reload.
   eight from a list of calls that succeed and a few chosen faults (a lost
   commit, a failed record, a damaged upload, a retirement under a
   compaction): they reach deep situations and under-sample other faults.
-  The kept traces depend on the pinned Quint version and their seeds;
-  `scripts/test_spectrace.py` checks that each exists, not that it is the
-  one the current model gives.
+  The sampler of the Lean model has the same weights.
+  `scripts/test_kept_traces.py` checks that each kept trace exists, and
+  `lifecycle witnesses` that it is a run of the current model that reaches its
+  situation.
 - **Content of a window.** The path checks that a published object exists,
   has the recorded checksum and length, decodes, and holds the fixture's
   number of samples. That it holds the right samples is the subject of the
@@ -1411,19 +1412,14 @@ detect a missing reload.
   the recovery that ends each simulated run and by the crash tests; L-READ-1
   is unverified.
 - **Refinement.** R-LIFE-1 is tested on sampled and recorded executions. It
-  is not proved. A proof that the Go code refines the model would need the
+  is not proved: the theorems are about the model. A proof that the Go code refines the model would need the
   code's I/O and SQL in a proof assistant; see the roadmap.
-- **Larger instances.** TLC covers the instances in `specs/lifecycle.qnt`
+- **Larger instances.** The theorems have no bound. The finite checks cover
+  the instances in `spec/lean/Lifecycle/Check/Instances.lean`
   (at most two windows, four attempts, two faults, one crash; one compaction
   bucket; one late sample), and `lifecycle_compact_resume` with four windows,
   two compaction buckets and six attempts, without the collector, retirement
-  and backfill. The Veil model removes the bounds for its
-  relational abstraction only, and nothing checks that this abstraction
-  covers the Quint model: a change to `lifecycle.qnt` does not fail `make
-  test-veil`. The Veil model has no compaction, no backfill, no multipart
-  upload and no lease: its steps are the ones of the model before ADR 0025,
-  and S-COV-3, S-COV-4, S-OBJ-5, S-OBJ-6 and S-LEASE-1 to S-LEASE-4 are not
-  in its invariant.
+  and backfill.
 - **Platforms.** The tests run on Linux with cgo (SQLite, `flock`).
 
 ### Residual risks
@@ -1458,9 +1454,9 @@ In order of expected value for the cost:
    uploads and the lease are steps of the life-cycle model now (issue #96),
    and the TLA+ model stays for the combinations in the list "What only the
    TLA+ model has" under
-   [its configurations](#tla-configurations-and-their-quint-counterparts)
+   [its configurations](#tla-configurations-and-their-counterparts-in-the-life-cycle-model)
    ([ADR 0029](adr/0029-tla-model-stays.md)). Each item of that list is a
-   possible addition to the Quint model. A compaction pass of several spans and a backfill of several
+   possible addition to the life-cycle model. A compaction pass of several spans and a backfill of several
    windows are smaller additions to the present model.
 4. **S3 behavior**: per-request timeouts and retries of the client, and the budget transport, on the in-memory S3 endpoint of `internal/simtest`.
 5. **Trace validation of real runs.** Record the same events from a test
