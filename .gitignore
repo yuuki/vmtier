@@ -17,4 +17,3 @@ bench.txt
 specs/node_modules/
 specs/_apalache-out/
 specs/.check-*.qnt
-specs/.trace-*.qnt
