@@ -2,9 +2,9 @@
 """Check recorded runs of the Go code against the TLA+ publication model.
 
 The simulation tests of internal/archive record what the code did as a trace
-of specs/lifecycle.qnt (internal/simtest/trace.go): one step for every call
+of spec/lean/Lifecycle (internal/simtest/trace.go): one step for every call
 on the catalog or the object store, with the state that the test observed
-after it. scripts/spectrace.py checks such a run against the Quint model.
+after it. `make test-trace-validation` checks such a run against the Lean model.
 This module checks the same run against spec/VmtierPublication.tla, which
 the code otherwise never runs against (docs/specular.md):
 
@@ -49,7 +49,7 @@ CANONICAL = REPO / "spec" / "VmtierPublication.tla"
 TRACE_SPEC = REPO / "spec" / "specular" / "VmtierPublicationTrace.tla"
 DATA_MODULE = "VmtierTraceData"
 
-# Steps of specs/lifecycle.qnt after which a key is first in the ledger.
+# Steps of spec/lean/Lifecycle after which a key is first in the ledger.
 RECORD_STEPS = ("archRecord", "compRecord", "bfRecord")
 LEDGER_STATES = {"Pending": "pending", "Retired": "retired", "Deleting": "deleting"}
 # The canonical safety properties. Those of the lease are checked only on a
@@ -192,10 +192,10 @@ def active_keys(state: dict, step: int, attempts: list[dict], processes: int, ar
 
 def project(trace: dict) -> dict:
     """The observations of a recorded run, as `convert` writes them."""
-    if trace.get("spec") != "lifecycle.qnt" or not trace.get("steps"):
-        raise TraceError("not a trace of specs/lifecycle.qnt")
+    if trace.get("spec") != "spec/lean/Lifecycle" or not trace.get("steps"):
+        raise TraceError("not a trace of spec/lean/Lifecycle")
     # Several calls that one timeout failed share the state after the last
-    # of them (scripts/spectrace.py, check_recorded): each takes that state.
+    # of them (checkStep in spec/lean/Lifecycle/Check/Replay.lean): each takes that state.
     steps, following = [], None
     for i, step in reversed(list(enumerate(trace["steps"], 1))):
         if "state" not in step:

@@ -12,7 +12,7 @@ import (
 	"github.com/yuuki/vmtier/internal/simtest"
 )
 
-// TestLifecycleTraces replays traces of specs/lifecycle.qnt against the
+// TestLifecycleTraces replays traces of spec/lean/Lifecycle against the
 // code: model-based testing. For every step of a trace it makes the code
 // take the same step (the same call, with the same outcome), then compares
 // the state it observes with the state of the model, and checks the safety
@@ -60,7 +60,7 @@ func TestLifecycleTraces(t *testing.T) {
 		}
 	}
 	if replayed == 0 {
-		t.Fatal("no trace of specs/lifecycle.qnt to replay")
+		t.Fatal("no trace of spec/lean/Lifecycle to replay")
 	}
 }
 

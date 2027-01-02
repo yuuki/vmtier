@@ -1,5 +1,5 @@
 {
- "spec": "lifecycle.qnt",
+ "spec": "spec/lean/Lifecycle",
  "main": "lifecycle_replace",
  "source": "quint",
  "seed": "0x18c95107",

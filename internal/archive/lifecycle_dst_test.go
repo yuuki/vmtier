@@ -64,7 +64,7 @@ import (
 //	VMTIER_DST_BASE    the first seed (default 1)
 //	VMTIER_DST_STEPS   the steps of one run (default 60)
 //	VMTIER_DST_TRACES  write each run as a trace to this directory, for
-//	                   scripts/spectrace.py validate
+//	                   "lifecycle replay" (spec/lean)
 //	VMTIER_VERIFY_ARTIFACTS  keep the trace of a failed run in this directory
 //	VMTIER_TEST_POSTGRES_DSN  a disposable PostgreSQL database for the runs
 //	                   with the lease; without it they are skipped
@@ -871,7 +871,7 @@ func (w *lifecycleWorld) enabledLeaseSteps(state lifecycleState, archivers int) 
 
 // compactable reports whether a compaction pass would find a bucket to merge:
 // a bucket that the coverage completes and that holds two stored windows
-// (specs/lifecycle.qnt, compSelect).
+// (spec/lean/Lifecycle, compSelect).
 func (w *lifecycleWorld) compactable(state lifecycleState) bool {
 	inBucket := map[int]int{}
 	for _, window := range state.Windows {
@@ -1039,7 +1039,7 @@ func (w *lifecycleWorld) checkRecovered(replacements bool) *violation {
 	}
 	// No multipart upload holds parts. An upload without a part can stay:
 	// one whose creation lost its reply, or whose record and abort failed
-	// (the witness NeverEmptyUploadLeft of specs/lifecycle.qnt).
+	// (the witness NeverEmptyUploadLeft of spec/lean/Lifecycle).
 	if w.s3 != nil {
 		for _, upload := range w.s3.Uploads() {
 			if upload.Parts > 0 {

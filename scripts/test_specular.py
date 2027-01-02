@@ -19,7 +19,7 @@ def state(**changes):
 
 
 def trace(steps):
-    return {"spec": "lifecycle.qnt", "main": "lifecycle", "source": "test", "seed": "1",
+    return {"spec": "spec/lean/Lifecycle", "main": "lifecycle", "source": "test", "seed": "1",
             "params": {"NUM_WINDOWS": 2, "BATCH": 4, "TARGET": 2}, "steps": steps}
 
 

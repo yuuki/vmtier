@@ -8,16 +8,17 @@ import (
 	"strings"
 )
 
-// Trace is a sequence of steps of a formal model in specs/, with the
-// abstract state after each step. scripts/spectrace.py writes one from a
-// Quint trace, for a test to replay against the code; a simulation test
-// writes one from the calls that the code made, for scripts/spectrace.py to
-// check against the model.
+// Trace is a sequence of steps of the model in spec/lean/Lifecycle, with the
+// abstract state after each step. "lifecycle generate" samples one from the
+// model, for a test to replay against the code; a simulation test writes one
+// from the calls that the code made, for "lifecycle replay" to check against
+// the model.
 type Trace struct {
-	// Spec and Main name the Quint file and module of the steps.
+	// Spec and Main name the model and the instance of the steps.
 	Spec string `json:"spec"`
 	Main string `json:"main"`
-	// Source is "quint" or the test that recorded the trace.
+	// Source is "model", the test that recorded the trace, or "quint" for a
+	// kept trace that an earlier version of the model gave.
 	Source string `json:"source"`
 	// Seed reproduces the trace from its source.
 	Seed string `json:"seed,omitempty"`

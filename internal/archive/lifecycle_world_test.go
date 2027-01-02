@@ -33,7 +33,7 @@ import (
 // backfiller of this package against a real SQLite catalog and a real
 // directory store (or an S3 endpoint in memory, or a real PostgreSQL catalog
 // with the archiver lease), one call at a time, in the vocabulary of
-// specs/lifecycle.qnt. docs/verification.md describes them.
+// spec/lean/Lifecycle. docs/verification.md describes them.
 
 // Property identifiers of specs/properties.json. A failure names the
 // property that it violates.
@@ -60,7 +60,7 @@ const (
 
 // lifecycleQuantum is the virtual time between two steps. It exceeds
 // catalog.MinRetiredObjectAge, so that a retired key is old enough for a
-// claim one step after its retirement: specs/lifecycle.qnt has no clock, and
+// claim one step after its retirement: spec/lean/Lifecycle has no clock, and
 // specs/coldread.qnt checks the timing of retired keys.
 const lifecycleQuantum = 15 * time.Minute
 
@@ -77,7 +77,7 @@ const lifecycleSpanTimeout = 200 * time.Hour
 
 // outcomeSlow is the outcome of a compSelect that failed after the failed
 // Selects of its search had taken lifecycleSpanTimeout: the search ends
-// (specs/lifecycle.qnt, "The search position").
+// (spec/lean/Lifecycle/Model.lean, compSelect).
 const outcomeSlow = "slow"
 
 // violation is a failed check of one property.
@@ -92,7 +92,7 @@ func violates(property, format string, args ...any) *violation {
 	return &violation{property: property, detail: fmt.Sprintf(format, args...)}
 }
 
-// lifecycleState is the abstract state of specs/lifecycle.qnt, as far as a
+// lifecycleState is the abstract state of spec/lean/Lifecycle, as far as a
 // test can observe it in the code: the catalog, the ledger, the store, and
 // the call that each process waits to make.
 type lifecycleState struct {
@@ -351,7 +351,7 @@ const (
 	retireTask     = "retention"
 	compactorTask  = "compactor"
 	backfillerTask = "backfiller"
-	lifecycleSpec  = "lifecycle.qnt"
+	lifecycleSpec  = "spec/lean/Lifecycle"
 	// lifecycleTarget is the compaction window of the tests, in base windows.
 	lifecycleTarget = 2
 	// The fixture's series, and the offset of a late sample in its window.
@@ -366,7 +366,7 @@ var replacerPrefix = map[string]string{compactorTask: "comp", backfillerTask: "b
 // The multipart world: the index of every pack is larger than the smallest
 // multipart threshold that the client accepts (5 MiB) and smaller than two
 // parts, so that every index upload is a multipart upload of two parts, as
-// in specs/lifecycle.qnt. The payload stays a single PUT.
+// in spec/lean/Lifecycle. The payload stays a single PUT.
 const (
 	// lifecycleFillers series with a label of lifecycleFillerLabel bytes
 	// give an index of about 6 MB.
@@ -1152,7 +1152,7 @@ func (w *lifecycleWorld) lateWrite(i int) *violation {
 
 // attempted reports whether an archiver's pass for base window i is in
 // flight. The model allows no late write then (lateWrite in
-// specs/lifecycle.qnt).
+// spec/lean/Lifecycle).
 func (w *lifecycleWorld) attempted(i int) bool {
 	for a, window := range w.attemptWindow {
 		if window == i && w.sim.Pending(archiverTask(a)) != nil {
@@ -1772,7 +1772,7 @@ func (w *lifecycleWorld) observeReplacer(task string) lifecycleRep {
 // searchPosition is the base window at which the next pass of a compactor
 // starts to search, or 0 when that makes no difference: at or before the
 // retained start, or behind the last bucket that the run can complete
-// (position in specs/lifecycle.qnt).
+// (compLoad in spec/lean/Lifecycle/Model.lean).
 func (w *lifecycleWorld) searchPosition(c *Compactor, start int) int {
 	c.mu.Lock()
 	resume := c.resume
@@ -2015,7 +2015,7 @@ func (w *lifecycleWorld) checkSnapshot(s lifecycleSnapshot) *violation {
 }
 
 // checkAppendOnly is the step predicate of WindowsAppendOnly in
-// specs/lifecycle.qnt (keepsWindows), on the windows of two checks. A wider
+// spec/lean/Lifecycle/Properties.lean, on the windows of two checks. A wider
 // span must come from a compaction and a window of the same bounds from a
 // backfill.
 func (w *lifecycleWorld) checkAppendOnly(prev, now *publishedContent) *violation {
@@ -2042,7 +2042,7 @@ func (w *lifecycleWorld) checkAppendOnly(prev, now *publishedContent) *violation
 	return nil
 }
 
-// checkSamplesKept is keepsSamples of specs/lifecycle.qnt, for every sample
+// checkSamplesKept is ReplacementsKeepSamples of spec/lean/Lifecycle, for every sample
 // and not only the late ones: its series, its timestamp and its value.
 func (w *lifecycleWorld) checkSamplesKept(prev, now *publishedContent) *violation {
 	held := map[coldSample]bool{}

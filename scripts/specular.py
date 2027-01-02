@@ -383,7 +383,7 @@ of the model whose process recorded it (`starter`) and whether a compactor
 or a backfiller did (`replaces`).
 
 Every other line has `"tag": "trace"`. `event.name` is the call of the code
-(the step names of `specs/lifecycle.qnt`: `archRecord`, `archPublish`,
+(the step names of `spec/lean/Lifecycle`: `archRecord`, `archPublish`,
 `gcClaim`, `leaseAcquire`, ...), `event.outcome` what the test granted it
 (`ok`, `fail`, `lost`, `torn`, `partial`), `event.nid` the archiver of the
 model, and `event.state` the variables of `VmtierPublication` after the call:
