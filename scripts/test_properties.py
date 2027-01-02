@@ -41,30 +41,41 @@ class PropertiesTest(unittest.TestCase):
             path = repo / "specs" / "properties.json"
             registry = json.loads(path.read_text())
             first = registry["properties"][0]
-            first["formal"][0]["name"] = "NoSuchInvariant"
+            first["formal"][0]["name"] = "NoSuchTheorem"
+            first["formal"][1]["name"] = "NoSuchInvariant"
             first["tests"].append("internal/archive:TestThatDoesNotExist")
             first["code"].append("internal/archive/gc.go:noSuchFunction")
             first["assumes"].append("A-NONE-1")
             path.write_text(json.dumps(registry))
             found = "\n".join(properties.problems(repo))
-            for expected in ("does not define NoSuchInvariant", "has no test TestThatDoesNotExist",
+            for expected in ("has no theorem NoSuchTheorem", "does not define NoSuchInvariant", "has no test TestThatDoesNotExist",
                              "has no function noSuchFunction", "unknown assumption A-NONE-1",
                              "docs/properties.md is not the rendering"):
                 self.assertIn(expected, found)
 
-    def test_a_lease_property_needs_an_instance_with_the_lease(self):
-        for change, expected in ((lambda ref: ref.pop("instance"), "must name an instance"),
-                                 (lambda ref: ref.update(instance="lifecycle_impl"), "must name an instance")):
-            with tempfile.TemporaryDirectory() as tmp:
+    def test_a_theorem_needs_its_counterexample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self.copy(tmp)
+            path = repo / "specs" / "checks.json"
+            manifest = json.loads(path.read_text())
+            manifest["checks"] = [c for c in manifest["checks"] if c["property"] != "TokensUnique" or c["expect"] != "violation"]
+            path.write_text(json.dumps(manifest))
+            path = repo / "spec" / "lean" / "Lifecycle" / "Theorems.lean"
+            path.write_text(path.read_text().replace("theorem CoverageContiguous.holds", "theorem CoverageContiguous.holds_sometimes"))
+            found = "\n".join(properties.problems(repo))
+            self.assertIn("property S-LEASE-2: no violation check of specs/checks.json shows that TokensUnique can fail", found)
+            self.assertIn("property S-COV-1: spec/lean/Lifecycle/Theorems.lean has no theorem CoverageContiguous.holds", found)
+
+    def test_special_mechanisms_need_their_simulation(self):
+        for pid, test in (("S-LEASE-1", properties.LEASE_SIMULATION), ("S-OBJ-5", properties.MULTIPART_SIMULATION)):
+            with self.subTest(property=pid), tempfile.TemporaryDirectory() as tmp:
                 repo = self.copy(tmp)
                 path = repo / "specs" / "properties.json"
                 registry = json.loads(path.read_text())
-                prop = next(p for p in registry["properties"] if p["id"] == "S-LEASE-1")
-                change(next(ref for ref in prop["formal"] if ref["tool"] == "quint"))
+                prop = next(p for p in registry["properties"] if p["id"] == pid)
+                prop["tests"] = [t for t in prop["tests"] if not t.endswith(test)] + ["internal/archive:TestLifecycleSimulation"]
                 path.write_text(json.dumps(registry))
-                self.assertIn("property S-LEASE-1: a property of the archiver lease " + expected, "\n".join(properties.problems(repo)))
-        self.assertTrue(properties.lease_instance("module m {\n  import x(LEASE = true, A = 1).*\n}\n", "m"))
-        self.assertFalse(properties.lease_instance("module m {\n  import x(LEASE = false).*\n}\nmodule n {\n  import x(LEASE = true).*\n}\n", "m"))
+                self.assertRegex("\n".join(properties.problems(repo)), f"property {pid}: lists the method dst .* without the test {test}")
 
     def test_an_identifier_in_a_go_test_must_be_registered(self):
         with tempfile.TemporaryDirectory() as tmp:

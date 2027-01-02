@@ -20,11 +20,11 @@ def specs_of(selection):
 class SelectTest(unittest.TestCase):
     def test_unknown_change_set_selects_everything(self):
         got = ci_changes.select(None)
-        self.assertEqual(got, {"tla": True, "veil": True, "mutation": True, "quint": ALL})
+        self.assertEqual(got, {"tla": True, "lifecycle": True, "mutation": True, "quint": ALL})
 
     def test_tag_push_runs_mutants_and_no_model_check(self):
         got = ci_changes.select_for_tag()
-        self.assertEqual(got, {"tla": False, "veil": False, "mutation": True, "quint": {"include": []}})
+        self.assertEqual(got, {"tla": False, "lifecycle": False, "mutation": True, "quint": {"include": []}})
 
     def test_workflow_makefile_and_selector_select_everything(self):
         for path in ci_changes.EVERYTHING:
@@ -45,16 +45,16 @@ class SelectTest(unittest.TestCase):
 
     def test_go_change_runs_mutants_and_no_model_check(self):
         got = ci_changes.select(["internal/archive/pipeline.go", "internal/archive/pipeline_test.go"])
-        self.assertEqual(got, {"tla": False, "veil": False, "mutation": True, "quint": {"include": []}})
+        self.assertEqual(got, {"tla": False, "lifecycle": False, "mutation": True, "quint": {"include": []}})
 
     def test_documentation_change_runs_none(self):
         got = ci_changes.select(["docs/verification.md", "README.md", "spec/README.md", "specs/README.md"])
-        self.assertEqual(got, {"tla": False, "veil": False, "mutation": False, "quint": {"include": []}})
+        self.assertEqual(got, {"tla": False, "lifecycle": False, "mutation": False, "quint": {"include": []}})
 
     def test_one_model_selects_its_own_shards(self):
         got = ci_changes.select(["specs/coldread.qnt"])
         self.assertEqual(got["quint"], {"include": [{"spec": "coldread.qnt", "shard": f"{i}/3"} for i in (1, 2, 3)]})
-        self.assertFalse(got["tla"] or got["veil"] or got["mutation"])
+        self.assertFalse(got["tla"] or got["lifecycle"] or got["mutation"])
         self.assertEqual(ci_changes.select(["specs/admission.qnt"])["quint"], {"include": [{"spec": "admission.qnt"}]})
 
     def test_runner_manifest_and_pinned_quint_select_every_model(self):
@@ -65,32 +65,29 @@ class SelectTest(unittest.TestCase):
     def test_model_outside_the_matrix_selects_every_model(self):
         self.assertEqual(ci_changes.select(["specs/new.qnt"])["quint"], ALL)
 
-    def test_kept_traces_select_the_lifecycle_model(self):
-        got = ci_changes.select(["internal/archive/testdata/lifecycle/witness.json"])
-        self.assertEqual(specs_of(got), {"lifecycle.qnt"})
-        self.assertTrue(got["mutation"])
-        self.assertEqual(set(ci_changes.QUINT_KEPT_TRACES.values()), set(quint.KEPT_TRACES))
-        for prefix, spec in ci_changes.QUINT_KEPT_TRACES.items():
-            self.assertEqual(REPO / prefix, quint.KEPT_TRACES[spec])
-
     def test_tla_inputs(self):
         for path in ("spec/VmtierPublication.tla", "spec/VmtierPublication_Collect.cfg", "scripts/tlc.py"):
             with self.subTest(path=path):
                 self.assertTrue(ci_changes.select([path])["tla"])
-        for path in ("spec/specular/VmtierPublicationImpl.tla", "spec/veil/VmtierLifecycle.lean", "spec/lean/VmtierTiming.lean"):
+        for path in ("spec/specular/VmtierPublicationImpl.tla", "spec/lean/VmtierTiming.lean"):
             with self.subTest(path=path):
                 self.assertFalse(ci_changes.select([path])["tla"])
 
-    def test_veil_inputs(self):
-        self.assertTrue(ci_changes.select(["spec/veil/check.sh"])["veil"])
-        self.assertFalse(ci_changes.select(["spec/lean/VmtierTiming.lean"])["veil"])
+    def test_lifecycle_inputs(self):
+        for path in ("spec/lean/Lifecycle/Model.lean", "spec/lean/lean-toolchain", "specs/checks.json",
+                     "internal/archive/testdata/lifecycle/witness.json"):
+            with self.subTest(path=path):
+                self.assertTrue(ci_changes.select([path])["lifecycle"])
+        for path in ("specs/coldread.qnt", "internal/archive/gc.go", "internal/archive/testdata/lifecycle/README.md"):
+            with self.subTest(path=path):
+                self.assertFalse(ci_changes.select([path])["lifecycle"])
 
     def test_mutation_inputs(self):
         for path in ("specs/mutants.json", "specs/properties.json", "scripts/mutate.py", "scripts/with_postgres.py",
                      "go.mod", "cmd/vmtier/main.go", "scripts/bootstrap.sh"):
             with self.subTest(path=path):
                 self.assertTrue(ci_changes.select([path])["mutation"])
-        for path in ("spec/VmtierPublication.tla", "specs/lifecycle.qnt", "specs/checks.json", "docs/adr/0001.md"):
+        for path in ("spec/VmtierPublication.tla", "specs/workers.qnt", "specs/checks.json", "docs/adr/0001.md"):
             with self.subTest(path=path):
                 self.assertFalse(ci_changes.select([path])["mutation"])
 
@@ -98,7 +95,7 @@ class SelectTest(unittest.TestCase):
 class RenderTest(unittest.TestCase):
     def test_render(self):
         text = ci_changes.render(ci_changes.select(["specs/admission.qnt", "main.go"]))
-        self.assertEqual(text, 'tla=false\nveil=false\nmutation=true\n'
+        self.assertEqual(text, 'tla=false\nlifecycle=false\nmutation=true\n'
                                'quint={"include":[{"spec":"admission.qnt"}]}\nquint_run=true\n')
         self.assertIn("quint_run=false\n", ci_changes.render(ci_changes.select(["main.go"])))
 
@@ -115,7 +112,7 @@ class WorkflowTest(unittest.TestCase):
         return match.group(1)
 
     def test_selected_jobs_need_the_selection(self):
-        for name, output in (("tla", "tla"), ("veil", "veil"), ("mutation", "mutation"), ("quint", "quint_run")):
+        for name, output in (("tla", "tla"), ("lifecycle", "lifecycle"), ("mutation", "mutation"), ("quint", "quint_run")):
             with self.subTest(job=name):
                 body = self.job(name)
                 self.assertIn("    needs: changes\n", body)

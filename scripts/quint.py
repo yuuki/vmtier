@@ -20,11 +20,10 @@ Each check runs on one or more backends, which give different guarantees:
                every execution up to the given number of steps.
     tlc        `quint verify --backend tlc`: explicit-state model checking of
                every reachable state of the finite instance.
-    trace      for `reachable` only: Quint replays the kept trace of the
-               witness as an execution of the instance and requires that its
-               final state is the situation. One checked execution proves
-               that the situation is reachable, at a fraction of the cost of
-               a search.
+
+The checks of the object life cycle are in the same manifest, and
+`make test-lifecycle` runs them with the Lean model (spec/lean). This script
+leaves them out.
 
 Quint comes from specs/package-lock.json (npm ci). Apalache, which also
 provides the TLC that Quint runs, is a pinned release whose SHA-256 digest is
@@ -55,9 +54,9 @@ import urllib.request
 from shard import shard_slice
 
 APALACHE_URL = "https://github.com/apalache-mc/apalache/releases/download/v{version}/apalache.tgz"
-BACKENDS = ("simulate", "apalache", "tlc", "trace")
-# Where the kept witness traces of a model are, for the backend `trace`.
-KEPT_TRACES = {"lifecycle.qnt": pathlib.Path(__file__).resolve().parent.parent / "internal" / "archive" / "testdata" / "lifecycle"}
+BACKENDS = ("simulate", "apalache", "tlc")
+# The one model of the manifest that is not a Quint file.
+LEAN_SPEC = "spec/lean/Lifecycle"
 EXPECTATIONS = ("pass", "violation", "reachable")
 STATES_RE = re.compile(r"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found")
 TRACE_RE = re.compile(r"Trace length statistics: max=(\d+), min=(\d+)")
@@ -82,11 +81,15 @@ class Check:
 
 
 def parse_manifest(data: dict) -> list[Check]:
-    """Validate a manifest and return its checks."""
+    """Validate a manifest and return its Quint checks."""
     checks = []
     defaults = data.get("defaults", {})
     for i, item in enumerate(data.get("checks", [])):
         where = f"check {i}"
+        if item.get("spec") == LEAN_SPEC:
+            if "backends" in item:
+                raise ValueError(f"{where}: a check of the Lean model has no Quint backend")
+            continue
         props = item.get("property")
         if isinstance(props, str):
             props = [props]
@@ -105,8 +108,6 @@ def parse_manifest(data: dict) -> list[Check]:
         spec, main = item.get("spec"), item.get("main")
         if not isinstance(spec, str) or not spec.endswith(".qnt") or not isinstance(main, str):
             raise ValueError(f"{where}: spec must be a .qnt file and main a module name")
-        if "trace" in backends and (expect != "reachable" or spec not in KEPT_TRACES):
-            raise ValueError(f"{where}: the backend trace is for a reachable property of a model with kept traces")
         steps = int(item.get("steps", defaults.get("steps", 10)))
         simulate_steps = int(item.get("simulateSteps", defaults.get("simulateSteps", 40)))
         if steps < 1 or simulate_steps < 1:
@@ -282,8 +283,8 @@ def isolated(text: str, main: str) -> str:
 
     A model file holds one module with the model and one small module for
     each instance. Quint's work before a check grows with the number of
-    modules in the file: with 27 instances in lifecycle.qnt a check of nine
-    states took 54 seconds, and 12 with only its own two modules. The modules
+    modules in the file: in a file with 27 instances a check of nine states
+    took 54 seconds, and 12 with only its own two modules. The modules
     are kept whole and in their order, so the check is of the same model.
     """
     starts = [(m.start(), m.group(1)) for m in MODULE_RE.finditer(text)]
@@ -380,13 +381,6 @@ def main(argv: list[str]) -> int:
         """Run one check on one backend: (ok, the line to print, the name of
         the run, the output to show when it failed)."""
         check, backend = job
-        if backend == "trace":
-            import spectrace  # scripts/spectrace.py imports this module
-            start = time.monotonic()
-            problem = spectrace.reaches_witness(quint, env, check.spec, check.main, check.properties[0], KEPT_TRACES[check.spec])
-            ok = problem is None
-            result = "situation reached (the kept trace is an execution of the instance and ends in it)" if ok else problem
-            return ok, f"{check.label}: expected reachable, {result}, {time.monotonic() - start:.1f}s", f"{check.label} [trace]", ""
         # The whole file was type-checked above; the check runs on a copy
         # with the modules of this instance only, next to the file so
         # that its imports resolve.

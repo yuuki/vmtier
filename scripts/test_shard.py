@@ -21,7 +21,7 @@ class ShardTest(unittest.TestCase):
 
     def test_ci_partitions_cover_each_manifest_once(self):
         checks = quint.parse_manifest(json.loads((SPECS / "checks.json").read_text()))
-        for spec, count in (("lifecycle.qnt", 4), ("coldread.qnt", 3)):
+        for spec, count in (("s3budget.qnt", 2), ("coldread.qnt", 3)):
             selected = [c for c in checks if c.spec == spec]
             runs = []
             for i in range(1, count + 1):

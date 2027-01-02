@@ -14,7 +14,7 @@ is not selected is skipped, and a skipped job counts as passed.
 Output, one `name=value` line each (the format of $GITHUB_OUTPUT):
 
     tla       true or false
-    veil      true or false
+    lifecycle true or false
     mutation  true or false
     quint     the JSON matrix of the quint job ({"include": [...]})
     quint_run true or false: whether that matrix has an entry
@@ -43,7 +43,6 @@ QUINT_SHARDS = {
     "s3budget.qnt": 2,
     "sharedread.qnt": 1,
     "workers.qnt": 1,
-    "lifecycle.qnt": 4,
     "coldread.qnt": 3,
 }
 
@@ -57,10 +56,10 @@ QUINT_ALL = (
     "specs/package-lock.json",
     "scripts/quint.py",
     "scripts/shard.py",
-    "scripts/spectrace.py",
 )
-# The kept traces that scripts/quint.py replays for the witnesses of a model.
-QUINT_KEPT_TRACES = {"internal/archive/testdata/lifecycle/": "lifecycle.qnt"}
+# What the finite checks of the life-cycle model read: the Lean package, the
+# manifest and the kept traces.
+LIFECYCLE_INPUTS = ("spec/lean/", "specs/checks.json", "internal/archive/testdata/lifecycle/", "scripts/install-elan.sh")
 
 
 def docs_only(path: str) -> bool:
@@ -92,7 +91,7 @@ def quint_matrix(specs) -> dict:
 def select(changed) -> dict:
     """The jobs for a list of changed paths; None selects every job."""
     if changed is None or any(p in EVERYTHING for p in changed):
-        return {"tla": True, "veil": True, "mutation": True, "quint": quint_matrix(QUINT_SHARDS)}
+        return {"tla": True, "lifecycle": True, "mutation": True, "quint": quint_matrix(QUINT_SHARDS)}
     specs = set()
     for path in changed:
         if path in QUINT_ALL:
@@ -100,16 +99,13 @@ def select(changed) -> dict:
         elif path.startswith("specs/") and path.endswith(".qnt"):
             # A model that is not in the matrix yet must not pass unchecked.
             specs.update([path.removeprefix("specs/")] if path.removeprefix("specs/") in QUINT_SHARDS else QUINT_SHARDS)
-        for prefix, spec in QUINT_KEPT_TRACES.items():
-            if path.startswith(prefix):
-                specs.add(spec)
     return {
         # scripts/tlc.py checks the module with every configuration next to it.
         "tla": any(
             p == "scripts/tlc.py" or (p.startswith("spec/") and p.count("/") == 1 and p.endswith((".tla", ".cfg")))
             for p in changed
         ),
-        "veil": any(p.startswith("spec/veil/") for p in changed),
+        "lifecycle": any(p.startswith(LIFECYCLE_INPUTS) and not docs_only(p) for p in changed),
         "mutation": any(not mutation_unaffected(p) for p in changed),
         "quint": quint_matrix(specs),
     }
@@ -117,7 +113,7 @@ def select(changed) -> dict:
 
 def select_for_tag() -> dict:
     """The jobs for a push of a tag: every job but the model checks."""
-    return {**select(None), "tla": False, "veil": False, "quint": quint_matrix(())}
+    return {**select(None), "tla": False, "lifecycle": False, "quint": quint_matrix(())}
 
 
 def changed_files(event: str, before: str, sha: str):
@@ -140,7 +136,7 @@ def changed_files(event: str, before: str, sha: str):
 
 
 def render(selection: dict) -> str:
-    lines = [f"{name}={'true' if selection[name] else 'false'}" for name in ("tla", "veil", "mutation")]
+    lines = [f"{name}={'true' if selection[name] else 'false'}" for name in ("tla", "lifecycle", "mutation")]
     lines.append("quint=" + json.dumps(selection["quint"], separators=(",", ":")))
     lines.append(f"quint_run={'true' if selection['quint']['include'] else 'false'}")
     return "\n".join(lines) + "\n"

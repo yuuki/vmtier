@@ -8,9 +8,9 @@
    "statement": "Every object that a published window references exists and holds the bytes that were verified. No attempt publishes a missing or damaged object, and no retry, crash, lost reply or garbage collection deletes or damages a published object.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "PublishedObjectsDurable"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "PublishedObjectsDurable.holds"
     },
     {
      "tool": "tla",
@@ -21,11 +21,6 @@
      "tool": "quint",
      "spec": "specs/coldread.qnt",
      "name": "PublishedObjectsExist"
-    },
-    {
-     "tool": "veil",
-     "spec": "spec/veil/VmtierLifecycle.lean",
-     "name": "published_objects_durable"
     }
    ],
    "code": [
@@ -36,8 +31,8 @@
     "internal/archive/gc.go:deleteClaimed"
    ],
    "methods": [
+    "proof",
     "model-checking",
-    "inductive",
     "mbt",
     "dst",
     "trace-validation",
@@ -67,19 +62,14 @@
    "statement": "A published key has no ledger record, so no claim of garbage collection can return it.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "PublishedKeysUnrecorded"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "PublishedKeysUnrecorded.holds"
     },
     {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
      "name": "PublishedKeysUnrecorded"
-    },
-    {
-     "tool": "veil",
-     "spec": "spec/veil/VmtierLifecycle.lean",
-     "name": "published_keys_unrecorded"
     }
    ],
    "code": [
@@ -88,8 +78,8 @@
     "internal/catalog/sqlite_compact.go:applyCompaction"
    ],
    "methods": [
+    "proof",
     "model-checking",
-    "inductive",
     "mbt",
     "dst",
     "trace-validation",
@@ -114,19 +104,14 @@
    "statement": "Every stored object is published, recorded in the ledger, or an acknowledged late orphan (an upload that landed after its key was claimed). A failed attempt, a retirement, a compaction, a backfill and a collector pass leave nothing else behind: the keys of superseded windows are recorded as retired.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "StoredObjectsAccounted"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "StoredObjectsAccounted.holds"
     },
     {
      "tool": "tla",
      "spec": "spec/VmtierPublication.tla",
      "name": "StoredObjectsAccounted"
-    },
-    {
-     "tool": "veil",
-     "spec": "spec/veil/VmtierLifecycle.lean",
-     "name": "stored_objects_accounted"
     }
    ],
    "code": [
@@ -136,8 +121,8 @@
     "internal/catalog/sqlite_compact.go:applyCompaction"
    ],
    "methods": [
+    "proof",
     "model-checking",
-    "inductive",
     "mbt",
     "dst",
     "trace-validation",
@@ -163,9 +148,9 @@
    "statement": "An object never changes once the catalog references it.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "ReferencedObjectsImmutable"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "ReferencedObjectsImmutable.holds"
     },
     {
      "tool": "tla",
@@ -177,6 +162,7 @@
     "internal/archive/pipeline.go:uploadPackReadBack"
    ],
    "methods": [
+    "proof",
     "model-checking"
    ],
    "tests": [
@@ -187,7 +173,7 @@
     "A-STORE-2"
    ],
    "status": "checked",
-   "note": "The Quint life-cycle model states it as an invariant over a history variable that every step sets. Two variants violate it: lifecycle_reused_keys (keys derived from the window and no refusal of a known key, as VmtierPublication_ReusedKeys.cfg) and lifecycle_retire_deletes_objects (a retirement that removes the objects in its own step), which violates this property alone. The Go tests have no check of their own for it. For a key that stays published, they compare the bytes of its object with the checksum in its catalog row after every step (S-OBJ-1). A change of an object in the step in which its key leaves the catalog would be a store call that the model's step does not have; the comparison with the model reports it as R-LIFE-1 in the replayed and the validated runs, and the simulation alone would not see it. The Go mutant reuse-attempt-keys is detected through R-LIFE-1: the catalog refuses the record of a known key, so the second attempt of a window fails."
+   "note": "The Lean life-cycle model states it for every step. Two variants violate it: lifecycle_reused_keys (keys derived from the window and no refusal of a known key, as VmtierPublication_ReusedKeys.cfg) and lifecycle_retire_deletes_objects (a retirement that removes the objects in its own step), which violates this property alone. The Go tests have no check of their own for it. For a key that stays published, they compare the bytes of its object with the checksum in its catalog row after every step (S-OBJ-1). A change of an object in the step in which its key leaves the catalog would be a store call that the model's step does not have; the comparison with the model reports it as R-LIFE-1 in the replayed and the validated runs, and the simulation alone would not see it. The Go mutant reuse-attempt-keys is detected through R-LIFE-1: the catalog refuses the record of a known key, so the second attempt of a window fails."
   },
   {
    "id": "S-OBJ-5",
@@ -196,10 +182,9 @@
    "statement": "Every incomplete multipart upload that holds uploaded parts is recorded in the ledger with its upload ID, so garbage collection can abort it after a crash. The upload ID is recorded before the first part, only on a pending record, and the collector aborts the recorded upload of a claimed key before it deletes the object and forgets the key.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "MultipartUploadsAccounted",
-     "instance": "lifecycle_multipart"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "MultipartUploadsAccounted.holds"
     },
     {
      "tool": "tla",
@@ -215,6 +200,7 @@
     "internal/archive/gc.go:deleteClaimed"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -240,10 +226,9 @@
    "statement": "The collector leaves no object of a multipart upload that it collected: once it forgot the key of an upload, no object is stored under that key. It aborts the recorded upload before it deletes the object, so a completion cannot store the object after the deletion.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "CollectedUploadsLeaveNothing",
-     "instance": "lifecycle_multipart"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "CollectedUploadsLeaveNothing.holds"
     }
    ],
    "code": [
@@ -251,6 +236,7 @@
     "internal/objectstore/multipart.go:AbortMultipartUpload"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -275,19 +261,14 @@
    "statement": "Garbage collection never holds a published key for deletion and never deletes a published object.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "CollectorSparesPublished"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "CollectorSparesPublished.holds"
     },
     {
      "tool": "quint",
      "spec": "specs/coldread.qnt",
      "name": "GcSparesPublished"
-    },
-    {
-     "tool": "veil",
-     "spec": "spec/veil/VmtierLifecycle.lean",
-     "name": "collector_spares_published"
     }
    ],
    "code": [
@@ -295,8 +276,8 @@
     "internal/archive/gc.go:deleteClaimed"
    ],
    "methods": [
+    "proof",
     "model-checking",
-    "inductive",
     "mbt",
     "dst",
     "trace-validation",
@@ -318,9 +299,9 @@
    "statement": "The published windows and compacted spans of a stream partition the range from its retained start to its coverage end, without gap or overlap. A failed attempt never advances coverage and no window is published twice.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "CoverageContiguous"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "CoverageContiguous.holds"
     },
     {
      "tool": "tla",
@@ -338,6 +319,7 @@
     "internal/catalog/sqlite.go:checkSQLitePublished"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -363,9 +345,9 @@
    "statement": "The catalog generation counts the committed publications, compactions and backfills, each once, also when the reply to its commit was lost.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "GenerationCounts"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "GenerationCounts.holds"
     },
     {
      "tool": "tla",
@@ -378,6 +360,7 @@
     "internal/catalog/sqlite_compact.go:replaceWindows"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -392,7 +375,7 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "The Quint statement is an equality: the generation is the number of published base windows plus the number of committed replacements. The TLA+ statement is that equality without compaction and a lower bound with it. The Go tests count the replacements from the windows that they saw published, not from the generation. Mutant replace-uncounted."
+   "note": "The Lean statement is an equality: the generation is the number of published base windows plus the number of committed replacements. The TLA+ statement is that equality without compaction and a lower bound with it. The Go tests count the replacements from the windows that they saw published, not from the generation. Mutant replace-uncounted."
   },
   {
    "id": "S-COV-3",
@@ -401,9 +384,9 @@
    "statement": "A published span leaves the catalog only by an atomic compaction replacement, by a backfill's replacement with a span of the same bounds, or by Cold retention, which moves the stream's start past it and never back.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "WindowsAppendOnly"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "WindowsAppendOnly.holds"
     },
     {
      "tool": "tla",
@@ -418,6 +401,7 @@
     "internal/catalog/sqlite_pending.go:RetireWindowBatch"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -433,7 +417,7 @@
     "A-CAT-1"
    ],
    "status": "checked",
-   "note": "In the TLA+ model this is a property of every step. In specs/lifecycle.qnt every action writes its next state through one function that evaluates the same step predicate and remembers a failure in a history variable; the invariant on that variable holds exactly when every step from a reachable state satisfies the predicate. The Quint window has no generation and no fencing token, which the TLA+ rows have. The Go tests evaluate the predicate on the windows of two consecutive checks. Mutant backfill-changes-bounds."
+   "note": "In the TLA+ model and in the Lean model this is a property of every step. The Lean window has no generation and no fencing token, which the TLA+ rows have. The Go tests evaluate the predicate on the windows of two consecutive checks. Mutant backfill-changes-bounds."
   },
   {
    "id": "S-COV-4",
@@ -442,9 +426,9 @@
    "statement": "A compaction or a backfill never removes a sample that Cold stores: the span or window that replaces published windows holds every sample that they held. A backfill only adds samples.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "ReplacementsKeepSamples"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "ReplacementsKeepSamples.holds"
     }
    ],
    "code": [
@@ -454,6 +438,7 @@
     "internal/archive/backfill.go:checkStoredKept"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -472,7 +457,7 @@
     "A-STORE-1"
    ],
    "status": "checked",
-   "note": "TLC checks the invariant in every instance, but it constrains something only where a window holds a late sample when it is replaced: a compaction in lifecycle_replace (no fault, no crash, no retirement, one late sample) and a backfill in lifecycle_backfill_span (no fault, no crash, no claim, two late samples). In the instances without a late sample it holds trivially. The model checks that the replacement transaction refuses a plan whose source windows changed and that a backfill keeps what its window held, not the merge of samples. The Go tests compare the series, the timestamp and the value of every sample of the packs before and after each step, and the values with the source's; the fixture has one series. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The variant lifecycle_backfill_drops_stored has no Go mutant. The TLA+ model has no statement of this property."
+   "note": "The theorem is for every run. A finite instance constrains something only where a window holds a late sample when it is replaced: a compaction in lifecycle_replace (no fault, no crash, no retirement, one late sample) and a backfill in lifecycle_backfill_span (no fault, no crash, no claim, two late samples). In the instances without a late sample it holds trivially. The model checks that the replacement transaction refuses a plan whose source windows changed and that a backfill keeps what its window held, not the merge of samples. The Go tests compare the series, the timestamp and the value of every sample of the packs before and after each step, and the values with the source's; the fixture has one series. A source that no longer holds a stored sample, and a source that holds another value for one, are not on this path; the backfill tests cover them. Mutants compact-ignores-digests and compact-first-window-only. The variant lifecycle_backfill_drops_stored has no Go mutant. The TLA+ model has no statement of this property."
   },
   {
    "id": "S-LEASE-1",
@@ -481,10 +466,9 @@
    "statement": "No publication or compaction commits after one that was made with a newer fencing token.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "MonotoneFencing",
-     "instance": "lifecycle_lease"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "MonotoneFencing.holds"
     },
     {
      "tool": "tla",
@@ -498,6 +482,7 @@
     "internal/catalog/postgres_compact.go:compactWindowsTx"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -522,10 +507,9 @@
    "statement": "A fencing token is handed to one owner only.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "TokensUnique",
-     "instance": "lifecycle_lease"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "TokensUnique.holds"
     },
     {
      "tool": "tla",
@@ -537,6 +521,7 @@
     "internal/catalog/postgres_lease.go:AcquireLease"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -560,10 +545,9 @@
    "statement": "Every publication and compaction commits while the lease row is live and names the committing process and the token of its pass.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "CommitsUnderLease",
-     "instance": "lifecycle_lease"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "CommitsUnderLease.holds"
     },
     {
      "tool": "tla",
@@ -577,6 +561,7 @@
     "internal/catalog/postgres_compact.go:compactWindowsTx"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -600,10 +585,9 @@
    "statement": "A live lease ends only by its owner's release or by its expiry, and a lease that ended becomes live only with a newer token.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "LeaseExclusive",
-     "instance": "lifecycle_lease"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Theorems.lean",
+     "name": "LeaseExclusive.holds"
     }
    ],
    "code": [
@@ -612,6 +596,7 @@
     "internal/catalog/postgres_lease.go:ReleaseLease"
    ],
    "methods": [
+    "proof",
     "model-checking",
     "mbt",
     "dst",
@@ -966,7 +951,7 @@
    ],
    "assumes": [],
    "status": "checked",
-   "note": "The owner calls RunPass serially. Attempts of two processes are the subject of specs/lifecycle.qnt and spec/VmtierPublication.tla."
+   "note": "The owner calls RunPass serially. Attempts of two processes are the subject of spec/lean/Lifecycle and spec/VmtierPublication.tla."
   },
   {
    "id": "S-ARCH-1",
@@ -1030,12 +1015,12 @@
    "id": "R-LIFE-1",
    "name": "LifecycleRefinement",
    "class": "refinement",
-   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload and every call on the archiver lease among them, is a step of specs/lifecycle.qnt, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
+   "statement": "Every call that the archiver, the collector, Cold retention, the compactor and the backfiller make on the catalog and the object store, every request of a multipart upload and every call on the archiver lease among them, is a step of the Lean model spec/lean/Lifecycle, and after each call the state that the tests observe in the catalog, the ledger and the store is the state of the model.",
    "formal": [
     {
-     "tool": "quint",
-     "spec": "specs/lifecycle.qnt",
-     "name": "Safety"
+     "tool": "lean",
+     "spec": "spec/lean/Lifecycle/Check/Replay.lean",
+     "name": "replay"
     }
    ],
    "code": [
@@ -1069,7 +1054,7 @@
     "A-STORE-3"
    ],
    "status": "tested",
-   "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. The archiver lease runs on the PostgreSQL catalog with the directory store, without the collector and Cold retention. It is not a proof of refinement, and it does not cover the collector, Cold retention, backfill or multipart uploads on PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass, with the search position that the compactor keeps between its passes (one stream; mutants compact-forgets-position and compact-never-wraps), and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that scripts/spectrace.py validates. For the lease the Go test does more: after each lease call that met no injected fault it compares the error and the lease row with what the model's step gives, and the time to live with the time asked (a granted or renewed lease lives for it; the retry of a live owner does not extend it). The model has no time to live; that part is a check of the code against the documented contract of the calls."
+   "note": "Checked on sampled and recorded executions only, on the SQLite catalog, with the directory store or, for multipart uploads, with the real S3 client against an S3 endpoint in memory. The archiver lease runs on the PostgreSQL catalog with the directory store, without the collector and Cold retention. It is not a proof of refinement, and it does not cover the collector, Cold retention, backfill or multipart uploads on PostgreSQL, a real S3 service, the client's retries or the request budget. The index is the object that the tests upload in parts, always in two. Compaction runs with one span for each pass, with the search position that the compactor keeps between its passes (one stream; mutants compact-forgets-position and compact-never-wraps), and backfill with one stored window for each run. In the simulation the Go test follows the calls that the code makes and checks only what it can see without the model (the result of a pass after its commit, a span that lies in one bucket); that the calls are the model's steps is checked for the recorded runs that `make test-trace-validation` validates. For the lease the Go test does more: after each lease call that met no injected fault it compares the error and the lease row with what the model's step gives, and the time to live with the time asked (a granted or renewed lease lives for it; the retry of a live owner does not extend it). The model has no time to live; that part is a check of the code against the documented contract of the calls."
   },
   {
    "id": "S-REPLAY-1",

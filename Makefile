@@ -20,20 +20,17 @@ APALACHE_VERSION ?= 0.62.4
 APALACHE_SHA256 ?= 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
 QUINT_HOME ?= $(CURDIR)/.cache/quint
 # Model-based tests, the simulation and trace validation of the object life
-# cycle (specs/lifecycle.qnt, docs/verification.md). A failed run keeps its
+# cycle (spec/lean/Lifecycle, docs/verification.md). A failed run keeps its
 # trace under VERIFY_ARTIFACTS.
-MBT_SEED ?= 0x5eed
+LEAN_DIR = spec/lean
+LIFECYCLE = $(LEAN_DIR)/.lake/build/bin/lifecycle
+MBT_SEED ?= 24301
 MBT_TRACES ?= 60
 MBT_STEPS ?= 40
 MBT_REPLACE_STEPS ?= 60
 # The instances with multipart uploads: every attempt of a replayed trace
 # uploads about 6 MB, so they are sampled a third as often.
 MBT_MULTIPART_TRACES ?= $(shell expr $(MBT_TRACES) / 3)
-# The heap of the Node.js process that samples the traces, in MB. Quint keeps
-# every sampled trace in memory until the run ends: with MBT_TRACES=1000,
-# lifecycle_replace needs about 5 GB, more than the default limit of Node.js
-# on a 16 GB machine (about 4 GB). The limit changes no trace.
-MBT_NODE_HEAP ?= 12288
 # The replay of the sampled traces. With MBT_TRACES=1000 it replays about
 # 8,700 traces, which took 19 minutes on a 4-core machine: more than the
 # default timeout of go test (10 minutes).
@@ -83,7 +80,7 @@ export GOMAXPROCS GOCACHE
 .PHONY: check lint fmt lint-actions test-race test-scripts test-fuzz test-integration test-tla test-lean test-quint bench vuln
 .PHONY: specular-doctor specular-install specular-model specular-traces specular-byom specular-run specular-baseline specular-diff specular-results
 .PHONY: test-specular test-specular-traces test-specular-mutants
-.PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-veil verify verify-traces verify-deep
+.PHONY: properties test-properties lifecycle-witnesses test-mbt test-dst test-trace-validation test-mutation test-lifecycle verify verify-traces verify-deep
 bootstrap:
 	GO_BIN="$(GO)" ./scripts/bootstrap.sh
 build:
@@ -153,40 +150,33 @@ test-properties:
 	$(PYTHON) scripts/properties.py check
 properties:
 	$(PYTHON) scripts/properties.py render
-# Model-based test: sample MBT_TRACES executions of each instance of
-# specs/lifecycle.qnt with MBT_SEED and replay them, and the kept traces in
-# testdata, against the code. The instances with compaction and backfill are
-# sampled with the model's `sampleStep` and MBT_REPLACE_STEPS steps: a
-# compaction needs about thirty calls that succeed, which the uniform choice
-# of `step` does not reach. The instances with the archiver lease are sampled
-# in the same way and replayed on a PostgreSQL catalog (WITH_POSTGRES). The
-# instances with multipart uploads are sampled
-# in the same way, MBT_MULTIPART_TRACES times each, and replayed on the S3
-# endpoint of internal/simtest. Needs Node.js 20+.
+# Model-based test: sample MBT_TRACES executions of each instance of the Lean
+# model of the object life cycle (spec/lean/Lifecycle) with MBT_SEED and
+# replay them, and the kept traces in testdata, against the code. The
+# instances with compaction and backfill are sampled with weights that favor
+# the calls that succeed and with MBT_REPLACE_STEPS steps: a compaction needs
+# about thirty of them, which the uniform choice (--uniform) does not reach.
+# The instances with the archiver lease are sampled in the same way and
+# replayed on a PostgreSQL catalog (WITH_POSTGRES). The instances with
+# multipart uploads are sampled in the same way, MBT_MULTIPART_TRACES times
+# each, and replayed on the S3 endpoint of internal/simtest. Needs elan.
 test-mbt:
 	rm -rf "$(VERIFY_ARTIFACTS)/mbt-traces"
-	@set -e; for main in lifecycle_impl lifecycle_two_archivers lifecycle_batch_one; do \
-		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
-			--samples $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
-	done
-	@set -e; for main in lifecycle_compact lifecycle_compact_resume lifecycle_backfill lifecycle_replace; do \
-		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
-			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
-	done
-	@set -e; for main in lifecycle_lease lifecycle_lease_compact; do \
-		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_TRACES) \
-			--samples $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
-	done
-	@set -e; for main in lifecycle_multipart lifecycle_multipart_compact; do \
-		NODE_OPTIONS="--max-old-space-size=$(MBT_NODE_HEAP) $$NODE_OPTIONS" $(PYTHON) scripts/spectrace.py generate --main $$main --seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) \
-			--samples $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --step sampleStep --out "$(VERIFY_ARTIFACTS)/mbt-traces"; \
-	done
+	cd $(LEAN_DIR) && lake build lifecycle
+	$(LIFECYCLE) generate lifecycle_impl lifecycle_two_archivers lifecycle_batch_one --uniform \
+		--seed $(MBT_SEED) --traces $(MBT_TRACES) --steps $(MBT_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"
+	$(LIFECYCLE) generate lifecycle_compact lifecycle_compact_resume lifecycle_backfill lifecycle_replace lifecycle_lease lifecycle_lease_compact \
+		--seed $(MBT_SEED) --traces $(MBT_TRACES) --steps $(MBT_REPLACE_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"
+	$(LIFECYCLE) generate lifecycle_multipart lifecycle_multipart_compact \
+		--seed $(MBT_SEED) --traces $(MBT_MULTIPART_TRACES) --steps $(MBT_REPLACE_STEPS) --out "$(VERIFY_ARTIFACTS)/mbt-traces"
 	VMTIER_MBT_TRACES="$(VERIFY_ARTIFACTS)/mbt-traces" VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -timeout $(MBT_TIMEOUT) -run '^TestLifecycleTraces$$' ./internal/archive
-# Rewrite the kept traces of testdata: one for every witness of
-# specs/lifecycle.qnt in specs/checks.json. Run it after the model changed.
+# The kept traces of testdata: writes one for every witness of the life-cycle
+# model in specs/checks.json that has none, and checks them all. After a change
+# of the model, delete the traces that the check refuses and run it again.
 lifecycle-witnesses:
-	$(PYTHON) scripts/spectrace.py witnesses
+	cd $(LEAN_DIR) && lake build lifecycle
+	$(LIFECYCLE) witnesses specs/checks.json internal/archive/testdata/lifecycle --write
 # Deterministic simulation: DST_SEEDS seeds from DST_BASE, DST_STEPS steps
 # each, a twentieth as many seeds on the S3 endpoint with multipart uploads
 # (TestLifecycleSimulationMultipart), a quarter as many on a PostgreSQL
@@ -199,24 +189,31 @@ test-dst:
 		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -timeout $(DST_TIMEOUT) -run '^TestLifecycleSimulation' ./internal/archive
 # Trace validation: record the simulated runs of TV_SEEDS seeds of the code
 # (two for each seed, one run with multipart uploads for every twenty seeds
-# and one with the archiver lease for every four, at least one of each) and ask Quint whether specs/lifecycle.qnt allows each.
-# Needs Node.js 20+.
+# and one with the archiver lease for every four, at least one of each)
+# and replay each with the step function of the Lean model. Needs elan.
 test-trace-validation:
 	rm -rf "$(VERIFY_ARTIFACTS)/dst-traces"
+	cd $(LEAN_DIR) && lake build lifecycle
 	VMTIER_DST_SEEDS=$(TV_SEEDS) VMTIER_DST_BASE=$(DST_BASE) VMTIER_DST_STEPS=$(DST_STEPS) VMTIER_DST_TRACES="$(VERIFY_ARTIFACTS)/dst-traces" \
 		VMTIER_VERIFY_ARTIFACTS="$(VERIFY_ARTIFACTS)/failures" \
 		$(WITH_POSTGRES) $(GO) test -mod=vendor -count=1 -run '^TestLifecycleSimulation(Multipart|Lease)?$$' ./internal/archive
-	$(PYTHON) scripts/spectrace.py validate "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
+	$(LIFECYCLE) replay "$(VERIFY_ARTIFACTS)"/dst-traces/*.json
 # Mutation testing: every defect in specs/mutants.json must make a suite
 # fail with a report that names the expected property. MUTATION_SHARD=I/N
 # selects every Nth mutant starting at I. Each shard runs all baselines.
 test-mutation:
 	$(WITH_POSTGRES) $(PYTHON) scripts/mutate.py --go $(GO) --jobs $(MUTATION_JOBS) --report "$(VERIFY_ARTIFACTS)/mutation.json" \
 		$(if $(MUTATION_SHARD),--shard $(MUTATION_SHARD))
-# Veil: the inductive invariant of the object life cycle for any number of
-# keys (spec/veil). Needs elan on PATH; the first run builds Veil.
-test-veil:
-	./spec/veil/check.sh
+# The finite checks of the life-cycle model (specs/checks.json): a search of
+# every reachable state of each instance, the variants that must fail and the
+# situations that must be reachable; the kept traces; and damaged traces, which
+# the replay must refuse. LIFECYCLE_SHARD=I/N takes every Nth instance from I.
+# The proofs for every size are in `make test-lean`. Needs elan.
+test-lifecycle:
+	cd $(LEAN_DIR) && lake build lifecycle
+	$(LIFECYCLE) witnesses specs/checks.json internal/archive/testdata/lifecycle
+	$(LIFECYCLE) controls internal/archive/testdata/lifecycle
+	$(LIFECYCLE) check specs/checks.json $(if $(LIFECYCLE_SHARD),--shard $(LIFECYCLE_SHARD))
 # The verification of the object life cycle that a pull request must pass,
 # beyond `make check`: the registry, fresh model traces, trace validation and
 # the mutants. `verify-deep` is the scheduled run with many seeds.
@@ -284,10 +281,15 @@ specular-diff:
 # is weaker than the canonical one. No AI.
 specular-results:
 	$(SPECULAR) results
-# Lean proofs of the timing contract and of the groups of series in spec/lean.
-# Needs elan on PATH, which installs the toolchain that spec/lean/lean-toolchain pins.
+# Lean proofs in spec/lean: the timing contract, the groups of series and the
+# object life cycle. A warning, `sorry` included, is a failure. `lake check`
+# then replays every declaration through the kernel and refuses every axiom but
+# propext, Classical.choice and Quot.sound. Its sandbox protects against a
+# foreign project; this is our own. Needs elan on PATH, which installs the
+# toolchain that spec/lean/lean-toolchain pins.
 test-lean:
-	cd spec/lean && lake build
+	cd $(LEAN_DIR) && lake build --wfail
+	cd $(LEAN_DIR) && lake check --inadvisably-no-sandbox
 # PostgreSQL repository and CLI tests, which skip without a database. They
 # create and drop their own schemas in a disposable database.
 test-integration:

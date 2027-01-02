@@ -41,17 +41,16 @@ class ParseManifestTest(unittest.TestCase):
                     check(expect="violation", property=["A", "B"]), check(backends=["nusmv"]),
                     check(backends=[]), check(expect="violation", backends=["simulate"]),
                     check(spec="m.tla"), check(steps=0), check(simulateSteps=0), {"checks": []},
-                    # A kept trace shows that a situation is reachable, nothing else,
-                    # and only for a model that has kept traces.
-                    check(backends=["trace"]), check(expect="reachable", backends=["trace"]),
-                    check(spec="lifecycle.qnt", expect="violation", backends=["trace"])):
+                    # The Lean model has a runner of its own, and the manifest says so.
+                    check(spec="spec/lean/Lifecycle", backends=["tlc"]), check(spec="spec/lean/Other")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_manifest(bad)
 
 
-    def test_a_witness_may_be_checked_by_its_kept_trace(self):
-        got = parse_manifest(check(spec="lifecycle.qnt", expect="reachable", property="NeverStray", backends=["trace"]))[0]
-        self.assertEqual(got.backends, ("trace",))
+    def test_checks_of_the_lean_model_are_left_out(self):
+        both = check()
+        both["checks"] += check(spec="spec/lean/Lifecycle")["checks"]
+        self.assertEqual([c.spec for c in parse_manifest(both)], ["m.qnt"])
 
 
 class OutcomeTest(unittest.TestCase):
@@ -123,8 +122,8 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             isolated(text, "three")
         # The real model: an instance needs the model and itself.
-        model = (SPECS / "lifecycle.qnt").read_text()
-        self.assertEqual(MODULE_RE.findall(isolated(model, "lifecycle_impl")), ["lifecycle", "lifecycle_impl"])
+        model = (SPECS / "workers.qnt").read_text()
+        self.assertEqual(MODULE_RE.findall(isolated(model, "workers_impl")), ["workers", "workers_impl"])
 
     def test_checks_name_existing_modules_and_properties(self):
         for c in self.checks:

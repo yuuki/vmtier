@@ -5,7 +5,7 @@
       "package": "./internal/archive",
       "run": "^TestLifecycleTraces$",
       "env": {},
-      "what": "the kept traces of specs/lifecycle.qnt replayed against the code"
+      "what": "the kept traces of spec/lean/Lifecycle replayed against the code"
     },
     "dst": {
       "package": "./internal/archive",

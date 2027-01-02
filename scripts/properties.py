@@ -8,7 +8,9 @@ script checks that every name it uses exists:
 
     check    every formal statement is defined in its model and is checked
              (a Quint definition must be covered by specs/checks.json, a TLA+
-             definition by a .cfg file, a Lean theorem must exist); every
+             definition by a .cfg file, a Lean theorem must exist, and one
+             about the object life cycle must have a counterexample in
+             specs/checks.json without its mechanism); every
              code symbol and Go test exists; every property identifier in the
              Go tests and in specs/mutants.json is in the registry; every
              mutant's model variant is a `violation` check of
@@ -17,7 +19,7 @@ script checks that every name it uses exists:
 
 It checks references, not the properties themselves: the tools named in the
 registry do that (`make test-quint`, `make test-tla`, `make test-lean`,
-`make test-veil`, `go test`, `make test-mutation`).
+`make test-lifecycle`, `go test`, `make test-mutation`).
 """
 
 from __future__ import annotations
@@ -34,7 +36,6 @@ STATUSES = ("checked", "tested", "unverified")
 METHODS = {
     "model-checking": "model checking of a finite instance (TLC, Apalache)",
     "proof": "Lean proof, checked by the Lean kernel",
-    "inductive": "inductive invariant for any number of keys (Veil); each condition is a theorem checked by the Lean kernel",
     "mbt": "model-based test: traces of the model replayed against the code",
     "dst": "deterministic simulation of the code with injected faults",
     "trace-validation": "recorded executions of the code checked against the model",
@@ -54,13 +55,14 @@ METHOD_TESTS = {
     "crash-test": ("TestLifecycleProcessCrash",),
 }
 # The simulation on the S3 endpoint is the only one with multipart uploads:
-# a property whose Quint statement names such an instance must name it.
+# a property of such uploads must name it.
+MULTIPART_PROPERTIES = ("S-OBJ-5", "S-OBJ-6")
 MULTIPART_SIMULATION = "TestLifecycleSimulationMultipart"
 # The same for the archiver lease and the simulation on PostgreSQL.
 LEASE_SIMULATION = "TestLifecycleSimulationLease"
-# The properties of the archiver lease hold for no reason in an instance
-# without the lease, so their Quint statement must name one that has it.
 LEASE_PREFIX = "S-LEASE-"
+# The theorems about the object life cycle, P.holds for each property P.
+LIFECYCLE_THEOREMS, LIFECYCLE_MODEL = "spec/lean/Lifecycle/Theorems.lean", "spec/lean/Lifecycle"
 ID_RE = re.compile(r"^[SLRT]-[A-Z]+-\d+$")
 GO_PROPERTY_RE = re.compile(r'"([SLRT]-[A-Z]+-\d+) (\w+)"')
 
@@ -108,12 +110,11 @@ def symbol_exists(path: pathlib.Path, symbol: str) -> bool:
     return re.search(r"^func\s+(\([^)]*\)\s*)?" + re.escape(symbol) + r"\b", path.read_text(), re.M) is not None
 
 
-def lease_instance(text: str, instance: str | None) -> bool:
-    """Whether `instance` is a module of the model file that sets LEASE = true."""
-    if not instance:
-        return False
-    module = re.search(r"^module\s+" + re.escape(instance) + r"\s*\{(.*?)^\}", text, re.M | re.S)
-    return module is not None and re.search(r"\bLEASE = true\b", module.group(1)) is not None
+def can_fail(checks: list[dict], theorem: str) -> bool:
+    """A variant of the life-cycle model breaks the property of a theorem: a
+    property that nothing can break would be proved for no reason."""
+    return any(c["spec"] == LIFECYCLE_MODEL and c["expect"] == "violation" and c["property"] == theorem.removesuffix(".holds")
+               for c in checks)
 
 
 def test_exists(package: pathlib.Path, name: str) -> bool:
@@ -149,7 +150,7 @@ def problems(repo: pathlib.Path) -> list[str]:
         for assumed in prop.get("assumes", []):
             if assumed not in assumptions:
                 out.append(f"{where}: unknown assumption {assumed}")
-        formal_methods = {"quint": "model-checking", "tla": "model-checking", "lean": "proof", "veil": "inductive"}
+        formal_methods = {"quint": "model-checking", "tla": "model-checking", "lean": "proof"}
         for ref in prop.get("formal", []):
             spec = repo / ref["spec"]
             if not spec.exists():
@@ -161,8 +162,6 @@ def problems(repo: pathlib.Path) -> list[str]:
             if ref["tool"] == "quint":
                 if not quint_defined(text, name):
                     out.append(f"{where}: {ref['spec']} does not define {name}")
-                elif pid.startswith(LEASE_PREFIX) and not lease_instance(text, ref.get("instance")):
-                    out.append(f"{where}: a property of the archiver lease must name an instance of {spec.name} with LEASE = true")
                 elif not quint_checked(checks, spec.name, text, name, ref.get("instance")):
                     out.append(f"{where}: no pass check of specs/checks.json covers {name} of {spec.name}"
                                + (f" on the instance {ref['instance']}" if ref.get("instance") else ""))
@@ -172,12 +171,12 @@ def problems(repo: pathlib.Path) -> list[str]:
                 elif not tla_checked(spec, name):
                     out.append(f"{where}: no passing .cfg of {spec.name} lists {name}")
             elif ref["tool"] == "lean":
-                if not re.search(r"^theorem\s+" + re.escape(name) + r"\b", text, re.M):
-                    out.append(f"{where}: {ref['spec']} has no theorem {name}")
-            elif ref["tool"] == "veil":
-                # A clause of the invariant, not any word of the file.
-                if not re.search(r"^\s*(invariant|safety)\s*\[" + re.escape(name) + r"\]", text, re.M):
-                    out.append(f"{where}: {ref['spec']} has no invariant clause {name}")
+                # A refinement is checked by a function, on recorded runs.
+                kind = "def" if prop["class"] == "refinement" else "theorem"
+                if not re.search(rf"^{kind}\s+" + re.escape(name) + r"(?![\w.])", text, re.M):
+                    out.append(f"{where}: {ref['spec']} has no {kind} {name}")
+                elif ref["spec"] == LIFECYCLE_THEOREMS and not can_fail(checks, name):
+                    out.append(f"{where}: no violation check of specs/checks.json shows that {name.removesuffix('.holds')} can fail")
             else:
                 out.append(f"{where}: unknown tool {ref['tool']}")
         if prop.get("status") == "checked" and not prop.get("formal"):
@@ -191,10 +190,10 @@ def problems(repo: pathlib.Path) -> list[str]:
         for method, tests in METHOD_TESTS.items():
             if method in prop.get("methods", []) and not named & set(tests):
                 out.append(f"{where}: lists the method {method} without the test {' or '.join(tests)}")
-            multipart = any("multipart" in ref.get("instance", "") for ref in prop.get("formal", []))
+            multipart = pid in MULTIPART_PROPERTIES
             if method in prop.get("methods", []) and tests == SIMULATIONS and multipart and MULTIPART_SIMULATION not in named:
                 out.append(f"{where}: lists the method {method} for multipart uploads without the test {MULTIPART_SIMULATION}")
-            lease = any("lease" in ref.get("instance", "") for ref in prop.get("formal", []))
+            lease = pid.startswith(LEASE_PREFIX)
             if method in prop.get("methods", []) and tests == SIMULATIONS and lease and LEASE_SIMULATION not in named:
                 out.append(f"{where}: lists the method {method} for the archiver lease without the test {LEASE_SIMULATION}")
         if "unit-test" in prop.get("methods", []) and not named - {test for tests in METHOD_TESTS.values() for test in tests}:
